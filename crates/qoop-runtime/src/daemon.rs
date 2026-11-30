@@ -1904,6 +1904,9 @@ impl Daemon {
             });
         }
 
+        // The Mac stays awake while a run is on its way or an agent works, and sleeps when none
+        // does. Before the schedules' first look, so a run it claims is held from the start.
+        crate::awake::start(self.agents.clone(), self.books.schedules.clone());
         // Scheduled agents: the slots missed while qoop was down are decided before the first
         // client is accepted, so one that connects knows what became of them. Parked, and so
         // free, while no schedule is active.
@@ -10891,6 +10894,9 @@ fn daemon_command(exe: &Path, args: &[String]) -> std::process::Command {
 /// again as it was at start.
 fn run_exec(command: &mut std::process::Command) -> io::Error {
     use std::os::unix::process::CommandExt;
+    // An assertion outlives an exec (the pid stays), so the next image would carry one it
+    // does not know it holds; it takes its own again when it wants one.
+    crate::awake::release();
     let e = command.exec();
     // SAFETY: signal with SIG_IGN is always a valid disposition for SIGPIPE.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
