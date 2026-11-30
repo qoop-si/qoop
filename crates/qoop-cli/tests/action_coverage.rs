@@ -130,6 +130,16 @@ fn actions() -> Vec<Action> {
             },
         },
         Action {
+            name: "put away an agent's wait the person has nothing to say to",
+            method: || {
+                Method::Control(ControlRequest::PutAway {
+                    id: "a".into(),
+                    terminal: 1,
+                    stop: None,
+                })
+            },
+        },
+        Action {
             name: "show the workspaces",
             method: || Method::Control(ControlRequest::ListWorkspaces { id: "a".into() }),
         },
@@ -957,6 +967,11 @@ fn every_control_method_is_reachable_from_some_action() {
             terminal: 0,
             stop: None,
         },
+        ControlRequest::PutAway {
+            id: String::new(),
+            terminal: 0,
+            stop: None,
+        },
         ControlRequest::ListWorkspaces { id: String::new() },
         ControlRequest::CreateWorkspace {
             id: String::new(),
@@ -1319,6 +1334,7 @@ fn every_control_method_is_reachable_from_some_action() {
             | ControlRequest::Focus { .. }
             | ControlRequest::News { .. }
             | ControlRequest::Seen { .. }
+            | ControlRequest::PutAway { .. }
             | ControlRequest::ListWorkspaces { .. }
             | ControlRequest::CreateWorkspace { .. }
             | ControlRequest::CloseWorkspace { .. }

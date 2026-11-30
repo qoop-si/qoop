@@ -191,6 +191,11 @@ pub struct Desk {
     pub(crate) typed_at: HashMap<TerminalStream, Instant>,
     /// Words typed for a card whose field closed or whose reply was not sent, kept per card.
     pub(crate) drafts: HashMap<state::Slot, String>,
+    /// What each waiting agent last said (its newest message, read with `Messages`), under the
+    /// stop it was read at: a Reply card shows it in place of "It ended its turn".
+    pub(crate) last_words: HashMap<u32, (Option<String>, String)>,
+    /// Why Done did not put a wait away (an older daemon), said on that card.
+    pub(crate) done_said: HashMap<u32, String>,
     /// Finished and Answered today listed in full, not their first lines.
     pub(crate) quiet_all: bool,
     /// One focus handle per Inbox card: the ring follows the keyboard into a card's controls.
@@ -456,6 +461,8 @@ impl Desk {
             drag: None,
             typed_at: HashMap::new(),
             drafts: HashMap::new(),
+            last_words: HashMap::new(),
+            done_said: HashMap::new(),
             quiet_all: false,
             card_focus: Default::default(),
             sheet: None,
@@ -635,6 +642,7 @@ impl Desk {
             || self.report_came(&answer, window, cx)
             || self.remote_setting_came(&answer)
             || self.board_answered(&answer, cx)
+            || self.words_came(&answer, cx)
         {
             return;
         }
@@ -661,6 +669,7 @@ impl Desk {
                 self.listed = true;
                 self.answered_elsewhere(&before);
                 self.rows_changed();
+                self.ask_last_words();
                 self.menus_changed(cx);
                 self.fresh = true;
                 // qass started or woke while its page is open: its terminal comes on.

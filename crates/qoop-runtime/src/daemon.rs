@@ -5403,8 +5403,11 @@ async fn handle_control(
                             state: a.belief.state,
                             subagents,
                             background_tasks: background.saturating_sub(subagents),
+                            // A stage that waits on the person, unless they put that wait away (Done)
+                            // at the stop it still stands at; an open question always needs them.
                             needs_you: asking.contains(&i64::from(terminal))
-                                || task.as_ref().is_some_and(|t| t.stage == "waiting-human"),
+                                || (task.as_ref().is_some_and(|t| t.stage == "waiting-human")
+                                    && !agents.is_put_away(terminal)),
                             unseen_stop: agents.unseen_stop(terminal)
                                 && (qass_space.is_none() || space != qass_space),
                             parked,
@@ -5585,6 +5588,17 @@ async fn handle_control(
                 };
             }
             agents.mark_seen(terminal, stop.as_deref());
+            ControlResponse::NewsNoted { id }
+        }
+        // As `Seen`: only a person is done with a wait.
+        ControlRequest::PutAway { terminal, stop, .. } => {
+            if connections.kind_of(client).is_none() {
+                return ControlResponse::Failed {
+                    id,
+                    reason: "only a person's interface puts a wait away".into(),
+                };
+            }
+            agents.put_away(terminal, stop.as_deref());
             ControlResponse::NewsNoted { id }
         }
         ControlRequest::Subscribe {

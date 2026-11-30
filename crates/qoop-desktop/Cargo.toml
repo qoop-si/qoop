@@ -26,6 +26,8 @@ gpui = { git = "https://github.com/zed-industries/zed", rev = "d2a4fb6ded7c470be
 # build-time compile needs the separate Xcode Metal toolchain download.
 gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d2a4fb6ded7c470be25d1541281da3882495b65b", default-features = false, features = ["font-kit", "runtime_shaders"] }
 qoop-domain = { path = "../qoop-domain" }
+# The chat items `Messages` answers with: a waiting agent's card shows its newest message.
+qoop-parsed = { path = "../qoop-parsed" }
 qoop-proto = { path = "../qoop-proto" }
 qoop-runtime = { path = "../qoop-runtime" }
 # The mux the TUI speaks through (this machine and its remotes), the config file, seen, the

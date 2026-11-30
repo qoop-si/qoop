@@ -1070,7 +1070,10 @@ impl Desk {
                 .gap(px(6.))
         };
         if cards.is_empty() {
+            // Its task waits on the person, unless they put the wait away (the row's status, the
+            // daemon's word, no longer needs them then).
             let waits = !asking
+                && row.status.as_deref().is_none_or(|s| s == "blocked")
                 && row
                     .task
                     .as_ref()

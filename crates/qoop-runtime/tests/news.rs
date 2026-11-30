@@ -209,6 +209,32 @@ async fn a_task_waiting_on_the_owner_needs_you_at_once_on_every_row() {
     let waiting = row(&mut asker, terminal).await;
     assert_eq!(waiting.status.as_deref(), Some("blocked"));
     assert_eq!(waiting.state, "idle");
+
+    // Done: only a person puts a wait away; then the row needs nobody, its task untouched.
+    let put_away = |stop: Option<String>| ControlRequest::PutAway {
+        id: "done".into(),
+        terminal,
+        stop,
+    };
+    assert!(matches!(
+        asker.control(&put_away(None), PATIENCE).await,
+        Some(ControlResponse::Failed { .. })
+    ));
+    let mut ui = d.attach(qoop_proto::INTERFACE_ID).await;
+    assert_eq!(
+        ui.control(&put_away(waiting.stop.clone()), PATIENCE).await,
+        Some(ControlResponse::NewsNoted { id: "done".into() })
+    );
+    let done = row(&mut asker, terminal).await;
+    assert_eq!(done.status.as_deref(), Some("idle"), "put away");
+    assert_eq!(
+        done.task.as_ref().map(|t| t.stage.as_str()),
+        Some("waiting-human")
+    );
+    // Its next turn that ends with the task still waiting needs the person again.
+    report(&mut hook, terminal, &token, "working", "user").await;
+    report(&mut hook, terminal, &token, "idle", "done").await;
+    assert_eq!(status(&mut asker, terminal).await, "blocked");
 }
 
 /// qass finishes a turn on every event it handles: its own tab never reads done.

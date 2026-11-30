@@ -297,6 +297,12 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             terminal,
             stop: None,
         },
+        // Says a person is done with a wait: a status, never typed.
+        ControlRequest::PutAway {
+            id: "x24c".into(),
+            terminal,
+            stop: None,
+        },
         // A name for the conversation and a place for the tab: nothing typed.
         ControlRequest::RenameSession {
             id: "x25".into(),
@@ -480,6 +486,7 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             | ControlRequest::Focus { .. }
             | ControlRequest::News { .. }
             | ControlRequest::Seen { .. }
+            | ControlRequest::PutAway { .. }
             | ControlRequest::ListWorkspaces { .. }
             | ControlRequest::CreateWorkspace { .. }
             | ControlRequest::CloseWorkspace { .. }
