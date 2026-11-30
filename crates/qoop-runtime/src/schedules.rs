@@ -74,12 +74,30 @@ pub struct Schedules {
     /// How many runs have been claimed or asked for and have not ended: a move onto a new
     /// binary waits for them, since its child would find the daemon gone half way.
     in_flight: AtomicUsize,
+    /// Fired when `in_flight` changes, for the keep-awake task, which also hears every agent
+    /// row on its own.
+    pub(crate) moved: tokio::sync::Notify,
+    /// How many runs are open: started, not ended. Read to keep the Mac awake for a run whose
+    /// agent is not working this moment (blocked on a prompt, or not seen yet).
+    going: AtomicUsize,
 }
 
 impl Schedules {
     /// Whether a schedule is waiting for its time, or a run is starting.
     pub fn busy(&self) -> bool {
         self.active.load(Ordering::SeqCst) > 0 || self.in_flight() > 0
+    }
+
+    /// How many runs are open.
+    pub fn going(&self) -> usize {
+        self.going.load(Ordering::SeqCst)
+    }
+
+    /// Say how many runs are open after a look.
+    pub(crate) fn set_going(&self, open: usize) {
+        if self.going.swap(open, Ordering::SeqCst) != open {
+            self.moved.notify_one();
+        }
     }
 
     /// How many runs are starting.
@@ -92,11 +110,12 @@ impl Schedules {
 ///
 /// Taken before the check that no restart is arming, so that either the loop sees the gate and
 /// lets go, or the restart sees the run and waits: neither can look past the other.
-struct Starting(Arc<Schedules>);
+pub(crate) struct Starting(Arc<Schedules>);
 
 impl Starting {
-    fn new(schedules: &Arc<Schedules>) -> Self {
+    pub(crate) fn new(schedules: &Arc<Schedules>) -> Self {
         schedules.in_flight.fetch_add(1, Ordering::SeqCst);
+        schedules.moved.notify_one();
         Self(schedules.clone())
     }
 }
@@ -104,6 +123,7 @@ impl Starting {
 impl Drop for Starting {
     fn drop(&mut self) {
         self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
+        self.0.moved.notify_one();
     }
 }
 
@@ -640,6 +660,7 @@ pub(crate) async fn start(
     let mut news = connections.subscribe_schedules();
     let mut rows = agents.subscribe();
     let (mut wait, mut going) = look(&books, &connections, &terminals, &agents).await;
+    books.schedules.set_going(going.len());
     tokio::spawn(async move {
         loop {
             // Whatever piled up while looking is one reason to look again.
@@ -669,6 +690,7 @@ pub(crate) async fn start(
                 }
             }
             (wait, going) = look(&books, &connections, &terminals, &agents).await;
+            books.schedules.set_going(going.len());
         }
     });
 }

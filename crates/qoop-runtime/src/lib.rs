@@ -8,6 +8,7 @@ pub mod agent_view;
 pub mod agents;
 pub mod asks;
 pub mod avatar;
+mod awake;
 pub mod blocking;
 pub mod changes;
 mod claims;

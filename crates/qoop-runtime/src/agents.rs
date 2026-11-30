@@ -1601,6 +1601,17 @@ impl AgentRegistry {
         self.terminals.lock().unwrap().get(&stream).cloned()
     }
 
+    /// Whether any terminal's agent is working or starting. Its state only, not its sub-agents:
+    /// a sub-agent end that never arrives would hold what asks this for ever.
+    pub fn any_working(&self) -> bool {
+        self.terminals.lock().unwrap().values().any(|agent| {
+            matches!(
+                agent.belief.state,
+                AgentRuntimeState::Working | AgentRuntimeState::Starting
+            )
+        })
+    }
+
     /// The terminal's foreground leader, as observed now.
     ///
     /// A change of leader is a new generation, and so is an `exec` by the same leader.
