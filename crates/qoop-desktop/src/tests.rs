@@ -3329,6 +3329,9 @@ fn the_session_page_lists_its_agents_cards(cx: &mut TestAppContext) {
             d.asks.clear();
             d.strip = None;
             let row = d.model.rows.iter_mut().find(|r| r.terminal == 1).unwrap();
+            // As the daemon sends a row whose task waits on the person: it needs them.
+            row.status = Some("blocked".into());
+            row.state = "idle".into();
             row.task = Some(qoop_runtime::control::TaskRef {
                 id: 12,
                 goal: "ship the soak test".into(),
