@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.23.0](https://github.com/qoop-si/qoop/compare/v0.22.1...v0.23.0) (2026-11-30)
+
+
+### New
+
+* **inbox:** Done puts a wait away until the agent acts ([b8335a0](https://github.com/qoop-si/qoop/commit/b8335a08b33d5ebe985eee0b9aaeb421c81e0ed6))
+
+
+### Fixed
+
+* **desktop:** name agents by their title, computers out of the column ([97d2b09](https://github.com/qoop-si/qoop/commit/97d2b092ae9df54683532bce8a36df9bbba40004))
+* **schedule:** hold the Mac awake while a run or an agent is working ([bc4b0d7](https://github.com/qoop-si/qoop/commit/bc4b0d7c8db211ffdccc5c39ed88b36452cb40c5))
+* **schedule:** look at the start of a wake, not three wakes later ([2c0fda0](https://github.com/qoop-si/qoop/commit/2c0fda0263b64d810b8f028c84e4c77c8b9ce9b7))
+* **tui:** sidebar rows keep their place when a tab sleeps or wakes ([d93d90d](https://github.com/qoop-si/qoop/commit/d93d90d223ecac1320ac19fa54e27944d2ce55a1))
+
 ## [0.22.1](https://github.com/qoop-si/qoop/compare/v0.22.0...v0.22.1) (2026-11-28)
 
 
