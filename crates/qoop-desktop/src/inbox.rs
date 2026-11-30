@@ -1557,16 +1557,35 @@ impl Desk {
                     .own
                     .as_ref()
                     .filter(|o| o.terminal == terminal && o.card.is_none());
+                // What it said last, whole, when its newest message is read (this stop's); else
+                // only that it waits.
+                let words = self
+                    .last_words
+                    .get(&terminal)
+                    .filter(|(stop, text)| *stop == row.stop && !text.is_empty())
+                    .map(|(_, text)| text.clone());
                 div()
                     .flex()
                     .flex_col()
                     .gap(px(6.))
-                    .child(
-                        self.note_line(
+                    .child(match words {
+                        Some(text) => div()
+                            .debug_selector(move || format!("last-words-{terminal}"))
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(c(t.t2))
+                                    .child("It ended its turn and waits for your words. It said:"),
+                            )
+                            .child(self.note_line(text, t)),
+                        None => self.note_line(
                             "It ended its turn and waits for your words.".to_string(),
                             t,
                         ),
-                    )
+                    })
                     .child(match own_open {
                         Some(own) => div().id("own-answer").child(own.field.clone()),
                         None => div().id("own-answer").child(
@@ -1582,6 +1601,31 @@ impl Desk {
                                     this.open_own(terminal, None, window, cx)
                                 })),
                         ),
+                    })
+                    // Nothing to say to it: Done takes it off the Inbox until it acts again.
+                    .child(
+                        ui::pill(
+                            ("put-away-done", u64::from(terminal)),
+                            "Done, nothing to say",
+                            t,
+                        )
+                        .self_start()
+                        .debug_selector(move || format!("put-away-done-{terminal}"))
+                        .child("Done")
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.done_waiting(terminal, cx)),
+                        ),
+                    )
+                    .when_some(self.done_said.get(&terminal).cloned(), |d, why| {
+                        d.child(
+                            div()
+                                .id(("done-said", u64::from(terminal)))
+                                .role(Role::Status)
+                                .text_size(px(12.5))
+                                .text_color(c(t.t2))
+                                .whitespace_normal()
+                                .child(why),
+                        )
                     })
                     .when_some(said(&item.slot, cx), |d, line| d.child(line))
                     .into_any_element()
@@ -2187,4 +2231,102 @@ impl Desk {
         };
         self.hold_card(card, pick, "Put away".into(), window, cx);
     }
+
+    /// Ask each agent that waits for words (a Reply item) for its newest message, once per stop:
+    /// its card says what it said rather than only that it ended its turn.
+    pub(crate) fn ask_last_words(&mut self) {
+        let wanted: Vec<(TerminalStream, Option<String>)> = self
+            .model
+            .rows
+            .iter()
+            .filter(|r| waits_for_words(r))
+            .filter(|r| {
+                self.last_words
+                    .get(&r.terminal)
+                    .is_none_or(|(stop, _)| *stop != r.stop)
+            })
+            .map(|r| (r.terminal, r.stop.clone()))
+            .collect();
+        for (terminal, stop) in wanted {
+            // Asked: nothing to show until it answers, and not asked again for this stop.
+            self.last_words.insert(terminal, (stop, String::new()));
+            self.ask(ControlRequest::Messages {
+                id: format!("{WORDS}{terminal}"),
+                terminal,
+                skip: 0,
+                limit: 40,
+                revision: None,
+            });
+        }
+    }
+
+    /// Take in an answer to `ask_last_words` or to Done; false for any other.
+    pub(crate) fn words_came(
+        &mut self,
+        answer: &qoop_runtime::control::ControlResponse,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        use qoop_runtime::control::ControlResponse;
+        let id = answer.request_id();
+        if let Some(terminal) = id.strip_prefix(WORDS).and_then(|t| t.parse::<u32>().ok()) {
+            if let ControlResponse::Messages { items, .. } = answer {
+                let newest = items.iter().rev().find_map(|i| match i {
+                    qoop_parsed::Item::Agent { text, .. } if !text.trim().is_empty() => {
+                        Some(text.trim().to_string())
+                    }
+                    _ => None,
+                });
+                if let (Some(text), Some(entry)) = (newest, self.last_words.get_mut(&terminal)) {
+                    entry.1 = text;
+                    cx.notify();
+                }
+            }
+            // A refusal (no session file, an older daemon) leaves the card's own sentence.
+            return true;
+        }
+        if let Some(terminal) = id.strip_prefix(DONE).and_then(|t| t.parse::<u32>().ok()) {
+            if let ControlResponse::Failed { reason, .. } = answer {
+                let machine = self
+                    .model
+                    .row(terminal)
+                    .and_then(|r| self.model.space(r.workspace))
+                    .map_or_else(|| "This Mac".to_string(), state::machine_name);
+                let said = if qoop_runtime::control::too_old_for(reason, Some("PutAway")) {
+                    format!("Update qoop on {machine} to use Done.")
+                } else {
+                    format!("Done did not reach {machine}: {reason}")
+                };
+                self.done_said.insert(terminal, said);
+                cx.notify();
+            }
+            return true;
+        }
+        false
+    }
+
+    /// Done on a Reply item: the daemon puts this wait away until the agent's next turn end or
+    /// an open question; the task is untouched. The item leaves every Inbox on the next listing.
+    pub(crate) fn done_waiting(&mut self, terminal: TerminalStream, cx: &mut Context<Self>) {
+        let stop = self.model.row(terminal).and_then(|r| r.stop.clone());
+        self.done_said.remove(&terminal);
+        self.ask(ControlRequest::PutAway {
+            id: format!("{DONE}{terminal}"),
+            terminal,
+            stop,
+        });
+        cx.notify();
+    }
+}
+
+/// The ids of `ask_last_words`' and Done's requests, followed by the terminal.
+const WORDS: &str = "last-words-";
+const DONE: &str = "put-away-";
+
+/// A row the Inbox lists as a Reply: it needs the person, with no dialog up (its task waits on
+/// them, or a card), as `qoop_tui::inbox` decides it.
+fn waits_for_words(row: &AgentRow) -> bool {
+    row.agent
+        && row.status.as_deref() == Some("blocked")
+        && row.menu.is_none()
+        && row.state != "blocked"
 }

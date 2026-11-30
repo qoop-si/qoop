@@ -3729,6 +3729,92 @@ fn a_divider_drag_sizes_the_sidebar_inside_its_clamp(cx: &mut TestAppContext) {
     assert_eq!(width(&mut vcx), gpui::px(clamp_side(window - 1., window)));
 }
 
+/// An agent that waits for words with no question: its card asks for its newest message once a
+/// stop and shows it whole; Done sends PutAway for that stop, and an older daemon's refusal is
+/// said on the card.
+#[gpui::test]
+fn a_waiting_card_says_what_it_said_and_done_puts_it_away(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let mut rows = crate::state::tests::fixture().rows;
+    rows[1].status = Some("blocked".into());
+    rows[1].state = "idle".into();
+    rows[1].stop = Some("17.1".into());
+    let listing = ControlResponse::Agents {
+        id: "agents".into(),
+        agents: rows,
+        splits: Vec::new(),
+        qass_checks: None,
+    };
+    sent(&mut rx);
+    answer(&desk, &mut vcx, listing.clone());
+    let asked: Vec<u32> = sent(&mut rx)
+        .into_iter()
+        .filter_map(|up| match up {
+            Up::Request(r) => match *r {
+                ControlRequest::Messages { terminal, .. } => Some(terminal),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, vec![2], "its newest message, once");
+    answer(&desk, &mut vcx, listing);
+    assert!(
+        !sent(&mut rx).iter().any(
+            |up| matches!(up, Up::Request(r) if matches!(**r, ControlRequest::Messages { .. }))
+        ),
+        "not again for the same stop"
+    );
+    let said = "Disk: 41 GB free. Want me to clear the Xcode caches too?";
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Messages {
+            id: "last-words-2".into(),
+            revision: 1,
+            reset: false,
+            first_seq: 0,
+            has_older: false,
+            warnings: 0,
+            items: serde_json::from_value(serde_json::json!([
+                {"type": "user", "seq": 0, "ts": null, "text": "how full is the disk", "attachments": []},
+                {"type": "agent", "seq": 1, "ts": null, "text": said, "model": null}
+            ]))
+            .expect("chat items"),
+        },
+    );
+    assert!(
+        vcx.debug_bounds("last-words-2").is_some(),
+        "its words on the card"
+    );
+    let done = vcx.debug_bounds("put-away-done-2").expect("Done").center();
+    vcx.simulate_click(done, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    let put: Vec<(u32, Option<String>)> = sent(&mut rx)
+        .into_iter()
+        .filter_map(|up| match up {
+            Up::Request(r) => match *r {
+                ControlRequest::PutAway { terminal, stop, .. } => Some((terminal, stop)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .collect();
+    assert_eq!(put, vec![(2, Some("17.1".to_string()))]);
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Failed {
+            id: "put-away-2".into(),
+            reason: "unknown variant `PutAway`, expected one of `Seen`".into(),
+        },
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.done_said.get(&2).cloned()),
+        Some("Update qoop on This Mac to use Done.".to_string())
+    );
+}
+
 /// An agent that ended its turn waiting for words has a reply card: the words are held like any
 /// answer, typed into its terminal when the hold is up, and dropped if the agent moves on first.
 #[gpui::test]

@@ -289,7 +289,10 @@ pub fn pane_view(
         "questions \u{b7} {name}  \u{2814} {}",
         open_count(paint.cards, paint.terminal)
     );
-    let empty = if task.is_some_and(|t| t.stage == "waiting-human") {
+    // The stage waits and the daemon still says it needs you (a wait put away with Done does not;
+    // an older daemon sends no status).
+    let needs = agent.is_some_and(|r| r.status.as_deref().is_none_or(|s| s == "blocked"));
+    let empty = if task.is_some_and(|t| t.stage == "waiting-human") && needs {
         "waiting on you, no question card: its last message says what"
     } else {
         "nothing waits on you here"

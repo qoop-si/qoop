@@ -418,6 +418,16 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         stop: Option<String>,
     },
+    /// A person is done with this terminal's wait (Done on its Inbox item): while the agent stands
+    /// at the same stop, a task stage that waits on them no longer makes its row need them, so it
+    /// leaves every Inbox; its next turn end or an open question brings it back, and the task is
+    /// untouched. `stop` as in `Seen`. Only from a person's interface. Answered `NewsNoted`.
+    PutAway {
+        id: String,
+        terminal: TerminalStream,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop: Option<String>,
+    },
     /// Receive renders for these terminals. Subscribing to a terminal twice is not an
     /// error and does not double the traffic: the set is a set.
     Subscribe {
@@ -2066,6 +2076,7 @@ impl ControlRequest {
             | Self::Focus { id, .. }
             | Self::News { id, .. }
             | Self::Seen { id, .. }
+            | Self::PutAway { id, .. }
             | Self::ListWorkspaces { id }
             | Self::CreateWorkspace { id, .. }
             | Self::CloseWorkspace { id, .. }

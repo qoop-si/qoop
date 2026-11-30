@@ -304,6 +304,11 @@ pub struct AgentRegistry {
     /// in front of them, or a key they pressed there. A current stop that is not this one is
     /// a finish nobody has seen yet, which every surface shows as done.
     seen: Mutex<BTreeMap<u32, String>>,
+    /// The stop each terminal stood at when a person put its wait away (Done on its Inbox item):
+    /// while it is still that stop, a task stage that waits on them no longer makes the row need
+    /// them. `None` is a put-away while no stop stood. In memory: a daemon restart brings the wait
+    /// back (ponytail: persist it beside `parked` if that annoys).
+    put_away: Mutex<BTreeMap<u32, Option<String>>>,
     /// Each terminal's master, so the foreground group can be re-read without asking the
     /// terminal's own task, which may be parked waiting for output that is not coming.
     masters: Mutex<HashMap<u32, std::os::fd::RawFd>>,
@@ -998,6 +1003,7 @@ impl AgentRegistry {
             sent_at_unix: Mutex::new(BTreeMap::new()),
             person_typed: Mutex::new(BTreeMap::new()),
             seen: Mutex::new(BTreeMap::new()),
+            put_away: Mutex::new(BTreeMap::new()),
             person_draft: Mutex::new(std::collections::BTreeSet::new()),
             changes: tokio::sync::broadcast::channel(64).0,
             announce_due: Arc::new(Mutex::new(BTreeSet::new())),
@@ -1970,6 +1976,36 @@ impl AgentRegistry {
             self.announce(stream);
         }
         changed
+    }
+
+    /// A person is done with `stream`'s wait (Done on its Inbox item): its current stop, or only
+    /// `stop` when one is named, so a click on an older turn never hides a newer one. The stop
+    /// counts as seen too. Announces a change.
+    pub fn put_away(&self, stream: u32, stop: Option<&str>) -> bool {
+        let current = self.stop_of(stream);
+        if stop.is_some() && stop != current.as_deref() {
+            return false;
+        }
+        if let Some(now) = current.as_deref() {
+            self.mark_seen(stream, Some(now));
+        }
+        let changed = self
+            .put_away
+            .lock()
+            .unwrap()
+            .insert(stream, current.clone())
+            != Some(current);
+        if changed {
+            self.announce(stream);
+        }
+        changed
+    }
+
+    /// Whether `stream`'s wait is put away: a person did so at the stop it still stands at.
+    /// Its next turn end (a new stop) or a turn that starts (no stop) ends it.
+    pub fn is_put_away(&self, stream: u32) -> bool {
+        let now = self.stop_of(stream);
+        self.put_away.lock().unwrap().get(&stream) == Some(&now)
     }
 
     /// Whether `token` is the one this terminal's children carry, checked under one lock
@@ -3149,6 +3185,46 @@ mod tests {
         assert_eq!(r.stop_of(1), None, "work ends the stop");
         screen(S::Idle, NOW + 5);
         assert!(r.unseen_stop(1), "the next end is a new finish");
+    }
+
+    /// Done on a waiting agent puts its wait away at the stop it stands at, and sees that stop;
+    /// a click on another stop does nothing; its next turn brings the wait back. One put away
+    /// while no stop stood comes back at the next turn end too.
+    #[test]
+    fn a_wait_put_away_holds_until_the_next_turn_end() {
+        use AgentRuntimeState as S;
+        let r = registry();
+        r.register(1, TerminalId::new("1"), mint_token(1));
+        {
+            let mut terminals = r.terminals.lock().unwrap();
+            let a = terminals.get_mut(&1).unwrap();
+            a.identity = AgentIdentity::Known {
+                program: "claude".into(),
+                generation: a.belief.generation,
+                agent: true,
+            };
+        }
+        let screen = |state, at| r.observe_screen(1, "m", &screen_reading(state), at);
+        // No stop yet (a restarted daemon): put away all the same, back at the next turn end.
+        assert!(!r.is_put_away(1));
+        assert!(r.put_away(1, None));
+        assert!(r.is_put_away(1));
+        screen(S::Working, NOW);
+        screen(S::Idle, NOW + 1);
+        let stop = r.stop_of(1).expect("a turn end");
+        assert!(!r.is_put_away(1), "the next turn end brings it back");
+        let mut news = r.subscribe();
+        assert!(!r.put_away(1, Some("1.1")), "a click on another turn");
+        assert!(!r.is_put_away(1));
+        assert!(r.put_away(1, Some(&stop)));
+        assert_eq!(news.try_recv(), Ok(1), "putting away changes the row");
+        assert!(r.is_put_away(1));
+        assert!(!r.unseen_stop(1), "its finish counts as seen");
+        assert!(!r.put_away(1, None), "twice is no change");
+        screen(S::Working, NOW + 2);
+        assert!(!r.is_put_away(1), "a turn that starts ends it");
+        screen(S::Idle, NOW + 3);
+        assert!(!r.is_put_away(1), "and its end is a new wait");
     }
 
     /// An agent whose hook says when its turn ends finishes only then: an Esc that leaves the

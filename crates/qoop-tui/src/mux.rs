@@ -1309,6 +1309,11 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 let (link, terminal) = terminal_in(terminal);
                 self.send_one(link, R::Seen { id, terminal, stop }).await
             }
+            // A wait put away goes to the machine whose agent waits.
+            R::PutAway { id, terminal, stop } => {
+                let (link, terminal) = terminal_in(terminal);
+                self.send_one(link, R::PutAway { id, terminal, stop }).await
+            }
             // The machine whose idle sleep it is: the space's, a pane going with its space.
             R::SetKeepAwake {
                 id,
