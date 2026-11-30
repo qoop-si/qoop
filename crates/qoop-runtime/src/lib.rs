@@ -37,6 +37,7 @@ mod tasks;
 pub mod telemetry;
 pub mod terminal;
 mod tunnel;
+mod wakeup;
 
 pub use daemon::Daemon;
 pub use lock::StartupLock;

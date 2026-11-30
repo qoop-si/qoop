@@ -665,12 +665,14 @@ pub(crate) async fn start(
         loop {
             // Whatever piled up while looking is one reason to look again.
             while matches!(news.try_recv(), Ok(()) | Err(TryRecvError::Lagged(_))) {}
-            // A deadline, not a sleep started again: the rows of a working agent change many
-            // times a second and would put the look off for ever.
-            let deadline = wait.map(|sleep| tokio::time::Instant::now() + sleep);
+            // One timer for this wait, not one started again: the rows of a working agent change
+            // many times a second and would put the look off for ever. It counts the time the
+            // Mac sleeps, so a slot that came due in the night is looked at the moment it wakes.
+            let timer = until(wait);
+            tokio::pin!(timer);
             loop {
                 tokio::select! {
-                    () = until(deadline) => break,
+                    () = &mut timer => break,
                     heard = news.recv() => {
                         if matches!(heard, Err(RecvError::Closed)) {
                             return;
@@ -695,10 +697,10 @@ pub(crate) async fn start(
     });
 }
 
-/// Wait until `deadline`, or for ever when there is none.
-async fn until(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
+/// Wait for `wait`, asleep or not, or for ever when there is none.
+async fn until(wait: Option<Duration>) {
+    match wait {
+        Some(wait) => crate::wakeup::sleep(wait).await,
         None => std::future::pending().await,
     }
 }
