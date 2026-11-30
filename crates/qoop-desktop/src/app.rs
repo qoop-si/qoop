@@ -656,6 +656,7 @@ impl Desk {
                     &self.model.spaces,
                 ));
                 let qass_was = self.qass_terminal();
+                state::rows_came(&mut self.model, &agents);
                 let before = std::mem::replace(&mut self.model.rows, agents);
                 self.model.splits = splits;
                 // A new question on a row: "Sent: Yes, 18:16" was the old one's.
@@ -747,6 +748,7 @@ impl Desk {
                 // An ask a dropped link took with it is answered by nobody: ask again once up.
                 let down = &self.reach.down_since;
                 self.pet_asks.retain(|_, m| !down.contains_key(m));
+                state::spaces_came(&mut self.model, &workspaces);
                 self.model.spaces = workspaces;
                 self.note_hand();
                 self.ping_machines();

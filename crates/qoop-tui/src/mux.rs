@@ -258,6 +258,11 @@ struct Link {
     /// kind are held until this link answers again.
     stale_agents: bool,
     stale_spaces: bool,
+    /// An agent list (and its splits) this link answered without an agent its last space list
+    /// does not call asleep, kept here until the space list asked for it says where the agent
+    /// went; meanwhile the interface gets this link's rows as they were. A sleep ends a tab after
+    /// marking it, so that list names it asleep, and no interface sees the tab in neither list.
+    held_agents: Option<(Vec<AgentRow>, Vec<Pane>)>,
     /// Whether this link has ever answered an agent list. With `listed`, what holds the
     /// merged lists back until the local daemon has spoken: a first list made of a remote's
     /// placeholder alone parks the interface on it, empty, for as long as that host is
@@ -292,6 +297,7 @@ impl Link {
             stale_agents: false,
             stale_spaces: false,
             agents_seen: false,
+            held_agents: None,
         }
     }
 
@@ -1618,6 +1624,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                     && qoop_runtime::paths::is_newer_version(&server_version, &l.server_version))
                 .then(|| format!("{} now runs qoop {server_version}", l.name));
                 l.conn = Some((conn, writer));
+                l.held_agents = None;
                 note_menus(link, &server_version);
                 l.server_version = server_version;
                 l.control_seq = 0;
@@ -1714,6 +1721,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 l.order_owed = 0;
                 l.stale_agents = false;
                 l.stale_spaces = false;
+                l.held_agents = None;
                 l.agents.clear();
                 l.splits.clear();
                 l.desired.clear();
@@ -1894,11 +1902,11 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
         let name = l.name.clone();
         match response {
             C::Agents { agents, splits, .. } => {
-                l.splits = splits
+                let splits: Vec<Pane> = splits
                     .iter()
                     .filter_map(|tree| tree.map(&|t| terminal_out(link, t)))
                     .collect();
-                l.agents = agents
+                let agents: Vec<AgentRow> = agents
                     .into_iter()
                     .filter_map(|mut row| {
                         row.terminal = terminal_out(link, row.terminal)?;
@@ -1906,7 +1914,8 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                         Some(row)
                     })
                     .collect();
-                l.stale_agents = false;
+                // A close or a sleep from this interface already said where its tab went.
+                let said = std::mem::take(&mut l.stale_agents);
                 l.agents_seen = true;
                 note_unlisted(link, false);
                 let id = if id.starts_with("mux-") {
@@ -1914,6 +1923,30 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 } else {
                     id
                 };
+                let listed_asleep = |t: u32| {
+                    l.spaces
+                        .iter()
+                        .any(|w| w.sleeping.iter().any(|tab| tab.terminal == t))
+                };
+                // Gone, or an agent no longer: a sleep ends the agent a moment before its tab, and
+                // the shell shows between.
+                let left = l.agents.iter().any(|old| {
+                    let now = agents.iter().find(|row| row.terminal == old.terminal);
+                    now.is_none_or(|row| old.agent && !row.agent) && !listed_asleep(old.terminal)
+                });
+                let asked = !said
+                    && (l.held_agents.is_some()
+                        || left
+                            && l.send(&ControlRequest::ListWorkspaces {
+                                id: "mux-spaces".into(),
+                            }));
+                if left && asked {
+                    l.held_agents = Some((agents, splits));
+                } else {
+                    l.agents = agents;
+                    l.splits = splits;
+                    l.held_agents = None;
+                }
                 self.push_agents(&id).await
             }
             C::Workspaces { workspaces, .. } => {
@@ -1960,6 +1993,11 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                     .iter()
                     .map(|w| format!("{name}:{}", workspace_in(w.id).1))
                     .collect();
+                // The agent list kept for this one is the agents now: they go out right after it.
+                if let Some((agents, splits)) = l.held_agents.take() {
+                    l.agents = agents;
+                    l.splits = splits;
+                }
                 self.refresh_order(link, &name, &listed);
                 // Its own answer to coming up, or the interface's question: either way the
                 // interface gets the whole list, with anything that vanished closed first.
@@ -2018,6 +2056,12 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
             C::Failed { .. } if id.starts_with("mux-") => {
                 l.listed = true;
                 l.agents_seen = true;
+                // A space list asked for an agent that left and refused: the kept agents go
+                // out as they are rather than never.
+                if let Some((agents, splits)) = l.held_agents.take() {
+                    l.agents = agents;
+                    l.splits = splits;
+                }
                 self.push_lists("mux").await
             }
             // Its own housekeeping; the interface did not ask.
@@ -3037,6 +3081,162 @@ mod tests {
             tried: BTreeSet::new(),
         };
         (mux, home_rx, remote_rx, held)
+    }
+
+    /// Every answer the mux sent the interface since the last look, in order.
+    fn said(mux: &mut Mux<Vec<u8>>) -> Vec<ControlResponse> {
+        let mut down = BytesMut::from(&std::mem::take(&mut mux.down)[..]);
+        let mut out = Vec::new();
+        while let Ok(Some(frame)) = Frame::decode(&mut down) {
+            if let Ok(response) = serde_json::from_slice::<ControlResponse>(&frame.body) {
+                out.push(response);
+            }
+        }
+        out
+    }
+
+    /// An agent that leaves the agent list (or turns back into its shell, as a sleep ends it
+    /// first) while the space list does not call it asleep: the mux asks for the space list
+    /// and keeps the new agent list until it comes, answering meanwhile with the rows as they
+    /// were, so no interface sees the tab in neither list. A closed tab is gone a list later.
+    #[tokio::test]
+    async fn an_agent_that_leaves_waits_for_the_space_list_that_says_where_it_went() {
+        let (mut mux, mut home_rx, _remote_rx, _events) = two_links();
+        let tab = |terminal: u32, agent: bool| -> AgentRow {
+            serde_json::from_value(serde_json::json!({
+                "terminal": terminal, "workspace": 1, "program": "claude", "agent": agent,
+                "behind": null, "state": "idle", "generation": null,
+            }))
+            .expect("row")
+        };
+        let space = |sleeping: &[u32]| WorkspaceRow {
+            dir: None,
+            keep_awake: false,
+            qass_skip: false,
+            id: 1,
+            name: "alpha".into(),
+            terminals: 2 - sleeping.len(),
+            asleep: false,
+            sleeping: sleeping
+                .iter()
+                .map(|&terminal| qoop_runtime::control::SleepingTab {
+                    terminal,
+                    lead: None,
+                    title: None,
+                    agent: Some("claude".into()),
+                    session: None,
+                    cwd: "/tmp".into(),
+                })
+                .collect(),
+            closable: true,
+            ink: None,
+            link: None,
+            link_reason: None,
+            goal: None,
+        };
+        let agents = |id: &str, rows: Vec<AgentRow>| ControlResponse::Agents {
+            id: id.into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        };
+        let spaces = |id: &str, sleeping: &[u32]| ControlResponse::Workspaces {
+            id: id.into(),
+            workspaces: vec![space(sleeping)],
+        };
+        // What the interface was last given for these terminals: (number, agent).
+        let shown = |out: &[ControlResponse]| -> Vec<(u32, bool)> {
+            out.iter()
+                .rev()
+                .find_map(|r| match r {
+                    ControlResponse::Agents { agents, .. } => Some(
+                        agents
+                            .iter()
+                            .filter(|a| a.terminal == 5 || a.terminal == 6)
+                            .map(|a| (a.terminal, a.agent))
+                            .collect(),
+                    ),
+                    _ => None,
+                })
+                .unwrap_or_default()
+        };
+        mux.answer(0, spaces("s1", &[])).await.expect("spaces");
+        mux.answer(0, agents("a1", vec![tab(5, true), tab(6, true)]))
+            .await
+            .expect("agents");
+        said(&mut mux);
+        while home_rx.try_recv().is_ok() {}
+
+        // 6 goes to sleep: its agent ends first and the shell shows. The interface's question
+        // is answered at once, with 6 as it was, and the space list is asked for.
+        mux.answer(0, agents("index-7", vec![tab(5, true), tab(6, false)]))
+            .await
+            .expect("agents");
+        let out = said(&mut mux);
+        assert!(
+            out.iter()
+                .any(|r| matches!(r, ControlResponse::Agents { id, .. } if id == "index-7")),
+            "{out:?}"
+        );
+        assert_eq!(shown(&out), vec![(5, true), (6, true)], "6 as it was");
+        let asked: ControlRequest = body_of(&home_rx.try_recv().expect("asked"));
+        assert!(
+            matches!(asked, ControlRequest::ListWorkspaces { .. }),
+            "{asked:?}"
+        );
+        // Its answer names 6 asleep: the space list, then the agents kept for it.
+        mux.answer(0, spaces("mux-spaces", &[6]))
+            .await
+            .expect("spaces");
+        let out = said(&mut mux);
+        let at_spaces = out
+            .iter()
+            .position(|r| matches!(r, ControlResponse::Workspaces { .. }))
+            .expect("the space list");
+        let at_agents = out
+            .iter()
+            .position(|r| matches!(r, ControlResponse::Agents { .. }))
+            .expect("the agent list");
+        assert!(at_spaces < at_agents, "{out:?}");
+        assert_eq!(shown(&out), vec![(5, true), (6, false)]);
+        // Then its tab ends: already listed asleep, nothing is kept back.
+        mux.answer(0, agents("index-8", vec![tab(5, true)]))
+            .await
+            .expect("agents");
+        assert_eq!(shown(&said(&mut mux)), vec![(5, true)]);
+
+        // A close: 5 leaves and no list calls it asleep; it goes once the list says so, and a
+        // refused list lets it go too.
+        mux.answer(0, agents("index-9", vec![]))
+            .await
+            .expect("agents");
+        assert_eq!(
+            shown(&said(&mut mux)),
+            vec![(5, true)],
+            "until the space list"
+        );
+        mux.answer(
+            0,
+            ControlResponse::Failed {
+                id: "mux-spaces".into(),
+                reason: "the store is busy".into(),
+            },
+        )
+        .await
+        .expect("refused");
+        assert_eq!(shown(&said(&mut mux)), Vec::<(u32, bool)>::new(), "gone");
+
+        // A close from this interface: its answer already said where the tab went, so the next
+        // agent list is not kept back.
+        mux.answer(0, agents("index-10", vec![tab(5, true)]))
+            .await
+            .expect("agents");
+        said(&mut mux);
+        mux.touched(0);
+        mux.answer(0, agents("index-11", vec![]))
+            .await
+            .expect("agents");
+        assert_eq!(shown(&said(&mut mux)), Vec::<(u32, bool)>::new());
     }
 
     /// A history search on a remote space goes to that remote with its own number for the
