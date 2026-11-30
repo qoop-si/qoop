@@ -2657,6 +2657,74 @@ fn the_sidebar_lists_sleeping_tabs_from_the_space_list(cx: &mut TestAppContext) 
     );
 }
 
+/// A tab woken elsewhere keeps its row through the wake: listed asleep, then running with no
+/// agent yet while a wrapper starts it, then no longer listed asleep, then its agent back. It
+/// is on the column at every step.
+#[gpui::test]
+fn a_woken_tab_keeps_its_row_until_its_agent_is_back(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let step = |vcx: &mut gpui::VisualTestContext, answer: ControlResponse| {
+        vcx.update(|window, cx| {
+            desk.update(cx, |d, cx| {
+                d.folds.insert(1, true);
+                d.apply(Down::Answer(Box::new(answer)), window, cx);
+                cx.notify();
+            })
+        });
+        vcx.run_until_parked();
+    };
+    let (rows, spaces) =
+        desk.read_with(&vcx, |d, _| (d.model.rows.clone(), d.model.spaces.clone()));
+    let agents = |rows: Vec<qoop_runtime::control::AgentRow>| ControlResponse::Agents {
+        id: "index".into(),
+        agents: rows,
+        splits: Vec::new(),
+        qass_checks: None,
+    };
+    let with_sleeper = |asleep: bool| {
+        let mut spaces = spaces.clone();
+        if asleep {
+            spaces[0].sleeping = crate::state::tests::sleepy_space(
+                1,
+                "acme-web",
+                &[(2, 2, Some("claude"), "readme")],
+            )
+            .sleeping;
+        }
+        ControlResponse::Workspaces {
+            id: "spaces".into(),
+            workspaces: spaces,
+        }
+    };
+    step(&mut vcx, with_sleeper(true));
+    step(
+        &mut vcx,
+        agents(rows.iter().filter(|r| r.terminal != 2).cloned().collect()),
+    );
+    assert!(vcx.debug_bounds("tree-row-2").is_some(), "asleep");
+
+    let mut starting = rows.clone();
+    if let Some(r) = starting.iter_mut().find(|r| r.terminal == 2) {
+        r.agent = false;
+        r.state = "unknown".into();
+    }
+    step(&mut vcx, agents(starting.clone()));
+    assert!(
+        vcx.debug_bounds("tree-row-2").is_some(),
+        "started, still listed asleep"
+    );
+    step(&mut vcx, with_sleeper(false));
+    assert!(
+        vcx.debug_bounds("tree-row-2").is_some(),
+        "the mark came off before its agent was back"
+    );
+    step(&mut vcx, agents(rows));
+    assert!(
+        vcx.debug_bounds("tree-row-2").is_some(),
+        "its agent is back"
+    );
+}
+
 /// A remote that stops answering: retrying at first, then after 15 s its sidebar line and the banner
 /// say "not reached, as of", its rows stay (neutral, as of then) and cannot be answered; back,
 /// it is live again. This Mac's daemon gone: every machine as of then.

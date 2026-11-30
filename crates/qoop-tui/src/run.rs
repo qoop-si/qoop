@@ -1746,8 +1746,8 @@ impl State {
     }
 
     /// The terminal `ctrl-a N` reaches: the `n`th tab on the bar, counted from one, because
-    /// that is the number a person reads off it. The bar numbers the sleeping tabs after the
-    /// awake ones, so they count here too. A number past the end is no tab.
+    /// that is the number a person reads off it. The bar numbers the sleeping tabs in their place
+    /// among the awake ones, so they count here too. A number past the end is no tab.
     fn tab_at(&self, n: usize) -> Option<u32> {
         screen::bar_tabs(&self.rows, &self.panes(), self.space, &self.spaces)
             .get(n.checked_sub(1)?)
@@ -7231,16 +7231,6 @@ fn listed_asleep_running(
     })
 }
 
-/// How long a tab between awake and asleep keeps its row with nothing yet said about it:
-/// a wake whose row has not come, a sleep whose row has left the agents but not yet reached
-/// the space list. One round trip is what either waits on.
-const BETWEEN_SECS: i64 = 3;
-
-/// How long a woken tab keeps its row once it runs and its agent is not back yet: what a
-/// wrapper (`cswap`) and the agent's own start take. A resume that fails leaves a shell,
-/// which the column does not list, so the row goes then.
-const WAKING_SECS: i64 = 20;
-
 /// How long a sleep this client asked for may take before its tabs leave the agents: a
 /// whole space ends its tabs one after another, each given up to three seconds.
 const GOING_SECS: i64 = 60;
@@ -7274,94 +7264,23 @@ fn going_to_sleep(state: &mut State, space: i64, tabs: &[u32]) {
     }
 }
 
-/// Whether a woken tab's agent is back: an agent row past its start. Not the first moment it
-/// reads as one: a launcher named like the agent (a shell function, a shim script) reads as it
-/// and then as a wrapper (`cswap`) before the agent itself runs.
-fn agent_back(row: &AgentRow) -> bool {
-    row.agent && !matches!(row.state.as_str(), "starting" | "unknown")
-}
-
-/// A new index against the tabs between awake and asleep: a woken one whose agent is back
-/// is let go, one first seen running without it gets the time its agent takes to start
-/// (once), one gone from the agents and listed asleep is asleep, and one this client put to
-/// sleep that has left the agents waits a round trip for the space list.
-fn between_on_index(state: &mut State, agents: &[AgentRow]) {
-    let now = sidebar::now_unix();
-    let (rows, spaces) = (&state.rows, &state.spaces);
-    let asleep = |t: u32| {
-        spaces
-            .iter()
-            .any(|w| w.sleeping.iter().any(|s| s.terminal == t))
-    };
-    state.between.retain(|terminal, b| {
-        let row = agents.iter().find(|r| r.terminal == *terminal);
-        match (b.waking, row) {
-            (true, Some(row)) if agent_back(row) => false,
-            (true, Some(_)) => {
-                if !rows.iter().any(|r| r.terminal == *terminal) {
-                    b.until = b.until.max(now + WAKING_SECS);
-                }
-                true
-            }
-            (_, None) if asleep(*terminal) => false,
-            (false, row) if row.is_none_or(|r| !r.agent) => {
-                b.until = b.until.min(now + BETWEEN_SECS);
-                true
-            }
-            _ => true,
-        }
-    });
-}
-
-/// A new space list against the tabs between awake and asleep: whatever it lists asleep is
-/// asleep and drawn as such, and a sleeping agent tab it no longer lists is waking. Not for a
-/// machine whose link is down: its placeholder lists nothing, and nothing of it woke.
+/// A new space list against the tabs between awake and asleep
+/// (`sidebar::between_on_spaces`), past the tabs closed from here.
 fn between_on_spaces(state: &mut State, workspaces: &[qoop_runtime::control::WorkspaceRow]) {
-    use qoop_runtime::control::LinkState;
-    let listed = |terminal: u32| {
+    sidebar::between_on_spaces(
+        &mut state.between,
+        &state.spaces,
+        &state.rows,
+        workspaces,
+        &state.closed,
+        sidebar::now_unix(),
+    );
+    // A close is done with once the list no longer names the tab.
+    state.closed.retain(|t| {
         workspaces
             .iter()
-            .any(|w| w.sleeping.iter().any(|t| t.terminal == terminal))
-    };
-    // Asleep once it is listed so and its row has gone: a sleep marks a tab before it ends
-    // it, so a list read in between lists a tab still running, and the mux may hand on an
-    // older list after that one.
-    let rows = &state.rows;
-    state
-        .between
-        .retain(|terminal, _| !listed(*terminal) || rows.iter().any(|r| r.terminal == *terminal));
-    let now = sidebar::now_unix();
-    for old in &state.spaces {
-        let Some(new) = workspaces.iter().find(|w| w.id == old.id) else {
-            continue;
-        };
-        if new.link.is_some_and(|link| link != LinkState::Up) {
-            continue;
-        }
-        for tab in old
-            .sleeping
-            .iter()
-            .filter(|t| t.agent.is_some() && !listed(t.terminal))
-            .filter(|t| !state.closed.contains(&t.terminal))
-        {
-            let row = state.rows.iter().find(|r| r.terminal == tab.terminal);
-            if row.is_some_and(agent_back) {
-                continue;
-            }
-            let runs = row.is_some();
-            state
-                .between
-                .entry(tab.terminal)
-                .or_insert(sidebar::Between {
-                    space: old.id,
-                    tab: tab.clone(),
-                    waking: true,
-                    until: now + if runs { WAKING_SECS } else { BETWEEN_SECS },
-                });
-        }
-    }
-    // A close is done with once the list no longer names the tab.
-    state.closed.retain(|terminal| listed(*terminal));
+            .any(|w| w.sleeping.iter().any(|s| s.terminal == *t))
+    });
 }
 
 /// Whether an index says qass's skip moved on a tab it already listed. A space skipped or
@@ -17010,7 +16929,13 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                 .iter()
                 .map(|r| (r.terminal, sidebar::shown_state(r).to_string()))
                 .collect();
-            between_on_index(state, &agents);
+            sidebar::between_on_index(
+                &mut state.between,
+                &state.rows,
+                &state.spaces,
+                &agents,
+                sidebar::now_unix(),
+            );
             state.rows = agents;
             sidebar::qass_last(&mut state.spaces, &mut state.rows);
             follow_adopted(state);
@@ -26010,7 +25935,38 @@ mod tests {
         assert_eq!(state.waking, None);
     }
 
-    /// A space half asleep: its sleeping tabs sit on the bar after the awake ones, one per
+    /// A sleeping tab sits on the bar where it stood awake, and a running one is on it once.
+    #[test]
+    fn a_sleeping_tab_keeps_its_place_on_the_bar() {
+        let mut state = state();
+        state.rows = vec![agent(7, 2, "claude", "idle"), agent(9, 2, "claude", "idle")];
+        state.space = Some(2);
+        state.spaces[1] = WorkspaceRow {
+            asleep: false,
+            terminals: 2,
+            ..asleep(2, "webshop", &[8])
+        };
+        let bar = |state: &State| -> Vec<u32> {
+            screen::bar_tabs(&state.rows, &state.panes(), state.space, &state.spaces)
+                .iter()
+                .map(|r| r.terminal)
+                .collect()
+        };
+        assert_eq!(bar(&state), vec![7, 8, 9]);
+        assert_eq!(
+            state.tab_at(2),
+            Some(8),
+            "ctrl-a 2 is the second tab read off the bar"
+        );
+        state.rows.insert(1, agent(8, 2, "claude", "starting"));
+        assert_eq!(
+            bar(&state),
+            vec![7, 8, 9],
+            "awake again, listed asleep: once"
+        );
+    }
+
+    /// A space half asleep: its sleeping tabs sit on the bar in their place, one per
     /// tab however many panes it had, dim; the keyboard can rest on one without waking it,
     /// and `ctrl-a n/p` from there go to the awake tabs.
     #[test]

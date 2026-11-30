@@ -866,6 +866,111 @@ fn betweens<'a>(c: &Column<'a>, space: &WorkspaceRow) -> Vec<&'a SleepingTab> {
         .collect()
 }
 
+/// How long a tab between awake and asleep keeps its row with nothing yet said about it:
+/// a wake whose row has not come, a sleep whose row has left the agents but not yet reached
+/// the space list. One round trip is what either waits on.
+const BETWEEN_SECS: i64 = 3;
+
+/// How long a woken tab keeps its row once it runs and its agent is not back yet: what a
+/// wrapper (`cswap`) and the agent's own start take. A resume that fails leaves a shell,
+/// which the column does not list, so the row goes then.
+const WAKING_SECS: i64 = 20;
+
+/// Whether a woken tab's agent is back: an agent row past its start. Not the first moment it
+/// reads as one: a launcher named like the agent (a shell function, a shim script) reads as it
+/// and then as a wrapper (`cswap`) before the agent itself runs.
+fn agent_back(row: &AgentRow) -> bool {
+    row.agent && !matches!(row.state.as_str(), "starting" | "unknown")
+}
+
+/// A new index (`agents`) against the tabs between awake and asleep, `rows` and `spaces` being
+/// what the client held before it: a woken one whose agent is back is let go, one first seen
+/// running without it gets the time its agent takes to start (once), one gone from the agents
+/// and listed asleep is asleep, and one going to sleep that has left the agents waits a round
+/// trip for the space list. The TUI and the desktop both keep their tabs between this way.
+pub fn between_on_index(
+    between: &mut Betweens,
+    rows: &[AgentRow],
+    spaces: &[WorkspaceRow],
+    agents: &[AgentRow],
+    now: i64,
+) {
+    let asleep = |t: u32| {
+        spaces
+            .iter()
+            .any(|w| w.sleeping.iter().any(|s| s.terminal == t))
+    };
+    between.retain(|terminal, b| {
+        let row = agents.iter().find(|r| r.terminal == *terminal);
+        match (b.waking, row) {
+            (true, Some(row)) if agent_back(row) => false,
+            (true, Some(_)) => {
+                if !rows.iter().any(|r| r.terminal == *terminal) {
+                    b.until = b.until.max(now + WAKING_SECS);
+                }
+                true
+            }
+            (_, None) if asleep(*terminal) => false,
+            (false, row) if row.is_none_or(|r| !r.agent) => {
+                b.until = b.until.min(now + BETWEEN_SECS);
+                true
+            }
+            _ => true,
+        }
+    });
+}
+
+/// A new space list (`workspaces`) against the tabs between awake and asleep, `spaces` and
+/// `rows` being what the client held before it: whatever it lists asleep is asleep and drawn
+/// as such, and a sleeping agent tab it no longer lists is waking, unless the client closed it
+/// (`closed`). Not for a machine whose link is down: its placeholder lists nothing, and
+/// nothing of it woke.
+pub fn between_on_spaces(
+    between: &mut Betweens,
+    spaces: &[WorkspaceRow],
+    rows: &[AgentRow],
+    workspaces: &[WorkspaceRow],
+    closed: &std::collections::BTreeSet<u32>,
+    now: i64,
+) {
+    use qoop_runtime::control::LinkState;
+    let listed = |terminal: u32| {
+        workspaces
+            .iter()
+            .any(|w| w.sleeping.iter().any(|t| t.terminal == terminal))
+    };
+    // Asleep once it is listed so and its row has gone: a sleep marks a tab before it ends
+    // it, so a list read in between lists a tab still running, and the mux may hand on an
+    // older list after that one.
+    between
+        .retain(|terminal, _| !listed(*terminal) || rows.iter().any(|r| r.terminal == *terminal));
+    for old in spaces {
+        let Some(new) = workspaces.iter().find(|w| w.id == old.id) else {
+            continue;
+        };
+        if new.link.is_some_and(|link| link != LinkState::Up) {
+            continue;
+        }
+        for tab in old
+            .sleeping
+            .iter()
+            .filter(|t| t.agent.is_some() && !listed(t.terminal) && !closed.contains(&t.terminal))
+        {
+            let row = rows.iter().find(|r| r.terminal == tab.terminal);
+            if row.is_some_and(agent_back) {
+                continue;
+            }
+            let runs = row.is_some();
+            between.entry(tab.terminal).or_insert(Between {
+                space: old.id,
+                tab: tab.clone(),
+                waking: true,
+                until: now + if runs { WAKING_SECS } else { BETWEEN_SECS },
+            });
+        }
+    }
+}
+
 /// One row of the column, and what a click on it means.
 type Row = (Line, Option<Hit>);
 

@@ -4,7 +4,7 @@
 //! The daemon decides every row's status once (`AgentRow::status`); this file only groups,
 //! orders, counts and words what it was told. It never classifies a state on its own.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use qoop_domain::status::{self, Status};
 use qoop_runtime::control::{
@@ -117,6 +117,13 @@ pub struct Model {
     /// What the shared answer rules read about qass and the hands to it (`qoop_tui::answers`):
     /// kept current by `Desk::note_hand` after every list, card read and switch.
     pub hand: qoop_tui::answers::HandInput,
+    /// The tabs between awake and asleep (`qoop_tui::sidebar::Between`), kept as the TUI keeps
+    /// them: a woken tab whose agent is not back yet (it reads as no agent while a wrapper
+    /// starts it) stays listed, faint, in its place, rather than gone for seconds.
+    pub between: qoop_tui::sidebar::Betweens,
+    /// Each tab's last activity as its awake row last said it: a tab that sleeps keeps its
+    /// place in the newest-first order by it, rather than dropping to the bottom.
+    pub stamps: BTreeMap<u32, i64>,
 }
 
 /// One line of home's lists: an awake agent's row, or a sleeping tab that held an agent.
@@ -181,9 +188,9 @@ pub fn active_at(entry: Entry<'_>) -> Option<i64> {
     }
 }
 
-/// Newest activity first, no time last; a stable sort, so ties keep the daemon's order.
-fn newest_first(rows: &mut [Entry<'_>]) {
-    rows.sort_by_key(|e| std::cmp::Reverse(active_at(*e)));
+/// Newest activity first by `at`, no time last; a stable sort, so ties keep the daemon's order.
+fn newest_first(rows: &mut [Entry<'_>], at: impl Fn(Entry<'_>) -> Option<i64>) {
+    rows.sort_by_key(|e| std::cmp::Reverse(at(*e)));
 }
 
 /// The column's order: the spaces, or one list by what each agent asks.
@@ -308,11 +315,31 @@ impl Model {
                 }
             }
         }
+        // A tab between awake and asleep that neither list draws yet keeps its faint row.
+        let now = qoop_tui::sidebar::now_unix();
+        for b in self.between.values() {
+            if b.until > now
+                && !qass.contains(&b.space)
+                && !out.iter().any(|e| e.terminal() == b.tab.terminal)
+            {
+                out.push(Entry::Asleep(&b.tab, b.space));
+            }
+        }
         out
     }
 
+    /// When an entry was last active: its own time, or for a sleeping tab the time its awake
+    /// row last said, so a sleep moves it nowhere.
+    fn active(&self, entry: Entry<'_>) -> Option<i64> {
+        active_at(entry).or_else(|| match entry {
+            Entry::Asleep(tab, _) => self.stamps.get(&tab.terminal).copied(),
+            Entry::Live(_) => None,
+        })
+    }
+
     /// The spaces, the one with the newest activity first, each with its agents newest first;
-    /// what has no time (a daemon restarted, an older daemon, a sleeping tab) last, ties in the
+    /// a sleeping tab by the time its awake row last said; what has no time (a daemon restarted,
+    /// an older daemon, a tab that slept before this window saw it) last, ties in the
     /// daemon's order. An empty space of This Mac is listed too (its `+` starts work there), but
     /// never qass's nor the session's empty default; another computer's empty spaces are not
     /// (they repeated once per computer, "default 0 agents, nano"; New agent still reaches them).
@@ -328,14 +355,14 @@ impl Model {
                     .copied()
                     .filter(|e| e.workspace() == space.id)
                     .collect();
-                newest_first(&mut all);
+                newest_first(&mut all, |e| self.active(e));
                 let here = machine_of(space.id) == 0;
                 (!all.is_empty() || (here && !empty_default(space)))
                     .then_some(Group { space, rows: all })
             })
             .collect();
         // A space is as new as its newest agent, which the sort put first.
-        groups.sort_by_key(|g| std::cmp::Reverse(g.rows.first().and_then(|e| active_at(*e))));
+        groups.sort_by_key(|g| std::cmp::Reverse(g.rows.first().and_then(|e| self.active(*e))));
         groups
     }
 
@@ -343,7 +370,7 @@ impl Model {
     /// rank, newest first inside each.
     pub fn priority(&self) -> Vec<Entry<'_>> {
         let mut all = self.agents();
-        newest_first(&mut all);
+        newest_first(&mut all, |e| self.active(e));
         all.sort_by_key(|e| e.kind().rank());
         all
     }
@@ -1470,6 +1497,45 @@ pub fn short_space(space: &WorkspaceRow) -> String {
     name.split(" (").next().unwrap_or(name).to_string()
 }
 
+/// A new agent list, before it replaces `model.rows`: the tabs between awake and asleep move
+/// on (`qoop_tui::sidebar::between_on_index`), and each row's activity is remembered for the
+/// moment it sleeps.
+pub fn rows_came(model: &mut Model, agents: &[AgentRow]) {
+    qoop_tui::sidebar::between_on_index(
+        &mut model.between,
+        &model.rows,
+        &model.spaces,
+        agents,
+        qoop_tui::sidebar::now_unix(),
+    );
+    for row in agents {
+        if let Some(at) = row.last_active_at_unix {
+            model.stamps.insert(row.terminal, at);
+        }
+    }
+}
+
+/// A new space list, before it replaces `model.spaces`: a sleeping tab it no longer lists is
+/// waking (`qoop_tui::sidebar::between_on_spaces`; this window closes no tab), and a tab that
+/// is neither running nor asleep has no time left to keep.
+pub fn spaces_came(model: &mut Model, workspaces: &[WorkspaceRow]) {
+    qoop_tui::sidebar::between_on_spaces(
+        &mut model.between,
+        &model.spaces,
+        &model.rows,
+        workspaces,
+        &BTreeSet::new(),
+        qoop_tui::sidebar::now_unix(),
+    );
+    let rows = &model.rows;
+    model.stamps.retain(|t, _| {
+        rows.iter().any(|r| r.terminal == *t)
+            || workspaces
+                .iter()
+                .any(|w| w.sleeping.iter().any(|s| s.terminal == *t))
+    });
+}
+
 /// A machine not answering keeps the rows it last had: the mux drops a lost link's agents,
 /// the window keeps them, as of then. The rows of `before` to add to `now`.
 pub fn unreached_rows(
@@ -1907,6 +1973,62 @@ pub(crate) mod tests {
             .map(|g| g.space.name.as_str())
             .collect();
         assert_eq!(names, ["acme-web", "api", "staging:billing-api"]);
+    }
+
+    /// A tab that sleeps keeps its place in its space by the time its awake row last said, and
+    /// one waking stays listed in it while a wrapper starts its agent (it reads as no agent then),
+    /// through the same lists the window gets.
+    #[test]
+    fn a_tab_keeps_its_place_while_it_sleeps_and_stays_listed_while_it_wakes() {
+        let mut m = fixture();
+        let mut rows = m.rows.clone();
+        for (t, when) in [(1, 300), (2, 200), (3, 100)] {
+            if let Some(r) = rows.iter_mut().find(|r| r.terminal == t) {
+                r.last_active_at_unix = Some(when);
+            }
+        }
+        rows_came(&mut m, &rows);
+        m.rows = rows.clone();
+        let web = |m: &Model| -> Vec<u32> {
+            m.groups()
+                .iter()
+                .find(|g| g.space.name == "acme-web")
+                .map(|g| g.rows.iter().map(|e| e.terminal()).collect())
+                .unwrap_or_default()
+        };
+        assert_eq!(web(&m), [1, 2, 3]);
+
+        // 2 sleeps: the space list names it asleep, the agent list drops it.
+        let mut spaces = m.spaces.clone();
+        spaces[0].sleeping =
+            sleepy_space(1, "acme-web", &[(2, 2, Some("claude"), "readme")]).sleeping;
+        spaces_came(&mut m, &spaces);
+        m.spaces = spaces.clone();
+        let without: Vec<AgentRow> = rows.iter().filter(|r| r.terminal != 2).cloned().collect();
+        rows_came(&mut m, &without);
+        m.rows = without;
+        assert_eq!(web(&m), [1, 2, 3], "asleep where it was, not last");
+
+        // 2 wakes: it runs with no agent yet, and the space list no longer names it.
+        let mut starting = rows.clone();
+        if let Some(r) = starting.iter_mut().find(|r| r.terminal == 2) {
+            r.agent = false;
+            r.state = "unknown".into();
+            r.last_active_at_unix = None;
+        }
+        rows_came(&mut m, &starting);
+        m.rows = starting;
+        let mut awake = spaces.clone();
+        awake[0].sleeping.clear();
+        spaces_came(&mut m, &awake);
+        m.spaces = awake;
+        assert_eq!(web(&m), [1, 2, 3], "waking, still listed in its place");
+
+        // Its agent is back.
+        rows_came(&mut m, &rows);
+        m.rows = rows;
+        assert_eq!(web(&m), [1, 2, 3]);
+        assert!(m.between.is_empty(), "let go once its agent is back");
     }
 
     /// Priority is one list: Needs you, then Failed, then the rest by rank, newest first in

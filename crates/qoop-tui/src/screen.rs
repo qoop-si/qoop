@@ -816,9 +816,13 @@ pub fn in_space(rows: &[AgentRow], space: Option<i64>) -> Vec<AgentRow> {
         .collect()
 }
 
-/// The tabs on the bar: the live ones of the space, splits folded into their tab, then its
+/// The tabs on the bar: the live ones of the space, splits folded into their tab, and its
 /// sleeping tabs, one per tab, in the state `sleeping` so they paint dim. A sleeping shell
 /// has no other door: the column lists agents, and a click here is what wakes it.
+///
+/// A sleeping tab stands where it stood awake, by its number as the column places it, so a
+/// sleep or a wake moves no other tab (nor its `ctrl-a N`). One that runs again while a list
+/// from before its wake still names it is on the bar once, awake.
 pub fn bar_tabs(
     rows: &[AgentRow],
     panes: &std::collections::BTreeMap<u32, u32>,
@@ -836,49 +840,58 @@ pub fn bar_tabs(
     for tab in sleeping
         .iter()
         .filter(|t| t.lead.is_none_or(|lead| lead == t.terminal))
+        .filter(|t| !rows.iter().any(|r| r.terminal == t.terminal))
     {
-        tabs.push(AgentRow {
-            command: None,
-            clients: Vec::new(),
-            menu: None,
-            typed_by: None,
-            parked: false,
-            keep_awake: false,
-            qass_skip: false,
-            background: 0,
-            subagents: 0,
-            task: None,
-            news: false,
-            terminal: tab.terminal,
-            name: tab.title.clone(),
-            workspace: space.unwrap_or_default(),
-            agent: tab.agent.is_some(),
-            // A shell keeps no program name through a sleep: called one, not a bare number.
-            program: Some(tab.agent.clone().unwrap_or_else(|| "shell".to_string())),
-            behind: None,
-            state: "sleeping".to_string(),
-            generation: None,
-            readiness: "asleep".to_string(),
-            source: None,
-            rule: None,
-            manifest: None,
-            agent_session: None,
-            agent_title: tab.session.clone(),
-            last_active_at_unix: None,
-            stop: None,
-            cwd: Some(tab.cwd.clone()),
-            slept_at_unix: None,
-            activity: None,
-            pgid: None,
-            shell_pid: None,
-            discards: None,
-            status: None,
-            answered: None,
-            with_qass: false,
-            qass_missed: false,
-            qass_away: None,
-            menu_seal: None,
-        });
+        // ponytail: by number, as the column places them (see `sidebar::content`).
+        let at = tabs
+            .iter()
+            .position(|r| r.terminal > tab.terminal)
+            .unwrap_or(tabs.len());
+        tabs.insert(
+            at,
+            AgentRow {
+                command: None,
+                clients: Vec::new(),
+                menu: None,
+                typed_by: None,
+                parked: false,
+                keep_awake: false,
+                qass_skip: false,
+                background: 0,
+                subagents: 0,
+                task: None,
+                news: false,
+                terminal: tab.terminal,
+                name: tab.title.clone(),
+                workspace: space.unwrap_or_default(),
+                agent: tab.agent.is_some(),
+                // A shell keeps no program name through a sleep: called one, not a bare number.
+                program: Some(tab.agent.clone().unwrap_or_else(|| "shell".to_string())),
+                behind: None,
+                state: "sleeping".to_string(),
+                generation: None,
+                readiness: "asleep".to_string(),
+                source: None,
+                rule: None,
+                manifest: None,
+                agent_session: None,
+                agent_title: tab.session.clone(),
+                last_active_at_unix: None,
+                stop: None,
+                cwd: Some(tab.cwd.clone()),
+                slept_at_unix: None,
+                activity: None,
+                pgid: None,
+                shell_pid: None,
+                discards: None,
+                status: None,
+                answered: None,
+                with_qass: false,
+                qass_missed: false,
+                qass_away: None,
+                menu_seal: None,
+            },
+        );
     }
     tabs
 }
