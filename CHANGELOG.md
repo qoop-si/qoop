@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.1](https://github.com/qoop-si/qoop/compare/v0.23.0...v0.23.1) (2026-11-30)
+
+
+### Fixed
+
+* a sleep started anywhere no longer blinks the tab out ([fdb221c](https://github.com/qoop-si/qoop/commit/fdb221ce6d442379aa99293505c99b5688eb6b30))
+
 ## [0.23.0](https://github.com/qoop-si/qoop/compare/v0.22.1...v0.23.0) (2026-11-30)
 
 
