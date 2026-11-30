@@ -107,10 +107,11 @@ fn the_sidebar_lists_what_waits_the_open_agent_and_folds_the_rest(cx: &mut TestA
     );
 }
 
-/// The computers sit pinned under the spaces: This Mac and every other machine, with how it is
-/// reached; Retry now only where it can help, and no tag for This Mac's own agents.
+/// The computers sit at the top of Settings, not in the column: This Mac and every other machine,
+/// with how it is reached; Retry now only where it can help, and no tag for This Mac's own agents.
+/// Another computer's space with no agents is not in the column either.
 #[gpui::test]
-fn the_computers_are_pinned_under_the_spaces_with_their_reach(cx: &mut TestAppContext) {
+fn the_computers_sit_in_settings_and_not_in_the_column(cx: &mut TestAppContext) {
     let (desk, mut vcx, _rx) = open(cx);
     let parked = 2i64 << 40 | 1;
     vcx.update(|_, cx| {
@@ -134,7 +135,24 @@ fn the_computers_are_pinned_under_the_spaces_with_their_reach(cx: &mut TestAppCo
             .y
     };
     let remote_space: &'static str = format!("side-space-{}", 1i64 << 40 | 1).leak();
-    let order = [remote_space, "computer-0", "machine-1", "machine-2"];
+    assert!(
+        vcx.debug_bounds(remote_space).is_some(),
+        "a space with agents stays"
+    );
+    let empty: &'static str = format!("side-space-{parked}").leak();
+    assert!(
+        vcx.debug_bounds(empty).is_none(),
+        "another computer's empty space is not listed"
+    );
+    for gone in ["computer-0", "machine-1", "machine-2"] {
+        assert!(
+            vcx.debug_bounds(gone).is_none(),
+            "{gone} is not in the column"
+        );
+    }
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Settings, window, cx)));
+    vcx.run_until_parked();
+    let order = ["computer-0", "machine-1", "machine-2"];
     let ys: Vec<_> = order.iter().map(|s| y(&mut vcx, s)).collect();
     assert!(ys.windows(2).all(|w| w[0] < w[1]), "{order:?} at {ys:?}");
     assert!(
@@ -1423,10 +1441,6 @@ fn the_local_daemon_down_offers_start_and_no_remote_retry(cx: &mut TestAppContex
         banner.contains("staging not reached while This Mac is down"),
         "{banner}"
     );
-    // Its sidebar line wraps inside the sidebar rather than run out of it.
-    let word = vcx.debug_bounds("reach-word-1").expect("staging's line");
-    let side = desk.read_with(&vcx, |d, _| d.side_px());
-    assert!(word.right() <= gpui::px(side), "{word:?}");
 }
 
 /// Every control at the column's top takes the ring: from the window's own focus, Tab once
@@ -2707,6 +2721,9 @@ fn a_machine_not_answering_goes_stale_and_comes_back(cx: &mut TestAppContext) {
         words,
         "the sidebar line's words"
     );
+    // Its line in Settings' Computers says the same.
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Settings, window, cx)));
+    vcx.run_until_parked();
     assert!(vcx.debug_bounds("machine-1").is_some());
     let workspace = desk.read_with(&vcx, |d, _| d.model.row(remote_row).map(|r| r.workspace));
     assert_eq!(
@@ -3149,7 +3166,7 @@ fn an_idle_remote_from_before_pets_stays_live_on_its_refusals(cx: &mut TestAppCo
 }
 
 /// A machine whose link is down: its space reads by its own name (the ssh error only in the
-/// sidebar line's tooltip), that line offers Retry now, and Retry now or the window coming
+/// tooltip of its line in Settings' Computers), that line offers Retry now, and Retry now or the window coming
 /// back asks it at once, which makes the mux try it then rather than at the end of its backoff.
 #[gpui::test]
 fn a_down_machine_reads_by_name_and_retries_at_once(cx: &mut TestAppContext) {
@@ -3189,9 +3206,11 @@ fn a_down_machine_reads_by_name_and_retries_at_once(cx: &mut TestAppContext) {
         desk.read_with(&vcx, |d, _| d.link_reasons.get(&1).cloned())
             .is_some_and(|r| r.contains("Network is unreachable"))
     );
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Settings, window, cx)));
+    vcx.run_until_parked();
     assert!(
         vcx.debug_bounds("retry-1").is_some(),
-        "Retry now on its space's machine line"
+        "Retry now on its line in Settings' Computers"
     );
     // Its computer page says why and carries the same Retry now.
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Computer(1), window, cx)));

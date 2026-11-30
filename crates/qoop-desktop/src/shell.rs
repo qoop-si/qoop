@@ -324,6 +324,18 @@ impl Desk {
         if banner.is_none() && !lost && !connecting {
             return None;
         }
+        // Retry now for each machine the banner names, where a retry can reach it (the column's
+        // Computers, which carried it, moved to Settings).
+        let mut retries = Vec::new();
+        for (m, name, _) in state::machines(&self.model.spaces) {
+            let reach = self.machine_state(m);
+            let retry = m != 0
+                && (state::unreached(reach) || reach == MachineState::Retrying)
+                && !matches!(reach, MachineState::Behind { .. });
+            if retry {
+                retries.push(self.retry_button(m, &name, t, cx).into_any_element());
+            }
+        }
         Some(
             div()
                 .id("banner")
@@ -352,6 +364,7 @@ impl Desk {
                             .text_color(c(t.t1))
                             .child(banner),
                     )
+                    .children(retries)
                 })
                 // This Mac's daemon down: the step, where the state is said (FLOW-20).
                 .when(lost, |d| {
@@ -986,7 +999,6 @@ impl Desk {
                             .child(self.agent_list(&drawn, inbox, t, cx)),
                     )),
             )
-            .child(self.computers(t, cx))
     }
 
     /// The age a sidebar row shows. How long a waiting agent has waited is the Inbox's own wait
@@ -1018,9 +1030,10 @@ impl Desk {
         }
     }
 
-    /// The computers, pinned under the spaces: This Mac and every other machine with how it is
-    /// reached, its agent count, and Retry now where it is not.
-    fn computers(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The computers, at the top of Settings (out of the column since 2026-11-30: the owner wants
+    /// only agents there): This Mac and every other machine with how it is reached, its agent
+    /// count, and Retry now where it is not; a name opens its page.
+    pub(crate) fn computers(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let machines = state::machines(&self.model.spaces);
         div()
             .id("computers")

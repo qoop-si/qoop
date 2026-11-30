@@ -211,6 +211,7 @@ impl Desk {
                 .flex()
                 .flex_col()
                 .gap(px(10.))
+                .child(self.computers(t, cx))
                 .child(self.settings_machines(t, cx))
                 .when_some(self.settings.said.clone(), |d, said| {
                     d.child(
@@ -253,6 +254,7 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(10.))
+            .child(self.computers(t, cx))
             .child(self.settings_machines(t, cx))
             .child(
                 div()

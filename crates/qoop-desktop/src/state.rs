@@ -313,8 +313,9 @@ impl Model {
 
     /// The spaces, the one with the newest activity first, each with its agents newest first;
     /// what has no time (a daemon restarted, an older daemon, a sleeping tab) last, ties in the
-    /// daemon's order. An empty space is listed too, but never qass's nor the session's empty
-    /// default.
+    /// daemon's order. An empty space of This Mac is listed too (its `+` starts work there), but
+    /// never qass's nor the session's empty default; another computer's empty spaces are not
+    /// (they repeated once per computer, "default 0 agents, nano"; New agent still reaches them).
     pub fn groups(&self) -> Vec<Group<'_>> {
         let agents = self.agents();
         let mut groups: Vec<Group<'_>> = self
@@ -328,7 +329,9 @@ impl Model {
                     .filter(|e| e.workspace() == space.id)
                     .collect();
                 newest_first(&mut all);
-                (!all.is_empty() || !empty_default(space)).then_some(Group { space, rows: all })
+                let here = machine_of(space.id) == 0;
+                (!all.is_empty() || (here && !empty_default(space)))
+                    .then_some(Group { space, rows: all })
             })
             .collect();
         // A space is as new as its newest agent, which the sort put first.
@@ -1560,11 +1563,14 @@ pub fn clock(at: i64, zone: Zone) -> String {
     (zone.local)(at).clock()
 }
 
-/// A row's title: the name a person gave it, else its conversation's, else its program.
+/// A row's title: its conversation's (the daemon puts a name a person gave the conversation
+/// first), else the tab's name, else its program. The title leads, as the TUI's row does
+/// (`qoop_tui::sidebar::session_name`): a tab named after its program read "claude" over a
+/// conversation called "Disk usage analysis".
 pub fn title_of(row: &AgentRow) -> String {
     [
-        row.name.as_deref(),
         row.agent_title.as_deref(),
+        row.name.as_deref(),
         row.program.as_deref(),
     ]
     .into_iter()
@@ -1820,6 +1826,21 @@ pub(crate) mod tests {
             .find(|e| e.kind() == Kind::Sleeping)
             .expect("the sleeper");
         assert_eq!(asleep.title(), "Test suite status");
+    }
+
+    /// The conversation's title leads, as on the TUI: a tab named after its program does not
+    /// hide it. With no title the tab's name, then the program.
+    #[test]
+    fn a_title_leads_over_a_tab_named_after_its_program() {
+        let mut r = row(4, 1, "blocked", "claude", "Disk usage analysis");
+        r.name = Some("claude".into());
+        assert_eq!(title_of(&r), "Disk usage analysis");
+        r.agent_title = Some("  ".into());
+        assert_eq!(title_of(&r), "claude");
+        r.name = Some("p-r".into());
+        assert_eq!(title_of(&r), "p-r");
+        r.name = None;
+        assert_eq!(title_of(&r), "claude");
     }
 
     #[test]
