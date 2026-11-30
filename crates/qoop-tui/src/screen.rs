@@ -125,6 +125,8 @@ pub struct Chrome<'a> {
     pub shut: &'a sidebar::Shut,
     /// The awake spaces whose sleeping agents are listed rather than folded to one row.
     pub doze_open: &'a sidebar::Shut,
+    /// The tabs between awake and asleep, drawn in their place until the lists agree.
+    pub between: &'a sidebar::Betweens,
     /// Where the keyboard's attention is, for the key row.
     pub keys: KeyContext,
     /// What each local agent costs, sampled while `QOOP_USAGE=1`.
@@ -252,6 +254,7 @@ pub struct DragPaint {
 /// Nothing folded and nothing sampled, for a frame built without a client behind it.
 static NO_SHUT: sidebar::Shut = sidebar::Shut::new();
 static NO_USAGE: sidebar::Usage = sidebar::Usage::new();
+static NO_BETWEEN: sidebar::Betweens = sidebar::Betweens::new();
 
 impl Default for Chrome<'_> {
     fn default() -> Self {
@@ -259,6 +262,7 @@ impl Default for Chrome<'_> {
             chat_refused: false,
             shut: &NO_SHUT,
             doze_open: &NO_SHUT,
+            between: &NO_BETWEEN,
             keys: KeyContext::default(),
             usage: &NO_USAGE,
             answer: false,
@@ -326,6 +330,7 @@ impl Frame<'_> {
             width: self.sidebar_width,
             shut: self.chrome.shut,
             doze_open: self.chrome.doze_open,
+            between: self.chrome.between,
             usage: Some(self.chrome.usage),
             scroll: self.chrome.list_scroll,
             inbox: self.chrome.inbox,
@@ -8377,6 +8382,7 @@ mod tests {
                 width: sidebar::WIDTH,
                 shut: &shut,
                 doze_open: &shut,
+                between: &sidebar::Betweens::new(),
                 usage: None,
                 scroll: None,
                 icons: false,

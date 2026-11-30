@@ -1170,6 +1170,12 @@ struct State {
     /// The awake spaces whose sleeping agents are listed rather than folded to one row.
     /// Client-local and pruned the same way as `shut`.
     doze_open: sidebar::Shut,
+    /// The tabs between awake and asleep that keep their row until the agent list and the
+    /// space list agree about them (see `sidebar::Between`).
+    between: sidebar::Betweens,
+    /// Tabs closed from here, until the space list stops listing them: a sleeping one
+    /// leaving that list is closed, not waking.
+    closed: std::collections::BTreeSet<u32>,
     /// The last press landed in the left column, and no key has gone to the pane since:
     /// the key row names what the column answers to.
     in_column: bool,
@@ -1671,6 +1677,7 @@ impl State {
                 chat_refused: self.chat.is_refused(self.focused),
                 shut: &self.shut,
                 doze_open: &self.doze_open,
+                between: &self.between,
                 drag: None,
                 usage: &self.usage,
                 answer: self.answer.is_some(),
@@ -2934,6 +2941,7 @@ impl State {
             width: self.sidebar_width,
             shut: &self.shut,
             doze_open: &self.doze_open,
+            between: &self.between,
             armed: self.armed,
             drawer: self.drawer_view(),
             usage: Some(&self.usage),
@@ -7135,6 +7143,8 @@ fn park(state: &mut State, terminal: u32, request: &mut u64) {
 /// Put one tab of `space` to sleep, every pane of it: a key's or a click's, the same request.
 fn sleep_tab(state: &mut State, space: i64, terminal: u32, request: &mut u64) {
     *request += 1;
+    let group = state.group_of(terminal);
+    going_to_sleep(state, space, &group);
     state.message = Some("putting this tab to sleep".to_string());
     state.modes.outbox.push(ControlRequest::SleepWorkspace {
         id: format!("sleep-tab-{request}"),
@@ -7147,6 +7157,13 @@ fn sleep_tab(state: &mut State, space: i64, terminal: u32, request: &mut u64) {
 /// `wake` does, and a sleeping tab wakes alone, by a click or a key on it.
 fn sleep_space(state: &mut State, space: i64, request: &mut u64) {
     *request += 1;
+    let tabs: Vec<u32> = state
+        .rows
+        .iter()
+        .filter(|r| r.workspace == space)
+        .map(|r| r.terminal)
+        .collect();
+    going_to_sleep(state, space, &tabs);
     state.message = Some(format!("putting {} to sleep", space_name(state, space)));
     state.modes.outbox.push(ControlRequest::SleepWorkspace {
         id: format!("sleep-{request}"),
@@ -7184,11 +7201,167 @@ fn wake(state: &mut State, space: i64, tab: u32, request: &mut u64) {
 /// another client): nothing announces it but its tabs leaving or coming back, so an awake
 /// space that held tabs and now lists none, or a sleeping one with tabs listed, asks for
 /// the space list again.
+///
+/// A row an older daemon keeps for a slept tab (`state: "sleeping"`) is no terminal, and
+/// counting it would never match and ask on every list.
 fn slept_or_woken(spaces: &[qoop_runtime::control::WorkspaceRow], agents: &[AgentRow]) -> bool {
     spaces.iter().any(|space| {
-        let held = agents.iter().filter(|r| r.workspace == space.id).count();
+        let held = agents
+            .iter()
+            .filter(|r| r.workspace == space.id && r.state != "sleeping")
+            .count();
         held != space.terminals
     })
+}
+
+/// Whether an index runs a tab the space list still calls asleep. A wake changes a space's
+/// count while its tab is still marked asleep, so the list that count asks for still names
+/// it; the mark coming off changes no count. Asked on this loop's own index answers only:
+/// the mux sends its index after every space list, and asking on those would ask for as long
+/// as a tab is marked asleep and still running.
+fn listed_asleep_running(
+    spaces: &[qoop_runtime::control::WorkspaceRow],
+    agents: &[AgentRow],
+) -> bool {
+    agents.iter().any(|r| {
+        r.state != "sleeping"
+            && spaces
+                .iter()
+                .any(|s| s.sleeping.iter().any(|t| t.terminal == r.terminal))
+    })
+}
+
+/// How long a tab between awake and asleep keeps its row with nothing yet said about it:
+/// a wake whose row has not come, a sleep whose row has left the agents but not yet reached
+/// the space list. One round trip is what either waits on.
+const BETWEEN_SECS: i64 = 3;
+
+/// How long a woken tab keeps its row once it runs and its agent is not back yet: what a
+/// wrapper (`cswap`) and the agent's own start take. A resume that fails leaves a shell,
+/// which the column does not list, so the row goes then.
+const WAKING_SECS: i64 = 20;
+
+/// How long a sleep this client asked for may take before its tabs leave the agents: a
+/// whole space ends its tabs one after another, each given up to three seconds.
+const GOING_SECS: i64 = 60;
+
+/// The tabs of `space` this client is putting to sleep: each keeps its row, under its
+/// sleeping name, from when it leaves the agents until the space list says it sleeps.
+fn going_to_sleep(state: &mut State, space: i64, tabs: &[u32]) {
+    let until = sidebar::now_unix() + GOING_SECS;
+    for row in state
+        .rows
+        .iter()
+        .filter(|r| r.agent && tabs.contains(&r.terminal))
+    {
+        let tab = qoop_runtime::control::SleepingTab {
+            terminal: row.terminal,
+            lead: None,
+            title: row.name.clone(),
+            agent: row.program.clone(),
+            session: row.agent_title.clone(),
+            cwd: row.cwd.clone().unwrap_or_default(),
+        };
+        state.between.insert(
+            row.terminal,
+            sidebar::Between {
+                space,
+                tab,
+                waking: false,
+                until,
+            },
+        );
+    }
+}
+
+/// Whether a woken tab's agent is back: an agent row past its start. Not the first moment it
+/// reads as one: a launcher named like the agent (a shell function, a shim script) reads as it
+/// and then as a wrapper (`cswap`) before the agent itself runs.
+fn agent_back(row: &AgentRow) -> bool {
+    row.agent && !matches!(row.state.as_str(), "starting" | "unknown")
+}
+
+/// A new index against the tabs between awake and asleep: a woken one whose agent is back
+/// is let go, one first seen running without it gets the time its agent takes to start
+/// (once), one gone from the agents and listed asleep is asleep, and one this client put to
+/// sleep that has left the agents waits a round trip for the space list.
+fn between_on_index(state: &mut State, agents: &[AgentRow]) {
+    let now = sidebar::now_unix();
+    let (rows, spaces) = (&state.rows, &state.spaces);
+    let asleep = |t: u32| {
+        spaces
+            .iter()
+            .any(|w| w.sleeping.iter().any(|s| s.terminal == t))
+    };
+    state.between.retain(|terminal, b| {
+        let row = agents.iter().find(|r| r.terminal == *terminal);
+        match (b.waking, row) {
+            (true, Some(row)) if agent_back(row) => false,
+            (true, Some(_)) => {
+                if !rows.iter().any(|r| r.terminal == *terminal) {
+                    b.until = b.until.max(now + WAKING_SECS);
+                }
+                true
+            }
+            (_, None) if asleep(*terminal) => false,
+            (false, row) if row.is_none_or(|r| !r.agent) => {
+                b.until = b.until.min(now + BETWEEN_SECS);
+                true
+            }
+            _ => true,
+        }
+    });
+}
+
+/// A new space list against the tabs between awake and asleep: whatever it lists asleep is
+/// asleep and drawn as such, and a sleeping agent tab it no longer lists is waking. Not for a
+/// machine whose link is down: its placeholder lists nothing, and nothing of it woke.
+fn between_on_spaces(state: &mut State, workspaces: &[qoop_runtime::control::WorkspaceRow]) {
+    use qoop_runtime::control::LinkState;
+    let listed = |terminal: u32| {
+        workspaces
+            .iter()
+            .any(|w| w.sleeping.iter().any(|t| t.terminal == terminal))
+    };
+    // Asleep once it is listed so and its row has gone: a sleep marks a tab before it ends
+    // it, so a list read in between lists a tab still running, and the mux may hand on an
+    // older list after that one.
+    let rows = &state.rows;
+    state
+        .between
+        .retain(|terminal, _| !listed(*terminal) || rows.iter().any(|r| r.terminal == *terminal));
+    let now = sidebar::now_unix();
+    for old in &state.spaces {
+        let Some(new) = workspaces.iter().find(|w| w.id == old.id) else {
+            continue;
+        };
+        if new.link.is_some_and(|link| link != LinkState::Up) {
+            continue;
+        }
+        for tab in old
+            .sleeping
+            .iter()
+            .filter(|t| t.agent.is_some() && !listed(t.terminal))
+            .filter(|t| !state.closed.contains(&t.terminal))
+        {
+            let row = state.rows.iter().find(|r| r.terminal == tab.terminal);
+            if row.is_some_and(agent_back) {
+                continue;
+            }
+            let runs = row.is_some();
+            state
+                .between
+                .entry(tab.terminal)
+                .or_insert(sidebar::Between {
+                    space: old.id,
+                    tab: tab.clone(),
+                    waking: true,
+                    until: now + if runs { WAKING_SECS } else { BETWEEN_SECS },
+                });
+        }
+    }
+    // A close is done with once the list no longer names the tab.
+    state.closed.retain(|terminal| listed(*terminal));
 }
 
 /// Whether an index says qass's skip moved on a tab it already listed. A space skipped or
@@ -9196,6 +9369,8 @@ where
 
         shut: sidebar::Shut::new(),
         doze_open: sidebar::Shut::new(),
+        between: sidebar::Betweens::new(),
+        closed: Default::default(),
 
         in_column: false,
 
@@ -9765,11 +9940,15 @@ where
             // The column's tiers only while it is open; the tab bar's "typing" whenever, since
             // the bar is drawn with the column folded too.
             let now_wall = sidebar::now_unix();
+            // A tab between awake and asleep past its time is let go, and the loop comes round
+            // when the next one's time is up, so its row goes then and not at the next event.
+            state.between.retain(|_, b| b.until > now_wall);
             let tier_at = (!state.collapsed)
                 .then(|| sidebar::wants_tick(&state.rows, now_wall))
                 .flatten()
                 .into_iter()
                 .chain(tabs::typing_ends(&state.rows, now_wall))
+                .chain(state.between.values().map(|b| b.until))
                 .min()
                 .and_then(|at| {
                     let wait = (at - now_wall).max(0) as u64;
@@ -12435,6 +12614,12 @@ where
                                     }
                                     _ => false,
                                 };
+                                if index_answer
+                                    && let ControlResponse::Agents { agents, .. } = &response
+                                    && listed_asleep_running(&state.spaces, agents)
+                                {
+                                    refresh_spaces = true;
+                                }
                                 if index_answer {
                                     index_asked = None;
                                     view_watch.poke();
@@ -14915,6 +15100,14 @@ fn focus(
     control_seq: &mut u32,
     seqs: &mut std::collections::BTreeMap<u32, u32>,
 ) -> io::Result<Option<BytesMut>> {
+    // A row going to sleep whose terminal has already ended is on its way to a sleeping
+    // row: there is nothing to type into, and a focus on it would bring the keyboard back
+    // to it when it wakes.
+    let going = state.between.get(&to).is_some_and(|b| !b.waking)
+        && !state.rows.iter().any(|r| r.terminal == to);
+    if going {
+        return Ok(None);
+    }
     forget_return(state);
     move_focus(state, to, control_seq, seqs)
 }
@@ -16277,6 +16470,7 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                     .iter()
                     .any(|w| Some(w.id) == state.space && w.asleep);
             let first_list = state.spaces.is_empty();
+            between_on_spaces(state, &workspaces);
             state.spaces = workspaces;
             sidebar::qass_last(&mut state.spaces, &mut state.rows);
             // The index came first and the client opened before it knew which space is
@@ -16462,6 +16656,10 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
         {
             if id.starts_with("wake-tab-") {
                 state.waking = None;
+            }
+            // A refused sleep leaves its tabs awake: nothing of them is going anywhere.
+            if id.starts_with("sleep-") {
+                state.between.retain(|_, b| b.waking);
             }
             state.message = None;
             state.hint = Some(reason);
@@ -16812,6 +17010,7 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                 .iter()
                 .map(|r| (r.terminal, sidebar::shown_state(r).to_string()))
                 .collect();
+            between_on_index(state, &agents);
             state.rows = agents;
             sidebar::qass_last(&mut state.spaces, &mut state.rows);
             follow_adopted(state);
@@ -17034,6 +17233,9 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
         }
         ControlResponse::TerminalClosed { terminal, .. } => {
             state.session_titles.remove(&terminal);
+            // Closed, not woken: a sleeping tab leaving the next space list is not waking.
+            state.between.remove(&terminal);
+            state.closed.insert(terminal);
             // One answer, one next ask: a space being closed sends its tabs one at a
             // time, so the close of the space cannot be reordered ahead of them.
             if let Some(closing) = state.closing.clone()
@@ -19211,6 +19413,8 @@ mod tests {
 
             shut: sidebar::Shut::new(),
             doze_open: sidebar::Shut::new(),
+            between: sidebar::Betweens::new(),
+            closed: Default::default(),
 
             in_column: false,
 
@@ -20791,6 +20995,8 @@ mod tests {
 
             shut: sidebar::Shut::new(),
             doze_open: sidebar::Shut::new(),
+            between: sidebar::Betweens::new(),
+            closed: Default::default(),
 
             in_column: false,
 
@@ -20974,6 +21180,8 @@ mod tests {
 
             shut: sidebar::Shut::new(),
             doze_open: sidebar::Shut::new(),
+            between: sidebar::Betweens::new(),
+            closed: Default::default(),
 
             in_column: false,
 
@@ -29808,6 +30016,199 @@ mod tests {
         assert!(
             fresh.shut.contains(&2),
             "a space first seen asleep was not folded"
+        );
+    }
+
+    /// The tabs of the column the keyboard can stand on, in order.
+    fn column_tabs(state: &State) -> Vec<u32> {
+        side_items(state)
+            .into_iter()
+            .filter_map(|p| match p {
+                sidebar::Pick::Terminal(t) => Some(t),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A wake as the daemon tells it, through the handlers: the tab starts while still listed
+    /// asleep, the mark comes off while a wrapper starts its agent, then the agent is back.
+    /// The tab is in the column at every step and in the same place.
+    #[test]
+    fn a_woken_tab_keeps_its_row_and_its_place_until_its_agent_is_back() {
+        let mut state = state();
+        let alpha = |terminals, sleeping: &[u32]| WorkspaceRow {
+            terminals,
+            sleeping: asleep(2, "alpha", sleeping).sleeping,
+            ..space(2, "alpha")
+        };
+        spaces(&mut state, vec![space(1, "app"), alpha(2, &[8])]);
+        let awake = |eight: Option<AgentRow>| {
+            let mut rows = vec![
+                agent(1, 1, "codex", "blocked"),
+                agent(7, 2, "claude", "idle"),
+            ];
+            rows.extend(eight);
+            rows.push(agent(9, 2, "claude", "idle"));
+            rows
+        };
+        index(&mut state, awake(None));
+        assert_eq!(
+            column_tabs(&state),
+            vec![1, 7, 8, 9],
+            "asleep, in its place"
+        );
+
+        let mut starting = agent(8, 2, "cswap", "unknown");
+        starting.agent = false;
+        index(&mut state, awake(Some(starting.clone())));
+        assert_eq!(
+            column_tabs(&state),
+            vec![1, 7, 8, 9],
+            "started, still listed asleep"
+        );
+
+        spaces(&mut state, vec![space(1, "app"), alpha(3, &[])]);
+        assert_eq!(
+            column_tabs(&state),
+            vec![1, 7, 8, 9],
+            "the mark came off before the agent was back"
+        );
+        // A launcher named like the agent reads as one for a moment, then the wrapper runs.
+        index(&mut state, awake(Some(agent(8, 2, "claude", "unknown"))));
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "the launcher");
+        index(&mut state, awake(Some(starting)));
+        assert_eq!(
+            column_tabs(&state),
+            vec![1, 7, 8, 9],
+            "the wrapper after it"
+        );
+
+        index(&mut state, awake(Some(agent(8, 2, "claude", "starting"))));
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "the agent starts");
+        index(&mut state, awake(Some(agent(8, 2, "claude", "idle"))));
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "the agent is back");
+        assert!(state.between.is_empty(), "let go once its agent is back");
+    }
+
+    /// A sleep this client asks for: the tab leaves the agents a round trip before the space
+    /// list says it sleeps, and keeps its row and its place across that gap.
+    #[test]
+    fn a_tab_put_to_sleep_keeps_its_row_and_its_place() {
+        let mut state = state();
+        let alpha = |terminals, sleeping: &[u32]| WorkspaceRow {
+            terminals,
+            sleeping: asleep(2, "alpha", sleeping).sleeping,
+            ..space(2, "alpha")
+        };
+        spaces(&mut state, vec![space(1, "app"), alpha(3, &[])]);
+        let three = vec![
+            agent(1, 1, "codex", "blocked"),
+            agent(7, 2, "claude", "idle"),
+            agent(8, 2, "claude", "idle"),
+            agent(9, 2, "claude", "idle"),
+        ];
+        index(&mut state, three.clone());
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9]);
+        sleep_tab(&mut state, 2, 8, &mut 0);
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "asked, still awake");
+        // Its agent ends first, and the shell shows for a moment before the tab ends.
+        let ending: Vec<AgentRow> = three
+            .iter()
+            .map(|r| {
+                if r.terminal == 8 {
+                    AgentRow {
+                        agent: false,
+                        ..agent(8, 2, "zsh", "idle")
+                    }
+                } else {
+                    r.clone()
+                }
+            })
+            .collect();
+        index(&mut state, ending);
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "its agent ended");
+
+        let two: Vec<AgentRow> = three.into_iter().filter(|r| r.terminal != 8).collect();
+        index(&mut state, two);
+        assert_eq!(
+            column_tabs(&state),
+            vec![1, 7, 8, 9],
+            "ended, not listed asleep yet"
+        );
+        spaces(&mut state, vec![space(1, "app"), alpha(2, &[8])]);
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "listed asleep");
+        assert!(state.between.is_empty());
+
+        // The whole space: its tabs end one after another, each keeping its row.
+        sleep_space(&mut state, 2, &mut 0);
+        index(
+            &mut state,
+            vec![
+                agent(1, 1, "codex", "blocked"),
+                agent(9, 2, "claude", "idle"),
+            ],
+        );
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "7 ended first");
+        index(&mut state, vec![agent(1, 1, "codex", "blocked")]);
+        assert_eq!(column_tabs(&state), vec![1, 7, 8, 9], "all ended");
+    }
+
+    /// A sleeping tab closed from here leaves the next space list closed, not woken: no row
+    /// stays behind for it.
+    #[test]
+    fn a_closed_sleeping_tab_leaves_no_row() {
+        let mut state = state();
+        spaces(&mut state, vec![space(1, "app"), asleep(2, "alpha", &[8])]);
+        index(&mut state, vec![agent(1, 1, "codex", "blocked")]);
+        // Opened, as sleep folds it: the faint row is drawn.
+        state.shut.remove(&2);
+        assert!(column_tabs(&state).contains(&8));
+        let mut dirty = false;
+        apply(
+            &mut state,
+            ControlResponse::TerminalClosed {
+                id: "close".into(),
+                terminal: 8,
+            },
+            &mut 0,
+            &mut dirty,
+        );
+        spaces(&mut state, vec![space(1, "app"), space(2, "alpha")]);
+        assert!(
+            !column_tabs(&state).contains(&8),
+            "{:?}",
+            column_tabs(&state)
+        );
+        assert!(state.between.is_empty());
+    }
+
+    /// A tab that runs while the space list still lists it asleep: the mark came off after
+    /// the list was read, so the list is asked for again. Rows an older daemon keeps for a
+    /// slept tab are no terminals and never ask.
+    #[test]
+    fn a_running_tab_listed_asleep_asks_for_the_space_list_again() {
+        let listed = [space(1, "app"), asleep(2, "alpha", &[8])];
+        assert!(!listed_asleep_running(
+            &listed,
+            &[agent(1, 1, "claude", "idle")]
+        ));
+        assert!(listed_asleep_running(
+            &listed,
+            &[agent(1, 1, "claude", "idle"), agent(8, 2, "claude", "idle")]
+        ));
+        let mut tombstone = agent(8, 1, "claude", "sleeping");
+        tombstone.state = "sleeping".into();
+        assert!(!listed_asleep_running(
+            &listed,
+            std::slice::from_ref(&tombstone)
+        ));
+        let app = WorkspaceRow {
+            terminals: 1,
+            ..space(1, "app")
+        };
+        assert!(
+            !slept_or_woken(&[app], &[agent(1, 1, "claude", "idle"), tombstone]),
+            "a slept row counted as a terminal"
         );
     }
 

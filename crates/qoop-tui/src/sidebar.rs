@@ -773,6 +773,8 @@ pub struct Column<'a> {
     /// The awake spaces whose sleeping agents are listed; every other one folds them to one
     /// row.
     pub doze_open: &'a Shut,
+    /// The tabs between awake and asleep, drawn in their place until the lists agree.
+    pub between: &'a Betweens,
     /// The space whose rule is asking whether it should close, or `None` while no rule is.
     /// The rule paints the question and answers only the question; every other click falls
     /// through to what the row does ordinarily.
@@ -821,6 +823,47 @@ pub struct Nav {
     /// Where the pick stood in [`items`], so a pick that vanished (closed, filtered out)
     /// lands on its neighbour instead of nowhere.
     pub at: usize,
+}
+
+/// A tab on its way between awake and asleep, which the daemon's two lists (its agents, its
+/// spaces) disagree about for a moment: a woken tab whose agent is not back yet (its row
+/// says no agent while a wrapper starts it), or a tab this client put to sleep that has left
+/// the agents before the spaces list it asleep. The column keeps its row, in its place and
+/// under its sleeping name, so nothing vanishes and nothing below it moves.
+///
+/// Never put into a space's `sleeping`: a live row listed asleep is what makes the client
+/// ask for the spaces again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Between {
+    pub space: i64,
+    pub tab: SleepingTab,
+    /// Waking, rather than going to sleep: let go once its row is an agent again.
+    pub waking: bool,
+    /// Unix seconds after which it is no longer drawn: a resume that failed leaves a shell,
+    /// and a sleep that was refused leaves the agent awake.
+    pub until: i64,
+}
+
+/// The tabs between awake and asleep, by number.
+pub type Betweens = std::collections::BTreeMap<u32, Between>;
+
+/// Whether a tab number is an awake agent's row, drawn as one and so never a second time.
+fn live_agent(c: &Column, terminal: u32) -> bool {
+    c.agents.iter().any(|a| a.agent && a.terminal == terminal)
+}
+
+/// The tabs of `space` between awake and asleep that the column draws: neither an awake
+/// agent nor listed asleep yet, and not past their time. One going to sleep is the awake row
+/// while its agent runs; its agent ending (the shell shows for a moment before the tab ends)
+/// or its row leaving puts the faint row in its place.
+fn betweens<'a>(c: &Column<'a>, space: &WorkspaceRow) -> Vec<&'a SleepingTab> {
+    c.between
+        .values()
+        .filter(|b| b.space == space.id && b.until > c.now_unix)
+        .filter(|b| !live_agent(c, b.tab.terminal))
+        .filter(|b| !space.sleeping.iter().any(|t| t.terminal == b.tab.terminal))
+        .map(|b| &b.tab)
+        .collect()
 }
 
 /// One row of the column, and what a click on it means.
@@ -1949,13 +1992,19 @@ fn content(c: &Column) -> Vec<Row> {
                     .filter(|a| a.workspace == space.id && a.agent)
                     .filter(|a| named || fits(query, || agent_text(a, Some(space))))
                     .collect();
+                // A tab listed asleep that is an awake agent too (a list from before its wake)
+                // is drawn once, awake.
                 let asleep: Vec<&SleepingTab> = space
                     .sleeping
                     .iter()
-                    .filter(|t| t.agent.is_some())
+                    .filter(|t| t.agent.is_some() && !live_agent(c, t.terminal))
                     .filter(|t| named || fits(query, || sleeping_text(t, space)))
                     .collect();
-                if !named && tabs.is_empty() && asleep.is_empty() {
+                let passing: Vec<&SleepingTab> = betweens(c, space)
+                    .into_iter()
+                    .filter(|t| named || fits(query, || sleeping_text(t, space)))
+                    .collect();
+                if !named && tabs.is_empty() && asleep.is_empty() && passing.is_empty() {
                     continue;
                 }
                 // A search shows what it found, so it opens every fold it finds things in.
@@ -1966,9 +2015,39 @@ fn content(c: &Column) -> Vec<Row> {
                     width: box_inside(c.width),
                     ..*c
                 };
+                // A sleeping space has no terminals, only the tabs a wake brings back: one
+                // faint row each, under the same fold as live tabs. In an awake space two or
+                // more of them fold to one row of their own, so the agents at work stay in
+                // view; a search lists the ones it found.
+                let dozing = asleep.iter().filter(|t| one_per_tab(t)).count();
+                let dozes = open && !space.asleep && query.is_empty() && dozing > 1;
+                let listed = !dozes || c.doze_open.contains(&space.id);
+                // A faint row listed one by one stands where its tab stood awake, and so does
+                // a tab between awake and asleep: a sleep or a wake changes the row's look,
+                // never its place or the places of the rows around it.
+                // ponytail: placed by tab number, which is the daemon's order until a tab is
+                // dragged to another place or a plugin view orders the space; then a sleeping
+                // tab sorts by number. Remembering each tab's awake neighbour lifts that.
+                let mut in_place: Vec<&SleepingTab> = passing;
+                if !dozes {
+                    in_place.extend(asleep.iter().copied());
+                }
+                in_place.sort_by_key(|t| t.terminal);
+                let mut in_place = in_place.into_iter().peekable();
+                let faint = |out: &mut Vec<Row>, tab: &SleepingTab| {
+                    if open || tab.terminal == c.focused_terminal {
+                        out.push((
+                            boxed(sleeping_line(&inside, tab, space), c.width),
+                            Some(Hit::Terminal(tab.terminal)),
+                        ));
+                    }
+                };
                 // A folded space still shows the tab the keyboard is on: the fold hides
                 // what a person is not looking at, never the thing they are typing into.
                 for tab in in_view_order(c, &tabs) {
+                    while let Some(before) = in_place.next_if(|t| t.terminal < tab.terminal) {
+                        faint(&mut out, before);
+                    }
                     if !open && tab.terminal != c.focused_terminal {
                         continue;
                     }
@@ -1977,25 +2056,21 @@ fn content(c: &Column) -> Vec<Row> {
                     let (line, hit) = second_row(&inside, tab, 2, place_of(tab, space));
                     out.push((boxed(line, c.width), hit));
                 }
-                // A sleeping space has no terminals, only the tabs a wake brings back: one
-                // faint row each, under the same fold as live tabs. In an awake space two or
-                // more of them fold to one row of their own, so the agents at work stay in
-                // view; a search lists the ones it found.
-                let dozing = asleep.iter().filter(|t| one_per_tab(t)).count();
-                let dozes = open && !space.asleep && query.is_empty() && dozing > 1;
-                let listed = !dozes || c.doze_open.contains(&space.id);
+                for tab in in_place {
+                    faint(&mut out, tab);
+                }
                 if dozes {
                     out.push((
                         boxed(doze_line(&inside, space, dozing, listed), c.width),
                         Some(Hit::Doze(space.id)),
                     ));
-                }
-                for tab in asleep {
-                    if (open && listed) || tab.terminal == c.focused_terminal {
-                        out.push((
-                            boxed(sleeping_line(&inside, tab, space), c.width),
-                            Some(Hit::Terminal(tab.terminal)),
-                        ));
+                    for tab in asleep {
+                        if listed || tab.terminal == c.focused_terminal {
+                            out.push((
+                                boxed(sleeping_line(&inside, tab, space), c.width),
+                                Some(Hit::Terminal(tab.terminal)),
+                            ));
+                        }
                     }
                 }
                 out.push((box_bottom(c.width), None));
@@ -2189,15 +2264,28 @@ fn rule(c: &Column, space: &WorkspaceRow, kids: &[&AgentRow], open: bool) -> Lin
     let dozing = space
         .sleeping
         .iter()
-        .filter(|t| t.agent.is_some() && one_per_tab(t))
+        .filter(|t| t.agent.is_some() && one_per_tab(t) && !live_agent(c, t.terminal))
         .count();
-    let held = if space.asleep { dozing } else { kids.len() };
+    // A tab between awake and asleep counts as the row it is drawn as, so the number holds
+    // while it passes.
+    let query = query_of(c);
+    let named = fits(query, || space.name.clone());
+    let passing = betweens(c, space)
+        .into_iter()
+        .filter(|t| named || fits(query, || sleeping_text(t, space)))
+        .count();
+    let held = if space.asleep {
+        dozing
+    } else {
+        kids.len() + passing
+    };
     // A search shows the agents that matched, and the count says how many there are: `1/2`.
     let total = c
         .agents
         .iter()
         .filter(|a| a.agent && a.workspace == space.id)
-        .count();
+        .count()
+        + betweens(c, space).len();
     let searching = !query_of(c).is_empty() && !space.asleep && total != held;
     let held_text = if searching {
         format!("{held}/{total}")
@@ -2340,6 +2428,9 @@ pub(crate) fn machine_of(name: &str) -> (&str, &str) {
 /// agent. A sleeping shell draws no row, so it is nothing to fold.
 fn folds(c: &Column, id: i64) -> bool {
     c.agents.iter().any(|a| a.agent && a.workspace == id)
+        || c.spaces
+            .iter()
+            .any(|s| s.id == id && !betweens(c, s).is_empty())
         || c.spaces
             .iter()
             .any(|s| s.id == id && s.sleeping.iter().any(|t| t.agent.is_some()))
@@ -4456,6 +4547,7 @@ mod tests {
             width,
             shut,
             doze_open: &NOTHING_LISTED,
+            between: &NO_BETWEEN,
             usage: None,
             scroll: None,
             icons: false,
@@ -4468,6 +4560,9 @@ mod tests {
 
     /// No space lists its sleeping agents: each awake space folds two or more to one row.
     static NOTHING_LISTED: Shut = Shut::new();
+
+    /// No tab between awake and asleep.
+    static NO_BETWEEN: Betweens = Betweens::new();
 
     /// The open column at the default width in the tree, nothing seen and nothing folded.
     fn render(
@@ -10867,6 +10962,10 @@ mod tests {
         spaces[0].sleeping = space_in_state("qoop-mobile", 2, true, true).0[0]
             .sleeping
             .clone();
+        // Numbers of their own: a tab is never awake and asleep at once.
+        for tab in &mut spaces[0].sleeping {
+            tab.terminal += 10;
+        }
         let none = (Seen::new(), Unseen::new(), Shut::new());
         let at = |width| first_rule(&clicks(&spaces, &agents, View::Tree, width, &none)).text;
         assert!(
@@ -10957,6 +11056,107 @@ mod tests {
             .collect();
         let rows = content(&clicks(&spaces, &agents, View::Tree, WIDTH, &none));
         assert_eq!((sleepers(&rows), doze(&rows)), (2, None));
+    }
+
+    /// A tab that sleeps keeps its place among the awake ones, and so does a tab between
+    /// awake and asleep: a sleep or a wake changes how its row looks, never where it or the
+    /// rows around it stand.
+    #[test]
+    fn a_tab_keeps_its_place_while_it_sleeps_and_wakes() {
+        let sleeper = |terminal| SleepingTab {
+            lead: None,
+            terminal,
+            session: None,
+            title: None,
+            agent: Some("claude".into()),
+            cwd: "/tmp".into(),
+        };
+        let mut spaces = vec![space(1, "app")];
+        let awake = vec![agent(7, 1, "claude", "idle"), agent(9, 1, "codex", "idle")];
+        let none = (Seen::new(), Unseen::new(), Shut::new());
+        let order = |c: &Column| -> Vec<u32> {
+            pick_list(&content(c))
+                .into_iter()
+                .filter_map(|p| match p {
+                    Pick::Terminal(t) => Some(t),
+                    _ => None,
+                })
+                .collect()
+        };
+        let rows_of = |c: &Column, t: u32| {
+            content(c)
+                .iter()
+                .filter(|(_, h)| *h == Some(Hit::Terminal(t)))
+                .count()
+        };
+        // Asleep between two awake tabs: drawn between them, not under them.
+        spaces[0].sleeping = vec![sleeper(8)];
+        let c = clicks(&spaces, &awake, View::Tree, WIDTH, &none);
+        assert_eq!(order(&c), vec![7, 8, 9]);
+        assert_eq!(rows_of(&c, 8), 1, "one faint row");
+
+        // Listed asleep by a list from before its wake, and an agent again: drawn once, awake.
+        let mut woke = awake.clone();
+        woke.insert(1, agent(8, 1, "claude", "idle"));
+        let c = clicks(&spaces, &woke, View::Tree, WIDTH, &none);
+        assert_eq!(order(&c), vec![7, 8, 9]);
+        assert_eq!(
+            rows_of(&c, 8),
+            2,
+            "the awake row and its second line, no faint one"
+        );
+        assert!(rule_row(&content(&c), 1).text.contains("(3)"), "no 1z");
+
+        // Woken, running with no agent yet (a wrapper starts it), no longer listed asleep:
+        // between, so in its place under its sleeping name, and counted.
+        spaces[0].sleeping.clear();
+        let mut starting = awake.clone();
+        starting.insert(1, shell(8, 1));
+        let between: Betweens = [(
+            8,
+            Between {
+                space: 1,
+                tab: sleeper(8),
+                waking: true,
+                until: NOW + 5,
+            },
+        )]
+        .into();
+        let c = Column {
+            between: &between,
+            ..clicks(&spaces, &starting, View::Tree, WIDTH, &none)
+        };
+        assert_eq!(order(&c), vec![7, 8, 9]);
+        assert_eq!(rows_of(&c, 8), 1);
+        assert!(rule_row(&content(&c), 1).text.contains("(3)"));
+        // Past its time it goes: a resume that failed leaves a shell, which is no agent.
+        let late = Column {
+            now_unix: NOW + 5,
+            ..c
+        };
+        assert_eq!(order(&late), vec![7, 9]);
+
+        // Going to sleep: while its row is still listed it is the awake row; once the row has
+        // left, the faint one stands in its place until the space list says it sleeps.
+        let going: Betweens = [(
+            8,
+            Between {
+                waking: false,
+                ..between[&8].clone()
+            },
+        )]
+        .into();
+        let c = Column {
+            between: &going,
+            ..clicks(&spaces, &woke, View::Tree, WIDTH, &none)
+        };
+        assert_eq!(rows_of(&c, 8), 2, "still the awake row");
+        let c = Column {
+            between: &going,
+            ..clicks(&spaces, &awake, View::Tree, WIDTH, &none)
+        };
+        assert_eq!(order(&c), vec![7, 8, 9]);
+        assert_eq!(rows_of(&c, 8), 1);
     }
 
     /// The session's own default carries no close, because the daemon refuses to close it
