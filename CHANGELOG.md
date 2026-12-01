@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.23.2](https://github.com/qoop-si/qoop/compare/v0.23.1...v0.23.2) (2026-12-01)
+
+
+### Fixed
+
+* **worktree:** one git worktree add at a time per repository ([1c90288](https://github.com/qoop-si/qoop/commit/1c90288f50062d3e46a0a49d8ebff8b267f68a96))
+
 ## [0.23.1](https://github.com/qoop-si/qoop/compare/v0.23.0...v0.23.1) (2026-11-30)
 
 
