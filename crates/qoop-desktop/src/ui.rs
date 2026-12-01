@@ -25,7 +25,6 @@ pub enum Icon {
     Clock,
     Gear,
     Plus,
-    Inbox,
     Eye,
     Chevron,
     Close,
@@ -50,7 +49,6 @@ impl Icon {
             Icon::Clock => "icons/clock.svg",
             Icon::Gear => "icons/gear.svg",
             Icon::Plus => "icons/plus.svg",
-            Icon::Inbox => "icons/inbox.svg",
             Icon::Eye => "icons/eye.svg",
             Icon::Chevron => "icons/chevron.svg",
             Icon::Close => "icons/close.svg",
@@ -72,9 +70,6 @@ impl Icon {
                 r#"<g transform="translate(12 12) scale(.88) translate(-12 -12)"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1 0 2.83 2 2 0 0 1-2.83 0l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-2 2 2 2 0 0 1-2-2v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83 0 2 2 0 0 1 0-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1-2-2 2 2 0 0 1 2-2h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 0-2.83 2 2 0 0 1 2.83 0l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 2-2 2 2 0 0 1 2 2v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 0 2 2 0 0 1 0 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 2 2 2 2 0 0 1-2 2h-.09a1.65 1.65 0 0 0-1.51 1z"/></g>"#
             }
             "icons/plus.svg" => r#"<path d="M12 5v14M5 12h14"/>"#,
-            "icons/inbox.svg" => {
-                r#"<path d="M4 13l2.4-7.2a1 1 0 0 1 .9-.8h9.4a1 1 0 0 1 .9.8L20 13v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1z"/><path d="M4 13h4.5l1 2h5l1-2H20"/>"#
-            }
             "icons/eye.svg" => {
                 r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>"#
             }
@@ -384,20 +379,6 @@ pub fn pet_rects(rects: &[crate::state::PetRect], cell: f32) -> Div {
                 .h(px(f32::from(*h) * cell))
                 .bg(c(rgb))
         }))
-}
-
-/// The person's pet in the window's theme: on light, the hair and body inks one step darker
-/// in their own family, as the TUI and the phone draw it (`qoop_tui::theme::light_pet`).
-pub fn pet_for(pet: &Avatar, cell: f32, t: &Theme) -> Div {
-    if t.dark {
-        return self::pet(pet, cell);
-    }
-    let light = Avatar {
-        hair_ink: qoop_tui::theme::light_pet(pet.hair_ink),
-        body_ink: qoop_tui::theme::light_pet(pet.body_ink),
-        ..pet.clone()
-    };
-    self::pet(&light, cell)
 }
 
 /// The group a row carrying an [`avatar`] joins: under the pointer, the mark's ring lets the

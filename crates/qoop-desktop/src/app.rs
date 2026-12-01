@@ -44,6 +44,8 @@ use crate::ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
+    /// Where the window opens: what waits, what works, the computers, what runs next.
+    Home,
     Inbox,
     Session(TerminalStream),
     Qass,
@@ -78,6 +80,9 @@ pub struct Term {
     pub(crate) asked: Option<(String, usize)>,
     /// The part of a row the wheel moved that has not scrolled yet, from 0 up to 1.
     pub(crate) wheel_left: f32,
+    /// Rows of wheel a program that asked for the mouse has not had a report for yet: a
+    /// report is a notch, so a trackpad's rows add up to one.
+    pub(crate) report_rows: i64,
     /// The rows `back` is drawn up by, under one: it then starts a row early, so the part of a
     /// row the wheel moved shows as pixels.
     pub(crate) lift: f32,
@@ -100,6 +105,7 @@ impl Term {
             floor: 0,
             asked: None,
             wheel_left: 0.,
+            report_rows: 0,
             lift: 0.,
             selection: None,
         }
@@ -147,6 +153,8 @@ pub struct Desk {
     /// The column: the person's own folds of spaces (over each one's default), the small
     /// Inbox open, the order, the state filter.
     pub(crate) folds: BTreeMap<i64, bool>,
+    /// Other computers folded under their heading in the column (open until folded).
+    pub(crate) machine_folds: BTreeSet<usize>,
     pub(crate) inbox_open: bool,
     pub(crate) side_view: state::SideView,
     pub(crate) side_filter: state::StateTab,
@@ -186,6 +194,9 @@ pub struct Desk {
     pub(crate) win_w: f32,
     pub(crate) win_h: f32,
     pub(crate) drag: Option<Edge>,
+    /// A press the program in this terminal took (it asked for the mouse), and the cell it was
+    /// last told of: its drag and its release go to it, wherever the pointer is let go.
+    pub(crate) forwarded: Option<(TerminalStream, (usize, usize))>,
     /// When the person last typed into each terminal: a held reply is never typed into a line
     /// they began after it was held.
     pub(crate) typed_at: HashMap<TerminalStream, Instant>,
@@ -417,8 +428,8 @@ impl Desk {
                 },
                 ..Model::default()
             },
-            page: Page::Inbox,
-            back: Page::Inbox,
+            page: Page::Home,
+            back: Page::Home,
             side_open: true,
             side_toggle: cx.focus_handle().tab_stop(true),
             worked_in: None,
@@ -434,6 +445,7 @@ impl Desk {
             own_answers: Vec::new(),
             day_start: 0,
             folds: BTreeMap::new(),
+            machine_folds: BTreeSet::new(),
             inbox_open: true,
             side_view: Default::default(),
             side_filter: Default::default(),
@@ -459,6 +471,7 @@ impl Desk {
             win_w: 1440.,
             win_h: 900.,
             drag: None,
+            forwarded: None,
             typed_at: HashMap::new(),
             drafts: HashMap::new(),
             last_words: HashMap::new(),
@@ -1594,6 +1607,7 @@ impl Desk {
 
     pub(crate) fn title(&self) -> (String, Option<String>) {
         match self.page {
+            Page::Home => ("Home".into(), None),
             Page::Inbox => ("Inbox".into(), None),
             Page::Session(t) => {
                 let row = self.model.row(t);
@@ -1647,6 +1661,9 @@ impl Desk {
             .flex_col();
         let padded = |page: AnyElement| div().flex_1().min_h_0().p(px(12.)).child(page);
         match self.page {
+            Page::Home => body
+                .child(padded(self.home_page(inbox, t, cx)))
+                .into_any_element(),
             Page::Inbox => body.child(self.inbox_page(inbox, t, cx)).into_any_element(),
             Page::Board => body.child(self.board_page(inbox, t, cx)).into_any_element(),
             Page::Session(_) => body
@@ -1935,7 +1952,7 @@ pub fn main() {
 }
 
 /// Feed the link's news to the window, follow the system's appearance, and tick the clock.
-fn wire(
+pub(crate) fn wire(
     desk: &Entity<Desk>,
     down: &mut tokio::sync::mpsc::UnboundedReceiver<Down>,
     window: &mut Window,
