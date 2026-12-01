@@ -1550,7 +1550,13 @@ impl Desk {
     ) -> AnyElement {
         let said = |slot: &Slot, cx: &mut Context<Self>| self.said_line_in(slot, false, t, cx);
         match (item.kind, row, card) {
-            (ItemKind::Menu, Some(row), _) => self.menu_answers(item, row, t, cx),
+            (ItemKind::Menu, Some(row), _) => div()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(self.menu_answers(item, row, t, cx))
+                .child(self.done_block(row.terminal, t, cx))
+                .into_any_element(),
             (ItemKind::Reply, Some(row), _) => {
                 let terminal = row.terminal;
                 let own_open = self
@@ -1602,31 +1608,7 @@ impl Desk {
                                 })),
                         ),
                     })
-                    // Nothing to say to it: Done takes it off the Inbox until it acts again.
-                    .child(
-                        ui::pill(
-                            ("put-away-done", u64::from(terminal)),
-                            "Done, nothing to say",
-                            t,
-                        )
-                        .self_start()
-                        .debug_selector(move || format!("put-away-done-{terminal}"))
-                        .child("Done")
-                        .on_click(
-                            cx.listener(move |this, _, _, cx| this.done_waiting(terminal, cx)),
-                        ),
-                    )
-                    .when_some(self.done_said.get(&terminal).cloned(), |d, why| {
-                        d.child(
-                            div()
-                                .id(("done-said", u64::from(terminal)))
-                                .role(Role::Status)
-                                .text_size(px(12.5))
-                                .text_color(c(t.t2))
-                                .whitespace_normal()
-                                .child(why),
-                        )
-                    })
+                    .child(self.done_block(terminal, t, cx))
                     .when_some(said(&item.slot, cx), |d, line| d.child(line))
                     .into_any_element()
             }
@@ -1699,7 +1681,40 @@ impl Desk {
                         this.open(Page::Session(terminal), window, cx)
                     })),
             )
+            .child(self.done_block(terminal, t, cx))
             .into_any_element()
+    }
+
+    /// Done on an agent's item, and why it did not take when it did not: the person lets the
+    /// wait, the dialog or the failure be, and the item leaves every Inbox until the agent acts
+    /// again (a turn end, a new dialog or failure, an open question).
+    fn done_block(&self, terminal: TerminalStream, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        div()
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap(px(4.))
+            .child(
+                ui::pill(
+                    ("put-away-done", u64::from(terminal)),
+                    "Done, take it off the Inbox",
+                    t,
+                )
+                .debug_selector(move || format!("put-away-done-{terminal}"))
+                .child("Done")
+                .on_click(cx.listener(move |this, _, _, cx| this.done_waiting(terminal, cx))),
+            )
+            .when_some(self.done_said.get(&terminal).cloned(), |d, why| {
+                d.child(
+                    div()
+                        .id(("done-said", u64::from(terminal)))
+                        .role(Role::Status)
+                        .text_size(px(12.5))
+                        .text_color(c(t.t2))
+                        .whitespace_normal()
+                        .child(why),
+                )
+            })
     }
 
     /// An agent's own menu: its question and what it is about, its answers with their digits

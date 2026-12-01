@@ -419,9 +419,10 @@ pub enum ControlRequest {
         stop: Option<String>,
     },
     /// A person is done with this terminal's wait (Done on its Inbox item): while the agent stands
-    /// at the same stop, a task stage that waits on them no longer makes its row need them, so it
-    /// leaves every Inbox; its next turn end or an open question brings it back, and the task is
-    /// untouched. `stop` as in `Seen`. Only from a person's interface. Answered `NewsNoted`.
+    /// where it did (the same stop, no new dialog or failure), a task stage that waits on them, a
+    /// dialog on screen or a failure no longer makes its row need them (a dialog or a failure reads
+    /// idle), so it leaves every Inbox; its next turn end, a new dialog or failure, or an open
+    /// question brings it back, and the task is untouched. `stop` as in `Seen`. Only from a person's interface. Answered `NewsNoted`.
     PutAway {
         id: String,
         terminal: TerminalStream,
