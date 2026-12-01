@@ -316,6 +316,24 @@ impl Desk {
 
     /// What is wrong with the connection, above the page and wrapped whole: each machine not
     /// reached, This Mac's daemon down with Start qoop, or the connection still opening.
+    /// The line while this window has not reached the daemon yet: no qoop at all, or connecting,
+    /// with why the last try failed and how many it took so far once one has.
+    pub(crate) fn connecting_words(&self) -> String {
+        if self.qoop_missing {
+            return format!(
+                "qoop is not installed. Install it with the one-line install: {}",
+                state::INSTALL_LINE
+            );
+        }
+        match &self.connect_why {
+            Some((why, tries)) => format!(
+                "connecting to the daemon: {why}, tried {}",
+                state::count(*tries as usize, "time")
+            ),
+            None => "connecting to the daemon".to_string(),
+        }
+    }
+
     pub(crate) fn banner_strip(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let banner = self.banner();
         let lost = self.lost_at.is_some();
@@ -388,14 +406,13 @@ impl Desk {
                 })
                 // No qoop here at all: nothing will ever answer, so say how to get it.
                 .when(connecting, |d| {
-                    d.child(div().min_w_0().whitespace_normal().child(if self.qoop_missing {
-                        format!(
-                            "qoop is not installed. Install it with the one-line install: {}",
-                            state::INSTALL_LINE
-                        )
-                    } else {
-                        "connecting to the daemon".to_string()
-                    }))
+                    d.child(
+                        div()
+                            .debug_selector(|| "connecting".into())
+                            .min_w_0()
+                            .whitespace_normal()
+                            .child(self.connecting_words()),
+                    )
                 })
                 .into_any_element(),
         )

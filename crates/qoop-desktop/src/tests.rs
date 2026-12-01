@@ -9066,3 +9066,46 @@ fn the_panel_holds_its_blocks_under_the_pointer(cx: &mut TestAppContext) {
     assert!(vcx.debug_bounds("block-t5").is_some());
     assert!(vcx.debug_bounds("others-new").is_none());
 }
+
+/// A window that has not reached the daemon yet says why the last try failed and how many it
+/// took, so one that never connects is not only "connecting to the daemon" for hours; once it
+/// connects the line goes, and a connection lost after that is the daemon-down banner instead.
+#[gpui::test]
+fn a_window_that_cannot_reach_the_daemon_says_why(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            // As a window that has not connected since it opened.
+            d.connected = false;
+            d.lost_at = None;
+            let why = "the daemon did not answer the handshake";
+            d.apply(Down::Disconnected(why.into()), window, cx);
+            d.apply(Down::Disconnected(why.into()), window, cx);
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("connecting").is_some(),
+        "the connecting line"
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.connecting_words()),
+        "connecting to the daemon: the daemon did not answer the handshake, tried 2 times"
+    );
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            d.apply(Down::Connected, window, cx);
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("connecting").is_none(), "connected");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.connect_why.clone()), None);
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            d.apply(Down::Disconnected("gone".into()), window, cx)
+        })
+    });
+    assert!(desk.read_with(&vcx, |d, _| d.lost_at.is_some() && d.connect_why.is_none()));
+}
