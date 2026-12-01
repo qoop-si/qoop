@@ -46,3 +46,7 @@ qoop-testkit = { path = "../qoop-testkit" }
 tempfile = { workspace = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
 gpui = { git = "https://github.com/zed-industries/zed", rev = "d2a4fb6ded7c470be25d1541281da3882495b65b", default-features = false, features = ["font-kit", "test-support"] }
+# The headless renderer `shots.rs` draws real frames with, and the text system it uses off
+# the main thread (the Mac platform itself can only be made on it).
+gpui_platform = { git = "https://github.com/zed-industries/zed", rev = "d2a4fb6ded7c470be25d1541281da3882495b65b", default-features = false, features = ["font-kit", "runtime_shaders", "test-support"] }
+gpui_apple = { git = "https://github.com/zed-industries/zed", rev = "d2a4fb6ded7c470be25d1541281da3882495b65b", default-features = false, features = ["font-kit"] }

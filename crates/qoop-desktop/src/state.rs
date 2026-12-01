@@ -356,9 +356,15 @@ impl Model {
                     .filter(|e| e.workspace() == space.id)
                     .collect();
                 newest_first(&mut all, |e| self.active(e));
+                // Every computer's spaces show under its heading, empty ones too, but not another
+                // computer's default space with no agents (every computer has one; the owner,
+                // 2026-11-30, did not want it repeated per computer).
                 let here = machine_of(space.id) == 0;
-                (!all.is_empty() || (here && !empty_default(space)))
-                    .then_some(Group { space, rows: all })
+                let shown = match here {
+                    true => !empty_default(space),
+                    false => space.closable,
+                };
+                (!all.is_empty() || shown).then_some(Group { space, rows: all })
             })
             .collect();
         // A space is as new as its newest agent, which the sort put first.
@@ -550,21 +556,43 @@ impl Model {
 
     /// The panes `terminal` is shown with: its tab's split tree as the daemon keeps it, or
     /// the terminal alone.
+    /// qass's tab drops its board pane: the Board has its own page, so qass's page is qass's
+    /// terminal alone (the board pane stays in the daemon's tree for the TUI).
     pub fn tree_of(&self, terminal: u32) -> Pane {
-        self.splits
+        let tree = self
+            .splits
             .iter()
-            .find(|tree| tree.leaves().contains(&terminal))
-            .cloned()
-            .unwrap_or(Pane::Leaf { terminal })
+            .find(|tree| tree.leaves().contains(&terminal));
+        match tree.and_then(|t| self.board_beside_qass(t)) {
+            Some((board, qass)) if terminal != board => Pane::Leaf { terminal: qass },
+            Some(_) => Pane::Leaf { terminal },
+            None => tree.cloned().unwrap_or(Pane::Leaf { terminal }),
+        }
+    }
+
+    /// The board pane and qass's terminal of qass's own tab (`qoop_tui::run`'s board_leaves).
+    fn board_beside_qass(&self, tree: &Pane) -> Option<(u32, u32)> {
+        let qass = self.qass_row()?.terminal;
+        let leaves = tree.leaves();
+        let board = leaves.iter().copied().find(|t| {
+            *t != qass
+                && self
+                    .row(*t)
+                    .is_some_and(|r| r.name.as_deref() == Some(qoop_runtime::idle::BOARD_PANE))
+        })?;
+        (leaves.len() == 2 && leaves.contains(&qass)).then_some((board, qass))
     }
 
     /// A space's tabs in the daemon's order: each of its terminals, the other panes of a split
-    /// folded into its first.
+    /// folded into its first; qass's tab is qass, never its board pane.
     pub fn tabs_of(&self, workspace: i64) -> Vec<&AgentRow> {
         let inner: BTreeSet<u32> = self
             .splits
             .iter()
-            .flat_map(|tree| tree.leaves().into_iter().skip(1))
+            .flat_map(|tree| match self.board_beside_qass(tree) {
+                Some((board, _)) => vec![board],
+                None => tree.leaves().into_iter().skip(1).collect(),
+            })
             .collect();
         self.rows
             .iter()
@@ -2240,6 +2268,24 @@ pub(crate) mod tests {
         assert_eq!(m.tree_of(2), Pane::Leaf { terminal: 2 });
         let tabs: Vec<u32> = m.tabs_of(1).iter().map(|r| r.terminal).collect();
         assert_eq!(tabs, [1, 2]);
+    }
+
+    /// qass's tab is qass alone: its board pane (the Board has its own page) is neither drawn
+    /// nor a tab, whichever pane is asked for.
+    #[test]
+    fn qass_tab_is_qass_without_its_board_pane() {
+        let mut m = fixture();
+        let mut board = row(10, 3, "idle", "qoop", "board");
+        board.agent = false;
+        board.name = Some(qoop_runtime::idle::BOARD_PANE.into());
+        m.rows.push(board);
+        m.splits = vec![split(10, 9)];
+        assert_eq!(m.tree_of(9), Pane::Leaf { terminal: 9 });
+        let tabs: Vec<u32> = m.tabs_of(3).iter().map(|r| r.terminal).collect();
+        assert_eq!(tabs, [9]);
+        // Another split stays whole.
+        m.splits.push(split(1, 3));
+        assert_eq!(m.tree_of(3), split(1, 3));
     }
 
     fn event(at: i64, kind: &str, body: &str) -> TaskEventInfo {

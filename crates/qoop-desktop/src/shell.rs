@@ -13,7 +13,6 @@ use gpui::{
     MouseDownEvent, Role, StyledText, Window, div, prelude::*, px,
 };
 use qoop_domain::status::Status;
-use qoop_runtime::avatar::Avatar;
 use qoop_tui::inbox::Inbox;
 
 use crate::app::{Desk, Page};
@@ -43,10 +42,10 @@ pub const TOP_BAND: f32 = 50.;
 /// Where the band's first line starts and how tall it is: its centre is the buttons'.
 const BAND_TOP: f32 = 12.;
 const BAND_LINE: f32 = 26.;
-/// The band's right end (Next waiting, the gear, the pet), one width whatever the count:
+/// The band's right end (Next waiting and the gear), one width whatever the count:
 /// that of its widest state, "Next waiting 99+" with its key. So the Inbox's count can never
 /// move where the title wraps, and with it the terminal's size.
-pub const BAND_RIGHT: f32 = 266.;
+pub const BAND_RIGHT: f32 = 228.;
 /// The room the window buttons take at the left of the band, before the fold toggle.
 const BUTTONS: f32 = 78.;
 /// One arrow key on a focused divider, and with shift.
@@ -582,7 +581,7 @@ impl Desk {
     }
 
     /// The band's right end, one width on every page: Next waiting with how many other things
-    /// wait and its key (or why it cannot go), the gear for Settings, and the person's pet.
+    /// wait and its key (or why it cannot go), and the gear for Settings.
     fn band_right(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         // On an agent's page, what waits other than this agent.
         let count = match self.page {
@@ -626,7 +625,6 @@ impl Desk {
         } else {
             ui::pill_off("next-waiting", "Nothing else waits", t).child("Nothing else waits")
         };
-        let pet = self.my_pet.clone().unwrap_or_else(Avatar::first);
         div()
             .id("band-right")
             .debug_selector(|| "band-right".to_string())
@@ -658,19 +656,6 @@ impl Desk {
                     .on_click(
                         cx.listener(|this, _, window, cx| this.open(Page::Settings, window, cx)),
                     ),
-            )
-            // Decorative: the person, not a control; a screen reader skips it.
-            .child(
-                div()
-                    .debug_selector(|| "band-pet".to_string())
-                    .size(px(26.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded(px(6.))
-                    .bg(c(t.pop))
-                    .child(ui::pet_for(&pet, 1.4, t)),
             )
     }
 
@@ -893,6 +878,16 @@ impl Desk {
                 Some(qass_spoken),
                 cx,
             ))
+            .child(nav(
+                "nav-home",
+                icon(Icon::Home),
+                "Home",
+                Page::Home,
+                0,
+                None,
+                None,
+                cx,
+            ))
             .child(
                 ui::control("new-work", Role::Button, "New agent, Command N", t)
                     .debug_selector(|| "new-work".to_string())
@@ -910,54 +905,56 @@ impl Desk {
                     .child(ui::kbd("\u{2318}N", t))
                     .on_click(cx.listener(|this, _, window, cx| this.new_work(None, window, cx))),
             )
-            // The Inbox, and its first rows folded under it by its chevron.
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .child(
-                        nav(
-                            "nav-inbox",
-                            icon(Icon::Inbox),
-                            "Inbox",
-                            Page::Inbox,
-                            inbox.count,
-                            None,
-                            None,
-                            cx,
-                        )
-                        .flex_1()
-                        .min_w_0(),
-                    )
-                    .child(
-                        ui::control(
-                            "side-inbox-fold",
-                            Role::Button,
-                            "Show the first waiting items",
-                            t,
-                        )
-                        .debug_selector(|| "side-inbox-fold".to_string())
-                        .aria_expanded(self.inbox_open)
-                        .size(px(26.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(6.))
-                        .hover(|s| ui::paint(s, t.hover()))
-                        .child({
-                            let chevron = ui::icon(Icon::Chevron, 12., c(t.t3));
-                            if self.inbox_open {
-                                chevron.with_transformation(gpui::Transformation::rotate(
-                                    gpui::percentage(0.25),
-                                ))
-                            } else {
-                                chevron
-                            }
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_small_inbox(cx))),
-                    ),
-            )
+            // The Inbox: its chevron on the left (where the other entries have their icon) folds
+            // its first rows under it; the rest of the row opens the page.
+            .child({
+                let fold = ui::control(
+                    "side-inbox-fold",
+                    Role::Button,
+                    if self.inbox_open {
+                        "Hide the first waiting items"
+                    } else {
+                        "Show the first waiting items"
+                    },
+                    t,
+                )
+                .debug_selector(|| "side-inbox-fold".to_string())
+                .aria_expanded(self.inbox_open)
+                .size(px(20.))
+                .ml(px(-2.))
+                .mr(px(-2.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(6.))
+                .hover(|s| ui::paint(s, t.hover()))
+                .child({
+                    let chevron = ui::icon(Icon::Chevron, 12., c(t.t2));
+                    if self.inbox_open {
+                        chevron.with_transformation(gpui::Transformation::rotate(gpui::percentage(
+                            0.25,
+                        )))
+                    } else {
+                        chevron
+                    }
+                })
+                .on_click(cx.listener(|this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_small_inbox(cx);
+                }))
+                .into_any_element();
+                nav(
+                    "nav-inbox",
+                    fold,
+                    "Inbox",
+                    Page::Inbox,
+                    inbox.count,
+                    None,
+                    None,
+                    cx,
+                )
+            })
             .when_some(self.small_inbox(&drawn, inbox, t, cx), |d, small| {
                 d.child(small)
             })
@@ -1035,6 +1032,11 @@ impl Desk {
     /// count, and Retry now where it is not; a name opens its page.
     pub(crate) fn computers(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let machines = state::machines(&self.model.spaces);
+        let online = machines
+            .iter()
+            .filter(|(m, _, _)| self.machine_up(*m))
+            .count();
+        let total = machines.len();
         div()
             .id("computers")
             .role(Role::Group)
@@ -1042,23 +1044,40 @@ impl Desk {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(1.))
-            .pt(px(4.))
-            .border_t_1()
-            .border_color(ca(t.hair))
+            .gap(px(6.))
             .child(
                 div()
-                    .px(px(10.))
-                    .pt(px(6.))
-                    .pb(px(2.))
-                    .text_size(px(12.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Computers"),
+                    .flex()
+                    .items_baseline()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Computers"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "computers-online".to_string())
+                            .text_size(px(12.))
+                            .text_color(c(t.t2))
+                            .child(format!("{online} of {total} online")),
+                    ),
             )
-            .children(
-                machines
-                    .into_iter()
-                    .map(|(m, name, _)| self.computer_row(m, name, t, cx)),
+            // Side by side, wrapping: a small card each, never a long list down the page.
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(6.))
+                    .children(machines.into_iter().map(|(m, name, _)| {
+                        div()
+                            .px(px(2.))
+                            .rounded(px(10.))
+                            .border_1()
+                            .border_color(ca(t.hair))
+                            .child(self.computer_row(m, name, t, cx))
+                    })),
             )
             .when(self.model.phone_here(), |d| {
                 d.child(

@@ -162,18 +162,47 @@ impl Desk {
         }
     }
 
-    /// The wheel over a pane: `rows` up (positive) or down. A full screen program has no
-    /// scrollback of its own here.
-    fn wheel(&mut self, terminal: TerminalStream, rows: i64) {
+    /// The wheel over a pane: `rows` up (positive) or down, at `cell` of the program's screen,
+    /// as a terminal does it (the TUI's own wheel): a program that asked for the mouse gets wheel
+    /// reports there, one a notch of `WHEEL_ROWS` rows (a trackpad's rows add up to one), and
+    /// scrolls its own view; a full screen program that did not gets the arrow keys; anything
+    /// else moves this pane back through its scrollback. Shift, or a view already scrolled back,
+    /// keeps the scrollback whatever the program asked.
+    fn wheel(&mut self, terminal: TerminalStream, rows: i64, cell: (usize, usize), shift: bool) {
         let Some(term) = self.pane_mut(terminal) else {
             return;
         };
-        if term.screen.as_ref().is_some_and(|s| s.modes.alt_screen) {
-            return;
+        let modes = term.screen.as_ref().map(|s| s.modes);
+        if !shift && term.scroll == 0 {
+            let mut whole = rows;
+            if modes.as_ref().is_some_and(|m| m.mouse_reporting) {
+                term.report_rows += rows;
+                let notch = WHEEL_ROWS as i64;
+                whole = term.report_rows / notch * notch;
+                term.report_rows -= whole;
+            }
+            if let Some(bytes) = modes.as_ref().and_then(|m| wheel_bytes(m, whole, cell)) {
+                let _ = self.up.send(Up::Input(terminal, bytes));
+            }
+            // A full screen program has no scrollback of its own here.
+            if modes.is_some_and(|m| m.mouse_reporting || m.alt_screen) {
+                return;
+            }
         }
-        if let Some(ask) = term.wheel(rows) {
+        if let Some(ask) = self.pane_mut(terminal).and_then(|term| term.wheel(rows)) {
             self.ask(ask);
         }
+    }
+
+    /// Whether the program in `terminal` gets the mouse: it asked for it, and shift (the way
+    /// every terminal lets a person select anyway) is not held.
+    fn program_mouse(&self, terminal: TerminalStream, shift: bool) -> bool {
+        !shift
+            && self.term.as_ref().is_some_and(|t| {
+                t.terminal == terminal
+                    && t.scroll == 0
+                    && t.screen.as_ref().is_some_and(|s| s.modes.mouse_reporting)
+            })
     }
 
     /// Back to the live screen, as typing does.
@@ -184,10 +213,19 @@ impl Desk {
     }
 
     fn cell_at(&self, term: &Term, at: Point<Pixels>) -> (usize, usize) {
-        let area = term.area.get();
-        let col = ((at.x - area.origin.x) / self.cells.width).floor().max(0.);
-        let row = ((at.y - area.origin.y) / self.cells.height).floor().max(0.);
-        (row as usize, col as usize)
+        cell_in(term.area.get(), self.cells.width, self.cells.height, at)
+    }
+
+    /// The cell of the program's own screen under `at`: the pane's cell plus where its view of
+    /// that screen starts (a screen held larger elsewhere is drawn from `viewport`), as Cmd+C
+    /// reads it.
+    fn program_cell(&self, term: &Term, at: Point<Pixels>) -> (usize, usize) {
+        let (row, col) = self.cell_at(term, at);
+        let (top, left) = term
+            .viewport
+            .get()
+            .map_or((0, 0), |v| (usize::from(v.row), usize::from(v.col)));
+        (row + top, col + left)
     }
 
     fn pane_down(
@@ -202,6 +240,25 @@ impl Desk {
             return;
         }
         window.focus(&self.term_focus, cx);
+        if self.program_mouse(terminal, event.modifiers.shift) {
+            // The click is the program's: its own menus and buttons take it, and its release
+            // goes wherever the pointer is let go (`pane_up`).
+            if let Some(term) = self.term.as_mut() {
+                term.selection = None;
+            }
+            if let Some(cell) = self
+                .term
+                .as_ref()
+                .map(|term| self.program_cell(term, event.position))
+            {
+                let _ = self
+                    .up
+                    .send(Up::Input(terminal, mouse_report(0, cell, true)));
+                self.forwarded = Some((terminal, cell));
+            }
+            cx.notify();
+            return;
+        }
         let cell = self
             .term
             .as_ref()
@@ -215,6 +272,21 @@ impl Desk {
     fn pane_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
         // A divider being dragged across the terminal selects nothing in it.
         if event.pressed_button != Some(MouseButton::Left) || self.drag.is_some() {
+            return;
+        }
+        // A press the program took: it hears the drag (button 0 held, motion 32), once a cell.
+        if let Some((terminal, last)) = self.forwarded {
+            let cell = self
+                .term
+                .as_ref()
+                .filter(|t| t.terminal == terminal)
+                .map(|term| self.program_cell(term, event.position));
+            if let Some(cell) = cell.filter(|c| *c != last) {
+                let _ = self
+                    .up
+                    .send(Up::Input(terminal, mouse_report(32, cell, true)));
+                self.forwarded = Some((terminal, cell));
+            }
             return;
         }
         let Some(cell) = self
@@ -233,7 +305,20 @@ impl Desk {
         }
     }
 
-    fn pane_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    /// The button let go, over a pane or anywhere else: a press the program took gets its
+    /// release (whatever shift does meanwhile); a click that selected nothing clears.
+    fn pane_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some((terminal, last)) = self.forwarded.take() {
+            let cell = self
+                .term
+                .as_ref()
+                .filter(|t| t.terminal == terminal)
+                .map_or(last, |term| self.program_cell(term, event.position));
+            let _ = self
+                .up
+                .send(Up::Input(terminal, mouse_report(0, cell, false)));
+            return;
+        }
         if let Some(term) = self.term.as_mut()
             && term.selection.is_some_and(|(a, b)| a == b)
         {
@@ -724,14 +809,18 @@ impl Desk {
                         .child(w.name.clone()),
                 )
             })
+            // One line: each tab shrinks to the room there is, its title cut with an ellipsis
+            // and whole in its tooltip (the owner asked for this row to stay one line).
             .child(
                 div()
                     .id("tabs")
                     .role(Role::TabList)
                     .aria_label("Tabs")
+                    .flex_1()
                     .min_w_0()
+                    // Past the shortest titles, the row scrolls sideways: no tab is ever out of reach.
+                    .overflow_x_scroll()
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(px(4.))
                     .children(tabs.into_iter().map(|tab| {
@@ -741,43 +830,27 @@ impl Desk {
                         ui::control(("tab", terminal as u64), Role::Tab, title.clone(), t)
                             .aria_selected(on)
                             .debug_selector(move || format!("tab-title-{terminal}"))
+                            .tooltip(ui::tip_text(title.clone(), *t))
                             .flex()
+                            .flex_shrink_1()
+                            .min_w(px(64.))
                             .items_center()
                             .gap(px(7.))
-                            .min_h(px(30.))
+                            .h(px(30.))
                             .max_w(px(220.))
                             .px(px(10.))
                             .rounded(px(9.))
                             .text_size(px(12.5))
                             .text_color(c(t.t1))
-                            .when(on, |d| ui::current(d, t))
+                            .when(on, |d| ui::current(d, t).flex_shrink_0().max_w(px(320.)))
                             .hover(|s| ui::paint(s, t.hover()))
                             .child(ui::mark(self.shown_kind(state::Entry::Live(tab)), t, 10.))
-                            .child(
-                                // Whole: a long title wraps, never cut.
-                                div().min_w_0().child(title),
-                            )
+                            .child(div().min_w_0().truncate().child(title))
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open(Page::Session(terminal), window, cx)
                             }))
                     })),
             )
-            // The one visible clue for how the keyboard leaves the terminal (and reaches the
-            // controls of the page).
-            .child(
-                div()
-                    .id("agent-hints")
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(6.))
-                    .text_size(px(12.5))
-                    .text_color(c(t.t2))
-                    .child(ui::kbd(&format!("{} a", self.prefix_name()), t))
-                    .child("page keys"),
-            )
-            .child(div().flex_1())
             .when_some(space.filter(|w| state::machine_of(w.id) != 0), |d, w| {
                 d.child(quiet(
                     &format!("on {}: open it there", state::machine_name(w)),
@@ -1008,15 +1081,22 @@ impl Desk {
                     )
                     .on_mouse_move(cx.listener(Self::pane_drag))
                     .on_mouse_up(MouseButton::Left, cx.listener(Self::pane_up))
+                    .on_mouse_up_out(MouseButton::Left, cx.listener(Self::pane_up))
                     .on_scroll(cx.listener(move |this, event: &ScrollEvent, _, cx| {
-                        let height = this.cells.height;
+                        let (width, height) = (this.cells.width, this.cells.height);
                         let Some(term) = this.pane_mut(terminal) else {
                             return;
                         };
                         let rows = wheel_rows(event.delta, height, &mut term.wheel_left);
+                        let (row, col) = cell_in(term.area.get(), width, height, event.position);
+                        let (top, left) = term
+                            .viewport
+                            .get()
+                            .map_or((0, 0), |v| (usize::from(v.row), usize::from(v.col)));
+                        let cell = (row + top, col + left);
                         // Scrolled back, part of a row moves the page too.
                         if rows != 0 || term.scroll > 0 {
-                            this.wheel(terminal, rows);
+                            this.wheel(terminal, rows, cell, event.modifiers.shift);
                             cx.notify();
                         }
                     }))
@@ -2247,6 +2327,50 @@ impl Term {
     }
 }
 
+/// The cell of a pane drawn at `area` under `at`, as (row, column).
+fn cell_in(
+    area: gpui::Bounds<Pixels>,
+    width: Pixels,
+    height: Pixels,
+    at: Point<Pixels>,
+) -> (usize, usize) {
+    let col = ((at.x - area.origin.x) / width).floor().max(0.);
+    let row = ((at.y - area.origin.y) / height).floor().max(0.);
+    (row as usize, col as usize)
+}
+
+/// One SGR mouse report (`CSI < b ; col ; row M`), one based, as the TUI sends it: the form
+/// every program that asks for the mouse reads.
+fn mouse_report(button: u16, (row, col): (usize, usize), press: bool) -> Vec<u8> {
+    let end = if press { 'M' } else { 'm' };
+    format!("\x1b[<{button};{};{}{end}", col + 1, row + 1).into_bytes()
+}
+
+/// What a wheel of `rows` (positive up) types into a program that scrolls itself: wheel
+/// reports (64 up, 65 down; one per notch) where it asked for the mouse, else the arrow keys
+/// on the alternate screen (one per row, spelled as its cursor mode wants). `None` leaves the
+/// wheel to the pane's own scrollback.
+fn wheel_bytes(modes: &ModesWire, rows: i64, cell: (usize, usize)) -> Option<Vec<u8>> {
+    if rows == 0 {
+        return None;
+    }
+    let up = rows > 0;
+    if modes.mouse_reporting {
+        let notches = (rows.unsigned_abs() as f32 / WHEEL_ROWS).ceil() as usize;
+        return Some(mouse_report(if up { 64 } else { 65 }, cell, true).repeat(notches));
+    }
+    if !modes.alt_screen {
+        return None;
+    }
+    let key: &[u8] = match (modes.application_cursor, up) {
+        (true, true) => b"\x1bOA",
+        (true, false) => b"\x1bOB",
+        (false, true) => b"\x1b[A",
+        (false, false) => b"\x1b[B",
+    };
+    Some(key.repeat(rows.unsigned_abs() as usize))
+}
+
 /// Whole rows to scroll for one wheel event: a notch (`Lines`) is `WHEEL_ROWS` rows, a
 /// trackpad's pixels are counted by the row height. What does not make a whole row yet is
 /// kept in `left` (0 up to 1: a move down borrows a row) for the next event, so a slow swipe
@@ -2286,6 +2410,37 @@ mod tests {
     use gpui::{point, px};
 
     use super::*;
+
+    /// The wheel over a program that scrolls itself: reports at the cell where it asked for
+    /// the mouse (Claude Code's full screen, codex, opencode), arrows on the alternate screen
+    /// without it (less), in the cursor mode's spelling; a plain screen keeps the scrollback.
+    #[test]
+    fn the_wheel_goes_to_a_program_that_scrolls_itself() {
+        let modes = |alt: bool, mouse: bool, app: bool| ModesWire {
+            alt_screen: alt,
+            mouse_reporting: mouse,
+            application_cursor: app,
+            ..ModesWire::default()
+        };
+        assert_eq!(
+            wheel_bytes(&modes(true, true, false), 3, (4, 9)),
+            Some(b"\x1b[<64;10;5M".to_vec())
+        );
+        assert_eq!(
+            wheel_bytes(&modes(true, true, false), -6, (0, 0)),
+            Some(b"\x1b[<65;1;1M\x1b[<65;1;1M".to_vec())
+        );
+        assert_eq!(
+            wheel_bytes(&modes(true, false, true), -3, (0, 0)),
+            Some(b"\x1bOB\x1bOB\x1bOB".to_vec())
+        );
+        assert_eq!(
+            wheel_bytes(&modes(true, false, false), 1, (0, 0)),
+            Some(b"\x1b[A".to_vec())
+        );
+        assert_eq!(wheel_bytes(&modes(false, false, false), 3, (0, 0)), None);
+        assert_eq!(wheel_bytes(&modes(true, true, false), 0, (0, 0)), None);
+    }
 
     /// A notch of a mouse wheel scrolls three rows; a slow trackpad swipe scrolls once its
     /// pixels make a whole row, and both directions keep what is left over.

@@ -776,7 +776,9 @@ impl Desk {
     /// Escape on this page: the calendar (the sheet takes its own, `schedule_sheet_key`).
     /// Whether it was taken.
     pub(crate) fn schedules_escape(&mut self, cx: &mut Context<Self>) -> bool {
-        let taken = std::mem::take(&mut self.schedule_page.calendar);
+        // The calendar first, then the report beside the list.
+        let taken = std::mem::take(&mut self.schedule_page.calendar)
+            || self.schedule_page.open.take().is_some();
         if taken {
             cx.notify();
         }
@@ -822,6 +824,11 @@ impl Desk {
                 })
                 .into_any_element();
         }
+        // The report beside the list only while one is open; with none, the list has the page.
+        let reading = self
+            .schedule_page
+            .open
+            .is_some_and(|(id, _)| schedules.iter().any(|s| s.id == id));
         div()
             .size_full()
             .flex()
@@ -829,8 +836,13 @@ impl Desk {
             .child(ui::scroll(
                 div()
                     .id("schedules-left")
-                    .flex_none()
-                    .w(px(440.))
+                    .map(|d| {
+                        if reading {
+                            d.flex_none().w(px(440.))
+                        } else {
+                            d.flex_1().min_w_0().max_w(px(860.))
+                        }
+                    })
                     .h_full()
                     .overflow_y_scroll()
                     .flex()
@@ -862,15 +874,43 @@ impl Desk {
                     .child(self.day_runs(day, today, &runs, &coming, t, cx))
                     .child(self.all_schedules(t, cx)),
             ))
-            .child(ui::scroll(
-                div()
-                    .id("report")
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .overflow_y_scroll()
-                    .child(self.report(&runs, t, cx)),
-            ))
+            .when(reading, |d| {
+                d.child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .flex()
+                        .child(ui::scroll(
+                            div()
+                                .id("report")
+                                .flex_1()
+                                .min_w_0()
+                                .h_full()
+                                .overflow_y_scroll()
+                                .child(self.report(&runs, t, cx)),
+                        ))
+                        .child(
+                            ui::control("report-close", Role::Button, "Close the report", t)
+                                .debug_selector(|| "report-close".to_string())
+                                .absolute()
+                                .top(px(4.))
+                                .right(px(4.))
+                                .size(px(28.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(7.))
+                                .hover(|s| ui::paint(s, t.hover()))
+                                .child(ui::icon(Icon::Close, 13., c(t.t2)))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.schedule_page.open = None;
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .when(self.schedule_page.sheet.is_some(), |d| {
                 d.child(self.schedule_sheet(t, cx))
             })

@@ -34,6 +34,8 @@ const SPACE_WAIT: i64 = 30;
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub space: Option<i64>,
+    /// The computer it is on: its blocks are drawn under that computer's heading.
+    pub machine: usize,
     /// The space's name as its heading draws it.
     pub name: String,
     pub open: bool,
@@ -74,6 +76,8 @@ pub struct SpaceEdit {
     pub said: Option<String>,
     /// A write of it was answered: it closes once the spaces are read again.
     pub done: bool,
+    /// A click anywhere else ends the field (`Desk::space_edit_left`).
+    pub _blur: gpui::Subscription,
 }
 
 /// A space heading's menu, open, and the item the keys are on.
@@ -167,6 +171,7 @@ impl Desk {
                     let rows = keep(g.rows);
                     Block {
                         space: Some(id),
+                        machine: state::machine_of(id),
                         name,
                         // A space with nothing on the list is folded, whatever was asked.
                         open: !rows.is_empty() && self.folds.get(&id).copied().unwrap_or(default),
@@ -176,11 +181,14 @@ impl Desk {
                 .collect(),
             SideView::Priority => vec![Block {
                 space: None,
+                machine: 0,
                 name: String::new(),
                 open: true,
                 rows: keep(self.model.priority()),
             }],
         };
+        // This Mac first, then each other computer, each keeping its newest-first order.
+        blocks.sort_by_key(|b| b.machine);
         // The agent the person just started is the newest, before the daemon stamps a time.
         if let Some(own) = self.own_new {
             let fresh = self
@@ -340,6 +348,8 @@ impl Desk {
                     });
                 }
             }
+            // Kept under its computer's heading, as the live column sorts.
+            held.blocks.sort_by_key(|b| b.machine);
             self.held = Some(held);
         }
         self.renamed.clear();
@@ -481,12 +491,16 @@ impl Desk {
     ) {
         cx.observe(&field, |_, _, cx| cx.notify()).detach();
         let focus = field.read(cx).focus.clone();
+        let blur = cx.on_blur(&focus, window, |this, window, cx| {
+            this.space_edit_left(window, cx)
+        });
         self.space_menu = None;
         self.space_edit = Some(SpaceEdit {
             target,
             field,
             said: None,
             done: false,
+            _blur: blur,
         });
         window.focus(&focus, cx);
         cx.notify();
@@ -504,7 +518,10 @@ impl Desk {
     /// Close the space field, the keys on the space's name (a rename) or the strip's `+` (a
     /// new space), drawn again in place of the field from the next frame.
     pub(crate) fn close_space_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(edit) = self.space_edit.take() {
+        if let Some(edit) = self.space_edit.take()
+            // Left by a click elsewhere meanwhile: the keys stay where that click put them.
+            && edit.field.read(cx).focus.is_focused(window)
+        {
             let to = match edit.target {
                 EditFor::Rename(space) => self.name_handle(space, cx),
                 EditFor::New => self.new_space_focus.clone(),
@@ -512,6 +529,43 @@ impl Desk {
             window.focus(&to, cx);
         }
         cx.notify();
+    }
+
+    /// The keys left a space field (a click elsewhere): a new name typed is written, as Enter
+    /// would; nothing typed, or the same name, closes it, as Escape would. A write already out
+    /// keeps the field until it is answered.
+    fn space_edit_left(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The window going to the back is no click elsewhere: the field waits for the person.
+        if !window.is_window_active() {
+            return;
+        }
+        let Some(edit) = self.space_edit.as_ref() else {
+            return;
+        };
+        // Written already: kept while the write is out, then closed (never written twice).
+        if edit.said.is_some() {
+            let out = self.space_writes.values().any(|(t, _)| *t == edit.target);
+            if !out {
+                self.space_edit = None;
+                cx.notify();
+            }
+            return;
+        }
+        let typed = edit.field.read(cx).text.trim().to_string();
+        let same = match edit.target {
+            EditFor::Rename(space) => self
+                .model
+                .space(space)
+                .is_some_and(|w| state::short_space(w) == typed),
+            EditFor::New => false,
+        };
+        if typed.is_empty() || same {
+            // The keys stay where the click put them.
+            self.space_edit = None;
+            cx.notify();
+        } else {
+            self.submit_space_edit(cx);
+        }
     }
 
     /// Enter in a space field: the name trimmed, written. An empty rename is not sent; an
@@ -811,15 +865,10 @@ impl Desk {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .child(div().truncate().text_color(c(t.ink)).child(question))
                     .child(
                         div()
-                            .whitespace_normal()
-                            .text_color(c(t.ink))
-                            .child(question),
-                    )
-                    .child(
-                        div()
-                            .whitespace_normal()
+                            .truncate()
                             .text_size(px(11.5))
                             .text_color(c(t.t2))
                             .child(who),
@@ -884,7 +933,7 @@ impl Desk {
                 self.space_edit
                     .as_ref()
                     .filter(|e| e.target == EditFor::New),
-                |d, edit| d.child(self.edit_box(edit, t)),
+                |d, edit| d.child(self.edit_box(edit, t, cx)),
             )
             .when(!self.listed, |d| {
                 d.children((0..4).map(|n| crate::inbox::skeleton(n, t)))
@@ -900,12 +949,23 @@ impl Desk {
                         .child("No agents yet. \u{2318}N starts one."),
                 )
             })
-            .children(
-                drawn
-                    .blocks
-                    .iter()
-                    .map(|b| self.block(b, drawn, &by_terminal, inbox, t, cx)),
-            )
+            .children({
+                // Spaces of other computers sit under their computer's heading, which folds them;
+                // This Mac gets a heading too once another computer is listed.
+                let others = drawn.blocks.iter().any(|b| b.machine != 0);
+                let mut out: Vec<AnyElement> = Vec::new();
+                let mut last = None;
+                for b in &drawn.blocks {
+                    if b.space.is_some() && others && last != Some(b.machine) {
+                        last = Some(b.machine);
+                        out.push(self.machine_heading(b.machine, t, cx));
+                    }
+                    if !self.machine_folds.contains(&b.machine) || b.space.is_none() {
+                        out.push(self.block(b, drawn, &by_terminal, inbox, t, cx));
+                    }
+                }
+                out
+            })
             .when(self.listed && !nothing && tab != StateTab::All, |d| {
                 d.child(self.filter_note(tab, shown, agents.len() - shown, t, cx))
             })
@@ -928,70 +988,56 @@ impl Desk {
     /// "Agents", the Spaces or Priority switch, and `+` for a new space.
     fn strip(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let view = self.side_view;
-        let option =
-            |id: &'static str, label: &'static str, value: SideView, cx: &mut Context<Self>| {
-                let on = view == value;
-                let other = match value {
-                    SideView::Spaces => SideView::Priority,
-                    SideView::Priority => SideView::Spaces,
-                };
-                ui::control(id, Role::RadioButton, label, t)
-                    .debug_selector(move || id.to_string())
-                    .aria_toggled(ui::toggled(on))
-                    .px(px(8.))
-                    .h(px(24.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(6.))
-                    .text_size(px(12.))
-                    .text_color(c(t.t1))
-                    .when(on, |d| ui::picked(d, t))
-                    .hover(|s| ui::paint(s, t.hover()))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let tab = this.side_filter;
-                        this.set_list(value, tab, cx);
-                    }))
-                    // Left and Right move between the two, as a radio group's keys do.
-                    .on_key_down(
-                        cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
-                            if matches!(e.keystroke.key.as_str(), "left" | "right") {
-                                let tab = this.side_filter;
-                                this.set_list(other, tab, cx);
-                                match other {
-                                    SideView::Spaces => window.focus_prev(cx),
-                                    SideView::Priority => window.focus_next(cx),
-                                }
-                                cx.stop_propagation();
-                            }
-                        }),
-                    )
-            };
+        let (word, other) = match view {
+            SideView::Spaces => ("Spaces", SideView::Priority),
+            SideView::Priority => ("Priority", SideView::Spaces),
+        };
         div()
             .flex()
-            .flex_wrap()
             .items_center()
-            .gap(px(6.))
-            .px(px(10.))
-            .pt(px(10.))
-            .pb(px(4.))
+            .gap(px(4.))
+            .pl(px(10.))
+            .pr(px(2.))
+            .pt(px(12.))
+            .pb(px(2.))
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .flex_1()
+                    .text_size(px(11.5))
                     .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(c(t.t2))
                     .child("Agents"),
             )
+            // One quiet switch: it names the order shown, a click shows the other.
             .child(
-                div()
-                    .id("side-view")
-                    .role(Role::RadioGroup)
-                    .aria_label("Order the agents")
-                    .flex()
-                    .gap(px(2.))
-                    .child(option("view-spaces", "Spaces", SideView::Spaces, cx))
-                    .child(option("view-priority", "Priority", SideView::Priority, cx)),
+                ui::control(
+                    "side-view",
+                    Role::Button,
+                    format!(
+                        "Ordered by {}, show by {}",
+                        word.to_lowercase(),
+                        match other {
+                            SideView::Spaces => "space",
+                            SideView::Priority => "priority",
+                        }
+                    ),
+                    t,
+                )
+                .debug_selector(|| "side-view".to_string())
+                .h(px(22.))
+                .px(px(7.))
+                .flex()
+                .items_center()
+                .rounded(px(6.))
+                .text_size(px(11.5))
+                .text_color(c(t.t2))
+                .hover(|s| ui::paint(s, t.hover()))
+                .child(word)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let tab = this.side_filter;
+                    this.set_list(other, tab, cx);
+                })),
             )
-            .child(div().flex_1())
             .child(
                 icon_button("side-new-space", "New space", Icon::Plus, t)
                     .track_focus(&self.new_space_focus)
@@ -1019,9 +1065,13 @@ impl Desk {
             .gap(px(1.))
             .px(px(8.))
             .pb(px(4.))
-            .children(StateTab::ORDER.map(|tab| {
+            // Only the states some agent is in (and All, and the one chosen): no row of zeros.
+            .children(StateTab::ORDER.into_iter().filter_map(|tab| {
                 let n = agents.iter().filter(|e| state::in_filter(e, tab)).count();
                 let on = tab == chosen;
+                if n == 0 && !on && tab != StateTab::All {
+                    return None;
+                }
                 let ink = match (tab, tab.kind()) {
                     (StateTab::All, _) => t.ink,
                     (StateTab::Saved, _) => t.saved_text,
@@ -1038,48 +1088,49 @@ impl Desk {
                     _ => None,
                 };
                 let id = tab.word();
-                ui::control(
-                    ("side-tab", tab as u64),
-                    Role::RadioButton,
-                    format!("{}, {}", tab.word(), state::count(n, "agent")),
-                    t,
-                )
-                .debug_selector(move || format!("side-tab-{id}"))
-                .aria_toggled(ui::toggled(on))
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .h(px(24.))
-                .px(px(4.))
-                .rounded(px(7.))
-                .text_size(px(12.))
-                .text_color(c(t.t1))
-                .when(on, |d| ui::picked(d, t))
-                .hover(|s| ui::paint(s, t.hover()))
-                .when_some(mark, |d, m| d.child(m))
-                .when(tab == StateTab::All || on, |d| {
-                    d.child(div().text_color(c(ink)).child(tab.word()))
-                })
-                .child(
-                    div()
-                        .text_color(c(if n == 0 { t.t3 } else { t.t2 }))
-                        .child(n.to_string()),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    let next = if on { StateTab::All } else { tab };
-                    let view = this.side_view;
-                    this.set_list(view, next, cx);
-                }))
-                .on_key_down(cx.listener(
-                    |_, e: &gpui::KeyDownEvent, window, cx| {
+                Some(
+                    ui::control(
+                        ("side-tab", tab as u64),
+                        Role::RadioButton,
+                        format!("{}, {}", tab.word(), state::count(n, "agent")),
+                        t,
+                    )
+                    .debug_selector(move || format!("side-tab-{id}"))
+                    .aria_toggled(ui::toggled(on))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .h(px(24.))
+                    .px(px(4.))
+                    .rounded(px(7.))
+                    .text_size(px(12.))
+                    .text_color(c(t.t1))
+                    .when(on, |d| ui::picked(d, t))
+                    .hover(|s| ui::paint(s, t.hover()))
+                    .when_some(mark, |d, m| d.child(m))
+                    .when(tab == StateTab::All || on, |d| {
+                        d.child(div().text_color(c(ink)).child(tab.word()))
+                    })
+                    .child(
+                        div()
+                            .text_color(c(if n == 0 { t.t3 } else { t.t2 }))
+                            .child(n.to_string()),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let next = if on { StateTab::All } else { tab };
+                        let view = this.side_view;
+                        this.set_list(view, next, cx);
+                    }))
+                    .on_key_down(cx.listener(|_, e: &gpui::KeyDownEvent, window, cx| {
                         match e.keystroke.key.as_str() {
                             "left" => window.focus_prev(cx),
                             "right" => window.focus_next(cx),
                             _ => return,
                         }
                         cx.stop_propagation();
-                    },
-                ))
+                    }))
+                    .into_any_element(),
+                )
             }))
     }
 
@@ -1115,6 +1166,84 @@ impl Desk {
                     })),
             )
             .child(tail)
+    }
+
+    /// A computer's heading over its spaces: its chevron, name, whether it answers and its
+    /// agent count. A click folds or opens its spaces.
+    fn machine_heading(&self, m: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let name = state::machines(&self.model.spaces)
+            .into_iter()
+            .find(|(n, _, _)| *n == m)
+            .map_or_else(|| format!("computer {m}"), |(_, name, _)| name);
+        let agents = self
+            .model
+            .agents()
+            .iter()
+            .filter(|e| state::machine_of(e.workspace()) == m)
+            .count();
+        let up = self.machine_up(m);
+        let open = !self.machine_folds.contains(&m);
+        ui::control(
+            ("side-machine", m as u64),
+            Role::Button,
+            format!(
+                "{} {name}, {}, {}",
+                if open { "Fold" } else { "Open" },
+                if up { "online" } else { "not answering" },
+                state::count(agents, "agent")
+            ),
+            t,
+        )
+        .debug_selector(move || format!("side-machine-{m}"))
+        .aria_expanded(open)
+        .mt(px(8.))
+        .h(px(26.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(6.))
+        .rounded(px(6.))
+        .hover(|s| ui::paint(s, t.hover()))
+        .child({
+            let chevron = ui::icon(Icon::Chevron, 12., c(t.t3));
+            if open {
+                chevron.with_transformation(Transformation::rotate(percentage(0.25)))
+            } else {
+                chevron
+            }
+        })
+        .child(ui::icon(Icon::Server, 13., c(t.t2)))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(t.t1))
+                .child(name),
+        )
+        .child(
+            div()
+                .flex_none()
+                .size(px(6.))
+                .rounded_full()
+                .bg(c(if up { t.done } else { t.t3 })),
+        )
+        .child(div().flex_1())
+        .child(
+            div()
+                .flex_none()
+                .text_size(px(11.5))
+                .text_color(c(t.t2))
+                .child(agents.to_string()),
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.machine_folds.remove(&m) {
+                this.machine_folds.insert(m);
+            }
+            cx.notify();
+        }))
+        .into_any_element()
     }
 
     /// One block: a space's heading and, open, its agents; or the Priority list.
@@ -1198,74 +1327,72 @@ impl Desk {
             .debug_selector(move || format!("side-space-{space}"))
             .relative()
             .flex()
-            .flex_wrap()
             .items_center()
             .gap_x(px(4.))
             .pt(px(8.))
             .pb(px(2.))
             .pl(px(2.))
-            .child(
-                ui::control(
-                    ("side-fold", space as u64),
-                    Role::Button,
-                    if open {
-                        format!("Fold {name}")
-                    } else {
-                        format!("Open {name}")
-                    },
-                    t,
-                )
-                .debug_selector(move || format!("side-fold-{space}"))
-                .aria_expanded(open)
-                .size(px(24.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .hover(|s| ui::paint(s, t.hover()))
-                .child({
-                    let chevron = ui::icon(Icon::Chevron, 12., c(t.t3));
-                    if open {
-                        chevron.with_transformation(Transformation::rotate(percentage(0.25)))
-                    } else {
-                        chevron
-                    }
-                })
-                .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(space, cx))),
-            )
+            // The chevron, the name and the count are one control: a click anywhere on them folds
+            // or opens the space. Renaming is in the `...` menu.
             .map(|d| match editing {
-                Some(edit) => d.child(div().flex_1().min_w(px(80.)).child(self.edit_box(edit, t))),
-                None => d
+                Some(edit) => d.child(
+                    div()
+                        .flex_1()
+                        .min_w(px(80.))
+                        .child(self.edit_box(edit, t, cx)),
+                ),
+                None => d.child(
+                    ui::control(
+                        ("side-fold", space as u64),
+                        Role::Button,
+                        format!(
+                            "{} {name}, {}",
+                            if open { "Fold" } else { "Open" },
+                            state::count(total, "agent")
+                        ),
+                        t,
+                    )
+                    .track_focus(&name_focus)
+                    .debug_selector(move || format!("side-fold-{space}"))
+                    .aria_expanded(open)
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(26.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(4.))
+                    .rounded(px(6.))
+                    .hover(|s| ui::paint(s, t.hover()))
+                    .child({
+                        let chevron = ui::icon(Icon::Chevron, 12., c(t.t3));
+                        if open {
+                            chevron.with_transformation(Transformation::rotate(percentage(0.25)))
+                        } else {
+                            chevron
+                        }
+                    })
                     .child(
-                        ui::control(
-                            ("side-name", space as u64),
-                            Role::Button,
-                            format!("Rename {name}, {}", state::count(total, "agent")),
-                            t,
-                        )
-                        .track_focus(&name_focus)
-                        .debug_selector(move || format!("side-name-{space}"))
-                        .px(px(3.))
-                        .rounded(px(5.))
-                        .text_size(px(12.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.space(slot))
-                        .hover(|s| s.bg(c(t.card2)))
-                        .child(name.clone())
-                        .on_click(cx.listener(
-                            move |this, _, window, cx| this.open_rename(space, window, cx),
-                        )),
+                        div()
+                            .debug_selector(move || format!("side-name-{space}"))
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(t.space(slot))
+                            .child(name.clone()),
                     )
                     .child(
                         div()
                             .debug_selector(move || format!("side-count-{space}"))
+                            .flex_none()
                             .text_size(px(12.))
                             .text_color(c(if none { t.t3 } else { t.t2 }))
                             .child(counted),
-                    ),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(space, cx))),
+                ),
             })
-            .child(div().flex_1())
             // `+` and `...` stay together at the right of the last line.
             .child(
                 div()
@@ -1402,22 +1529,17 @@ impl Desk {
         let matches = of_space()
             .filter(|e| state::in_filter(e, self.side_filter))
             .count();
-        let counted = count_words(self.side_filter, matches, total, open);
-        match self
-            .model
-            .space(space)
-            .filter(|w| state::machine_of(w.id) != 0)
-        {
-            Some(w) => format!("{counted}, {}", state::machine_name(w)),
-            None => counted,
-        }
+        // The computer is the heading above: not repeated here.
+        count_words(self.side_filter, matches, total, open)
     }
 
     /// A space field and the line under it.
-    fn edit_box(&self, edit: &SpaceEdit, t: &Theme) -> impl IntoElement {
+    fn edit_box(&self, edit: &SpaceEdit, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("side-edit")
             .debug_selector(|| "side-edit".to_string())
+            // A press anywhere else ends the field, as leaving it with Tab does.
+            .on_mouse_down_out(cx.listener(|this, _, window, cx| this.space_edit_left(window, cx)))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -1474,28 +1596,31 @@ impl Desk {
         let label = self.row_name(entry, inbox);
         ui::control(("tree-row", u64::from(terminal)), Role::Link, label, t)
             .debug_selector(move || format!("tree-row-{terminal}"))
+            .tooltip(ui::tip_text(
+                title.clone().unwrap_or_else(|| entry.title()),
+                *t,
+            ))
             .group(ui::AVATAR_ROW)
             .flex()
-            .items_start()
+            .items_center()
             .gap(px(8.))
-            .min_h(px(28.))
+            .h(px(30.))
             .px(px(8.))
-            .py(px(4.))
             .rounded(px(10.))
             .text_size(px(13.))
             .when(on, |d| ui::current(d, t))
             .hover(|s| ui::paint(s, t.hover()))
-            .child(
-                div()
-                    .pt(px(1.))
-                    .child(ui::avatar(entry.program(), kind, 20., !on, t)),
-            )
+            .child(ui::avatar(entry.program(), kind, 20., !on, t))
             .child({
                 let title = title.unwrap_or_else(|| entry.title());
                 // In Priority each row says its space, in its ink, before its title.
                 let text = match space.filter(|_| tagged) {
                     Some(w) => {
-                        let tag = state::short_space(w);
+                        // Another computer's agent says which computer it is on, too.
+                        let tag = match state::machine_of(w.id) {
+                            0 => state::short_space(w),
+                            _ => format!("{}/{}", state::machine_name(w), state::short_space(w)),
+                        };
                         let highlight = gpui::HighlightStyle {
                             color: Some(t.space(state::space_slot(w))),
                             font_weight: Some(FontWeight::SEMIBOLD),
@@ -1506,10 +1631,11 @@ impl Desk {
                     }
                     None => gpui::StyledText::new(title),
                 };
+                // One line, cut with an ellipsis to the column's width; whole in the tooltip.
                 div()
                     .flex_1()
                     .min_w_0()
-                    .whitespace_normal()
+                    .truncate()
                     .text_color(c(if kind.needs_you() { t.ink } else { t.t1 }))
                     .child(text)
             })

@@ -792,22 +792,10 @@ impl Desk {
         }
         // An agent that ended its turn waiting for words has no menu: its reply is held like
         // any answer, keyed by its turn, and typed into its terminal.
-        if let Some(row) = self.model.row(terminal).filter(|r| r.menu.is_none()) {
+        if self.model.row(terminal).is_some_and(|r| r.menu.is_none()) {
             if !text.is_empty() {
-                let hold = Hold {
-                    slot: Slot::Agent(terminal),
-                    generation: row.generation,
-                    menu_seal: None,
-                    seal: 0,
-                    pick: Pick::Reply {
-                        text: text.clone(),
-                        turn: row.stop.clone(),
-                    },
-                    label: text.clone(),
-                    until: Instant::now() + state::HOLD,
-                };
                 self.own = None;
-                self.hold(hold, window, cx);
+                self.reply(terminal, text, window, cx);
                 self.focus_after_own(&Slot::Agent(terminal), window, cx);
             }
             return true;
@@ -837,6 +825,34 @@ impl Desk {
         self.pick(terminal, &offer, window, cx);
         self.focus_after_own(&Slot::Agent(terminal), window, cx);
         true
+    }
+
+    /// Words for an agent that ended its turn waiting for them: held like any answer (Undo for
+    /// 3 s), keyed by its turn, then typed into its terminal with Enter. The Reply card's ready
+    /// answers and the person's own words both go this way.
+    pub(crate) fn reply(
+        &mut self,
+        terminal: TerminalStream,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.model.row(terminal) else {
+            return;
+        };
+        let hold = Hold {
+            slot: Slot::Agent(terminal),
+            generation: row.generation,
+            menu_seal: None,
+            seal: 0,
+            pick: Pick::Reply {
+                text: text.clone(),
+                turn: row.stop.clone(),
+            },
+            label: text,
+            until: Instant::now() + state::HOLD,
+        };
+        self.hold(hold, window, cx);
     }
 
     /// The keys go back where they were once words are held: the head of the panel's block

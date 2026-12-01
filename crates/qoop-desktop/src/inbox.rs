@@ -22,6 +22,10 @@ use crate::ui::{self, Icon};
 /// The most lines of Finished and Answered today drawn.
 const QUIET_MOST: usize = 20;
 
+/// The ready answers an agent that ended its turn gets, before words of one's own: what a
+/// person most often types back to "shall I go on?".
+const REPLIES: [&str; 2] = ["Yes, go ahead", "Continue"];
+
 /// The chips over the list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Filter {
@@ -57,20 +61,19 @@ impl Filter {
     }
 }
 
-/// What the Inbox list draws: its items (the chip's), then "Not waiting on you". Worked out
+/// What the Inbox list draws: its items (the chip's); the agents that wait on nothing are in the
+/// column, not here (the owner, 2026-12-01). Worked out
 /// from the live lists, or kept whole while the list is held (as the column's rows are).
 /// ponytail: what is drawn while held can be up to one hover old; a dimmed row does nothing.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ListDrawn {
     pub items: Vec<Slot>,
-    pub others: Vec<u32>,
     /// Each row's agent as drawn ("space title"): a row that left keeps it, dimmed.
     pub names: HashMap<Slot, String>,
-    pub titles: HashMap<u32, String>,
 }
 
 impl ListDrawn {
-    /// Every agent the list draws, an item's or a "Not waiting on you" row's.
+    /// Every agent the list draws.
     fn terminals(&self) -> Vec<u32> {
         self.items
             .iter()
@@ -78,60 +81,21 @@ impl ListDrawn {
                 Slot::Agent(t) => Some(*t),
                 Slot::Card(_) => None,
             })
-            .chain(self.others.iter().copied())
             .collect()
     }
 }
 
 impl Desk {
-    /// The agents "Not waiting on you" lists: every agent by the Priority order, less the
-    /// ones an item names and the ones a quiet section lists (With qass, Finished), so no
-    /// agent is on the page twice.
-    pub(crate) fn not_waiting(&self, list: &Inbox) -> Vec<u32> {
-        let named: Vec<u32> = list
-            .items
-            .iter()
-            .filter_map(|i| i.terminal)
-            .chain(list.with_qass.iter().copied())
-            .chain(list.finished.iter().copied())
-            .collect();
-        self.model
-            .priority()
-            .iter()
-            .map(|e| e.terminal())
-            .filter(|t| !named.contains(t))
-            .collect()
-    }
-
     /// What the list draws now from the live lists.
     pub(crate) fn live_list(&self, list: &Inbox) -> ListDrawn {
         let items = self.shown(list);
-        let others = self.not_waiting(list);
-        let named = |t: u32| {
-            self.model
-                .row(t)
-                .map_or_else(|| format!("tab {t}"), |r| self.who_text(r))
-        };
         let names = items
             .iter()
             .map(|i| (i.slot.clone(), self.item_who(i)))
             .collect();
-        let agents = self.model.agents();
-        let titles = others
-            .iter()
-            .map(|t| {
-                let title = agents
-                    .iter()
-                    .find(|e| e.terminal() == *t)
-                    .map_or_else(|| named(*t), |e| self.entry_name(*e));
-                (*t, title)
-            })
-            .collect();
         ListDrawn {
             items: items.iter().map(|i| i.slot.clone()).collect(),
-            others,
             names,
-            titles,
         }
     }
 
@@ -145,14 +109,6 @@ impl Desk {
                     .map_or_else(|| format!("tab {t}"), |r| self.who_text(r))
             },
         )
-    }
-
-    /// An agent as a row of the page names it: its space and its title.
-    fn entry_name(&self, entry: state::Entry<'_>) -> String {
-        match self.model.space(entry.workspace()) {
-            Some(w) => format!("{} {}", state::short_space(w), entry.title()),
-            None => entry.title(),
-        }
     }
 
     /// A held item row that left: its agent as the list drew it, and the word it says now (the
@@ -485,6 +441,13 @@ impl Desk {
                 }
                 true
             }
+            // An agent that ended its turn: the digit is its ready answer's.
+            (Slot::Agent(terminal), ItemKind::Reply) if !item.lost => {
+                if let Some(words) = REPLIES.get(usize::from(digit).wrapping_sub(1)) {
+                    self.reply(*terminal, (*words).to_string(), window, cx);
+                }
+                true
+            }
             (Slot::Card(id), ItemKind::Agent | ItemKind::Qass | ItemKind::Plan) if !item.lost => {
                 let card = self.asks.iter().find(|a| &a.card == id).cloned();
                 if let Some(option) = card
@@ -751,10 +714,7 @@ impl Desk {
     ) -> (AnyElement, AnyElement) {
         let drawn = self.drawn_list(list);
         let live = self.live_list(list);
-        let agents = self.model.agents();
-        let entry = |terminal: u32| agents.iter().find(|e| e.terminal() == terminal).copied();
-        // New is what neither held part draws: an item that left moves its agent to the
-        // others, and is not new.
+        // New is what the held list does not draw.
         let fresh = self.inbox_held.as_ref().map_or(0, |held| {
             let shown = held.terminals();
             live.items
@@ -764,7 +724,6 @@ impl Desk {
                     Slot::Card(_) => !held.items.contains(s),
                 })
                 .count()
-                + live.others.iter().filter(|t| !shown.contains(t)).count()
         });
         let quiet = match &self.inbox_held {
             Some(held) => {
@@ -869,49 +828,11 @@ impl Desk {
                         .child(format!("{fresh} new, shown when you move away")),
                 )
             });
-        let others = drawn.others.iter().map(|&o| {
-            if live.others.contains(&o) {
-                return self.other_row(o, t, cx);
-            }
-            let title = drawn
-                .titles
-                .get(&o)
-                .cloned()
-                .unwrap_or_else(|| format!("tab {o}"));
-            crate::column::left_row(
-                format!("inbox-other-{o}"),
-                title,
-                self.left_word(entry(o)),
-                t,
-            )
-        });
-        let others: Vec<AnyElement> = others.collect();
         let rest = div()
             .flex()
             .flex_col()
             .gap(px(2.))
             .pb(px(20.))
-            .when(!others.is_empty(), |d| {
-                d.child(
-                    div()
-                        .px(px(8.))
-                        .pt(px(14.))
-                        .pb(px(4.))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .child("Not waiting on you"),
-                )
-                .child(
-                    div()
-                        .id("inbox-others")
-                        .role(Role::List)
-                        .aria_label("Not waiting on you")
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .children(others),
-                )
-            })
             // The quiet lists belong to the whole Inbox: a filter hides them.
             .when(self.inbox_filter == Filter::All && !first_run, |d| {
                 d.child(div().px(px(8.)).child(self.quiet_sections(&quiet, t, cx)))
@@ -1047,69 +968,6 @@ impl Desk {
             this.set_cursor(slot.clone(), at);
             cx.notify();
         }))
-        .into_any_element()
-    }
-
-    /// An agent under "Not waiting on you": its logo and mark, its space and title, its state;
-    /// it opens the agent's page. One that left while held stays, dimmed.
-    fn other_row(&self, terminal: u32, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let agents = self.model.agents();
-        let Some(entry) = agents.iter().find(|e| e.terminal() == terminal).copied() else {
-            return div()
-                .debug_selector(move || format!("inbox-other-{terminal}"))
-                .px(px(8.))
-                .py(px(6.))
-                .text_size(px(13.))
-                .text_color(c(t.t2))
-                .child("Closed")
-                .into_any_element();
-        };
-        let kind = self.shown_kind(entry);
-        let space = self.model.space(entry.workspace());
-        let words = match entry {
-            state::Entry::Live(r) => self.shown_word(r),
-            state::Entry::Asleep(..) => kind.word().to_string(),
-        };
-        ui::control(
-            ("inbox-other", u64::from(terminal)),
-            Role::Link,
-            self.model.row_label(entry, self.now),
-            t,
-        )
-        .debug_selector(move || format!("inbox-other-{terminal}"))
-        .flex()
-        .items_start()
-        .gap(px(10.))
-        .px(px(8.))
-        .py(px(6.))
-        .rounded(px(10.))
-        .hover(|s| ui::paint(s, t.hover()))
-        .child(ui::avatar(entry.program(), kind, 24., false, t))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .whitespace_normal()
-                        .text_size(px(13.))
-                        .child(match space {
-                            Some(w) => format!("{} {}", state::short_space(w), entry.title()),
-                            None => entry.title(),
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(c(ui::word_ink(kind, t)))
-                        .child(words),
-                ),
-        )
-        .on_click(
-            cx.listener(move |this, _, window, cx| this.open(Page::Session(terminal), window, cx)),
-        )
         .into_any_element()
     }
 
@@ -1365,7 +1223,7 @@ impl Desk {
 
     /// One card: who it is from and how long it has waited, what it asks, and its answers. The
     /// card with the ring takes the digits.
-    fn item_card(
+    pub(crate) fn item_card(
         &self,
         item: &Item,
         index: usize,
@@ -1417,13 +1275,58 @@ impl Desk {
                 cx.notify();
             })
         })
-        .child(self.source_line(item, row, card, t, cx))
+        // The X sits in the corner; the source line keeps clear of it.
+        .child(
+            div()
+                .pr(px(30.))
+                .child(self.source_line(item, row, card, t, cx)),
+        )
+        .child(self.dismiss_button(item, index, t, cx))
         .child(if item.lost {
             self.lost_line(row, t)
         } else {
             self.card_answers(item, row, card, index, t, cx)
         })
         .into_any_element()
+    }
+
+    /// The X in a card's corner that takes it off the Inbox, as the owner asked (2026-12-01): a
+    /// qass card is put away, an agent's wait is Done until it acts again.
+    fn dismiss_button(
+        &self,
+        item: &Item,
+        index: usize,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let slot = item.slot.clone();
+        let said = match &item.slot {
+            Slot::Card(_) => "Put away",
+            // Every agent's wait takes Done (`PutAway`): a question, a reply, a dialog, a failure.
+            Slot::Agent(_) => "Done, take it off the Inbox",
+        };
+        let target = item.slot.clone();
+        ui::control(("card-x", index as u64), Role::Button, said, t)
+            .debug_selector(move || format!("card-x-{}", slot_name(&slot)))
+            .tooltip(ui::tip_text(said.to_string(), *t))
+            .absolute()
+            .top(px(8.))
+            .right(px(8.))
+            .size(px(26.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .hover(|s| ui::paint(s, t.hover()))
+            .child(ui::icon(Icon::Close, 13., c(t.t2)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                match &target {
+                    Slot::Card(id) => this.put_away(id, window, cx),
+                    Slot::Agent(terminal) => this.done_waiting(*terminal, cx),
+                }
+            }))
+            .into_any_element()
     }
 
     /// What a screen reader says of a card: its kind and who it is from.
@@ -1592,6 +1495,39 @@ impl Desk {
                             t,
                         ),
                     })
+                    // Ready answers, as a question with options has: each is typed into the
+                    // agent with Enter (held 3 s first, as every answer is).
+                    .children(REPLIES.iter().enumerate().map(|(n, words)| {
+                        ui::control(
+                            ("reply-ready", (u64::from(terminal) << 4) | n as u64),
+                            Role::Button,
+                            format!("{}, {words}", n + 1),
+                            t,
+                        )
+                        .debug_selector(move || format!("reply-ready-{terminal}-{n}"))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(8.))
+                        .map(|d| ui::paint(d, t.rest()))
+                        .hover(|s| ui::paint(s, t.pressed()))
+                        .text_size(px(12.5))
+                        .child(
+                            div()
+                                .w(px(14.))
+                                .flex_none()
+                                .text_color(c(t.t2))
+                                .child((n + 1).to_string()),
+                        )
+                        .child(*words)
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.reply(terminal, (*words).to_string(), window, cx)
+                            },
+                        ))
+                    }))
                     .child(match own_open {
                         Some(own) => div().id("own-answer").child(own.field.clone()),
                         None => div().id("own-answer").child(
