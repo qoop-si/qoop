@@ -253,3 +253,43 @@ async fn qass_own_turns_are_never_done() {
     report(&mut hook, terminal, &token, "idle", "done").await;
     assert_eq!(status(&mut asker, terminal).await, "idle");
 }
+
+/// Done on a failure or a dialog: the person lets it be, so the row reads idle; the next
+/// failure or dialog is a new one and needs them again.
+#[tokio::test]
+async fn done_lets_a_failure_or_a_dialog_be_until_the_next_one() {
+    let d = TestDaemon::start().await;
+    let terminal = d.terminals().streams()[0];
+    let token = token_of(&d, terminal);
+    let mut hook = d.attach("hook").await;
+    let mut asker = d.attach("qoop-agents").await;
+    let mut ui = d.attach(qoop_proto::INTERFACE_ID).await;
+    let done = |stop: Option<String>| ControlRequest::PutAway {
+        id: "done".into(),
+        terminal,
+        stop,
+    };
+    report(&mut hook, terminal, &token, "working", "user").await;
+    report(&mut hook, terminal, &token, "failed", "tool").await;
+    let failed = row(&mut asker, terminal).await;
+    assert_eq!(failed.status.as_deref(), Some("failed"));
+    assert_eq!(
+        ui.control(&done(failed.stop.clone()), PATIENCE).await,
+        Some(ControlResponse::NewsNoted { id: "done".into() })
+    );
+    assert_eq!(status(&mut asker, terminal).await, "idle", "let be");
+    // It runs and fails again: a new failure.
+    report(&mut hook, terminal, &token, "working", "user").await;
+    report(&mut hook, terminal, &token, "failed", "tool").await;
+    assert_eq!(status(&mut asker, terminal).await, "failed");
+    // A dialog, let be, then the next dialog.
+    report(&mut hook, terminal, &token, "working", "user").await;
+    report(&mut hook, terminal, &token, "blocked", "blocked").await;
+    let dialog = row(&mut asker, terminal).await;
+    assert_eq!(dialog.status.as_deref(), Some("blocked"));
+    ui.control(&done(dialog.stop.clone()), PATIENCE).await;
+    assert_eq!(status(&mut asker, terminal).await, "idle");
+    report(&mut hook, terminal, &token, "working", "user").await;
+    report(&mut hook, terminal, &token, "blocked", "blocked").await;
+    assert_eq!(status(&mut asker, terminal).await, "blocked");
+}

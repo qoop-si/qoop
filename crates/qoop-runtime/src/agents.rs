@@ -304,11 +304,15 @@ pub struct AgentRegistry {
     /// in front of them, or a key they pressed there. A current stop that is not this one is
     /// a finish nobody has seen yet, which every surface shows as done.
     seen: Mutex<BTreeMap<u32, String>>,
-    /// The stop each terminal stood at when a person put its wait away (Done on its Inbox item):
-    /// while it is still that stop, a task stage that waits on them no longer makes the row need
-    /// them. `None` is a put-away while no stop stood. In memory: a daemon restart brings the wait
-    /// back (ponytail: persist it beside `parked` if that annoys).
-    put_away: Mutex<BTreeMap<u32, Option<String>>>,
+    /// How many times each terminal's agent has gone into a dialog or a failure: a new one is a
+    /// new thing to ask the person about, even with no turn end between.
+    episodes: Mutex<BTreeMap<u32, u64>>,
+    /// Where each terminal stood (its stop and its episodes) when a person put its wait away (Done
+    /// on its Inbox item): while it still stands there, a task stage that waits on them, a dialog
+    /// on screen or a failure no longer makes the row need them. `None` is a put-away while no
+    /// stop stood. In memory: a daemon restart brings the wait back (ponytail: persist it beside
+    /// `parked` if that annoys).
+    put_away: Mutex<BTreeMap<u32, (Option<String>, u64)>>,
     /// Each terminal's master, so the foreground group can be re-read without asking the
     /// terminal's own task, which may be parked waiting for output that is not coming.
     masters: Mutex<HashMap<u32, std::os::fd::RawFd>>,
@@ -1003,6 +1007,7 @@ impl AgentRegistry {
             sent_at_unix: Mutex::new(BTreeMap::new()),
             person_typed: Mutex::new(BTreeMap::new()),
             seen: Mutex::new(BTreeMap::new()),
+            episodes: Mutex::new(BTreeMap::new()),
             put_away: Mutex::new(BTreeMap::new()),
             person_draft: Mutex::new(std::collections::BTreeSet::new()),
             changes: tokio::sync::broadcast::channel(64).0,
@@ -1936,6 +1941,10 @@ impl AgentRegistry {
     ) -> bool {
         use AgentRuntimeState as S;
         let after = agent.belief.state;
+        // A dialog or a failure that starts is a new episode (`put_away` keys on it).
+        if matches!(after, S::Blocked | S::Failed) && before != after {
+            *self.episodes.lock().unwrap().entry(stream).or_insert(0) += 1;
+        }
         let mut stops = self.stops.lock().unwrap();
         if after == S::Working && before != S::Working {
             return stops
@@ -1978,9 +1987,9 @@ impl AgentRegistry {
         changed
     }
 
-    /// A person is done with `stream`'s wait (Done on its Inbox item): its current stop, or only
-    /// `stop` when one is named, so a click on an older turn never hides a newer one. The stop
-    /// counts as seen too. Announces a change.
+    /// A person is done with `stream`'s wait (Done on its Inbox item): where it stands now, or
+    /// only at `stop` when one is named, so a click on an older turn never hides a newer one. The
+    /// stop counts as seen too. Announces a change.
     pub fn put_away(&self, stream: u32, stop: Option<&str>) -> bool {
         let current = self.stop_of(stream);
         if stop.is_some() && stop != current.as_deref() {
@@ -1989,23 +1998,28 @@ impl AgentRegistry {
         if let Some(now) = current.as_deref() {
             self.mark_seen(stream, Some(now));
         }
-        let changed = self
-            .put_away
-            .lock()
-            .unwrap()
-            .insert(stream, current.clone())
-            != Some(current);
+        let at = (current, self.episodes_of(stream));
+        let changed = self.put_away.lock().unwrap().insert(stream, at.clone()) != Some(at);
         if changed {
             self.announce(stream);
         }
         changed
     }
 
-    /// Whether `stream`'s wait is put away: a person did so at the stop it still stands at.
-    /// Its next turn end (a new stop) or a turn that starts (no stop) ends it.
+    /// Whether `stream`'s wait is put away: a person did so where it still stands. Its next turn
+    /// end (a new stop), a turn that starts (no stop), or a new dialog or failure ends it.
     pub fn is_put_away(&self, stream: u32) -> bool {
-        let now = self.stop_of(stream);
+        let now = (self.stop_of(stream), self.episodes_of(stream));
         self.put_away.lock().unwrap().get(&stream) == Some(&now)
+    }
+
+    fn episodes_of(&self, stream: u32) -> u64 {
+        self.episodes
+            .lock()
+            .unwrap()
+            .get(&stream)
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Whether `token` is the one this terminal's children carry, checked under one lock

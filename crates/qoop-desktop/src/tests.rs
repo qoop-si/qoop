@@ -3800,6 +3800,41 @@ fn a_divider_drag_sizes_the_sidebar_inside_its_clamp(cx: &mut TestAppContext) {
     assert_eq!(width(&mut vcx), gpui::px(clamp_side(window - 1., window)));
 }
 
+/// A failed agent's card and one with a dialog on screen carry Done too, beside Open the agent.
+#[gpui::test]
+fn a_failed_or_dialog_card_has_done(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    for (status, state) in [("failed", "failed"), ("blocked", "blocked")] {
+        let mut rows = crate::state::tests::fixture().rows;
+        rows[1].status = Some(status.into());
+        rows[1].state = state.into();
+        answer(
+            &desk,
+            &mut vcx,
+            ControlResponse::Agents {
+                id: "agents".into(),
+                agents: rows,
+                splits: Vec::new(),
+                qass_checks: None,
+            },
+        );
+        sent(&mut rx);
+        let at = vcx
+            .debug_bounds("put-away-done-2")
+            .unwrap_or_else(|| panic!("Done on the {status} card"))
+            .center();
+        vcx.simulate_click(at, gpui::Modifiers::none());
+        vcx.run_until_parked();
+        assert!(
+            sent(&mut rx).iter().any(|up| matches!(
+                up,
+                Up::Request(r) if matches!(**r, ControlRequest::PutAway { terminal: 2, .. })
+            )),
+            "Done on the {status} card sends PutAway"
+        );
+    }
+}
+
 /// An agent that waits for words with no question: its card asks for its newest message once a
 /// stop and shows it whole; Done sends PutAway for that stop, and an older daemon's refusal is
 /// said on the card.

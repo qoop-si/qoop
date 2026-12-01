@@ -5398,20 +5398,36 @@ async fn handle_control(
                     let parked = agents.is_parked(terminal);
                     let task = task_refs.remove(&terminal);
                     // What every surface shows, decided here once (`qoop_domain::status`).
+                    let asks_now = asking.contains(&i64::from(terminal));
+                    let put_away = agents.is_put_away(terminal);
                     let status = agent.as_ref().map(|a| {
-                        qoop_domain::status::of(qoop_domain::StatusFacts {
+                        let status = qoop_domain::status::of(qoop_domain::StatusFacts {
                             state: a.belief.state,
                             subagents,
                             background_tasks: background.saturating_sub(subagents),
                             // A stage that waits on the person, unless they put that wait away (Done)
-                            // at the stop it still stands at; an open question always needs them.
-                            needs_you: asking.contains(&i64::from(terminal))
+                            // where it still stands; an open question always needs them.
+                            needs_you: asks_now
                                 || (task.as_ref().is_some_and(|t| t.stage == "waiting-human")
-                                    && !agents.is_put_away(terminal)),
+                                    && !put_away),
                             unseen_stop: agents.unseen_stop(terminal)
                                 && (qass_space.is_none() || space != qass_space),
                             parked,
-                        })
+                        });
+                        // Done on a dialog or a failure: the person let it be, so it reads idle
+                        // until it acts again; an open question card has its own Put away.
+                        let let_be = put_away
+                            && !asks_now
+                            && matches!(
+                                status,
+                                qoop_domain::status::Status::Blocked
+                                    | qoop_domain::status::Status::Failed
+                            );
+                        if let_be {
+                            qoop_domain::status::Status::Idle
+                        } else {
+                            status
+                        }
                     });
                     let menu = terminals
                         .get(terminal)
