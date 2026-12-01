@@ -5696,9 +5696,9 @@ async fn handle_control(
                     .as_deref()
                     .filter(|k| crate::control::parse_focus_event(k)),
             ) {
-                Err(_) => ControlResponse::Failed {
+                Err(why) => ControlResponse::Failed {
                     id,
-                    reason: format!("the report for terminal {terminal} was refused"),
+                    reason: format!("the report for terminal {terminal} was refused: {why:?}"),
                 },
                 Ok(_) => {
                     // `starting` is the one claim that says nothing about the screen, and it

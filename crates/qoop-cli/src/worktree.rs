@@ -1065,6 +1065,11 @@ fn worktree_new(args: &[String]) -> std::io::Result<()> {
 /// `exists` (locally, or only on a remote, which git then tracks), else a new branch from
 /// `base` (the main checkout's `HEAD` when `None`). The path resolved once it exists, so
 /// `--path ../x` is not recorded as a tab's directory. Prints nothing.
+///
+/// One add at a time per repository, under an OS lock in its common git directory: an add
+/// reads every other worktree's admin files, and one made at the same moment can still have
+/// an empty `commondir`, which git dies on (`failed to read .../commondir`). `race new` and
+/// agents starting worktrees together hit that.
 pub(crate) fn add(
     main: &std::path::Path,
     branch: &str,
@@ -1079,6 +1084,16 @@ pub(crate) fn add(
         add.extend(["-b".as_ref(), branch.as_ref(), path.as_os_str()]);
         add.extend(base.map(std::ffi::OsStr::new));
     }
+    let common = git(
+        main,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"].map(std::ffi::OsStr::new),
+    )?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(std::path::Path::new(common.trim()).join("qoop-worktree-add.lock"))?;
+    lock.lock()?;
     git(main, &add)?;
     Ok(real(path))
 }
