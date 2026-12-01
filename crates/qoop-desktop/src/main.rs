@@ -77,6 +77,14 @@ fn main() {
         view::main();
         return;
     }
+    // Opened from the Dock or Finder its stderr goes nowhere, so why the window cannot reach the
+    // daemon was written nowhere: it goes to ~/Library/Logs/qoop/desktop.log, each line stamped,
+    // kept small. Run in a terminal it keeps that terminal.
+    if let Some(dir) = qoop_runtime::paths::logs_dir()
+        && qoop_runtime::say::to_file(dir.join("desktop.log"))
+    {
+        qoop_runtime::say::serving();
+    }
     app::main();
 }
 

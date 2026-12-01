@@ -278,6 +278,10 @@ pub struct Desk {
     /// Since when each machine has not answered, and when this Mac's daemon went away.
     pub reach: state::Reach,
     pub lost_at: Option<i64>,
+    /// Why the window has not reached the daemon yet, and how many tries it took so far: said on
+    /// the connecting line, so one that never connects says why (a window that never did had
+    /// only "connecting to the daemon", for hours).
+    pub(crate) connect_why: Option<(String, u32)>,
     /// What Start qoop said while This Mac's daemon is down: starting, or why it could not.
     pub(crate) qoop_said: Option<String>,
     /// The question on screen that another client answered: its closed options, greyed,
@@ -518,6 +522,7 @@ impl Desk {
             qass_starting_until: None,
             reach: state::Reach::default(),
             lost_at: None,
+            connect_why: None,
             qoop_said: None,
             closed_card: None,
             machine_pets: HashMap::new(),
@@ -586,6 +591,7 @@ impl Desk {
         match down {
             Down::Connected => {
                 self.connected = true;
+                self.connect_why = None;
                 self.fresh = false;
                 self.lost_at = None;
                 self.qoop_said = None;
@@ -606,6 +612,9 @@ impl Desk {
                 if self.connected {
                     eprintln!("qoop-desktop: {why}; connecting again");
                     self.lost_at = Some(self.now);
+                } else {
+                    let tries = self.connect_why.as_ref().map_or(0, |(_, n)| *n) + 1;
+                    self.connect_why = Some((why, tries));
                 }
                 self.connected = false;
                 self.fresh = false;

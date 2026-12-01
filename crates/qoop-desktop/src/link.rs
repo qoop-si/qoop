@@ -100,6 +100,9 @@ async fn keep_linked(
 ) {
     let mut shown: BTreeSet<TerminalStream> = BTreeSet::new();
     let mut backoff = Duration::from_millis(100);
+    // The tries since the last connection, and the last reason written down.
+    let mut tries: u32 = 0;
+    let mut said: Option<String> = None;
     loop {
         let mut connected = false;
         let linked = session(
@@ -112,20 +115,38 @@ async fn keep_linked(
             &mut connected,
         )
         .await;
-        match linked {
+        let why = match linked {
             Ok(()) => return,
-            Err(e) => {
-                if down.send(Down::Disconnected(e.to_string())).is_err() {
-                    return;
-                }
+            Err(e) => e.to_string(),
+        };
+        if connected {
+            tries = 0;
+            said = None;
+            backoff = Duration::from_millis(100);
+        } else {
+            tries += 1;
+            // Written down (desktop.log, main.rs) when the reason changes and every 30th try:
+            // a window that never connects says why, without a line every two seconds.
+            if worth_saying(&why, said.as_deref(), tries) {
+                qoop_runtime::say!(
+                    "qoop-desktop: cannot reach the daemon at {}: {why} (try {tries})",
+                    socket.display()
+                );
+                said = Some(why.clone());
             }
         }
-        if connected {
-            backoff = Duration::from_millis(100);
+        if down.send(Down::Disconnected(why)).is_err() {
+            return;
         }
         tokio::time::sleep(backoff).await;
         backoff = (backoff * 2).min(Duration::from_secs(2));
     }
+}
+
+/// Whether a failed try is written down: its reason differs from the last one written, or it is
+/// a 30th try in a row.
+fn worth_saying(why: &str, last: Option<&str>, tries: u32) -> bool {
+    last != Some(why) || tries.is_multiple_of(30)
 }
 
 /// The window's end of the pipe to the mux: a reading half and a writing half, each driven by
@@ -482,6 +503,21 @@ mod tests {
     #[test]
     fn request_ids_are_never_reused() {
         assert_ne!(fresh_id("new"), fresh_id("new"));
+    }
+
+    /// A failed try is written down when its reason is new and every 30th time, not every two
+    /// seconds.
+    #[test]
+    fn a_failing_link_is_written_down_when_it_says_something_new() {
+        let refused = "No such file or directory (os error 2)";
+        assert!(worth_saying(refused, None, 1));
+        assert!(!worth_saying(refused, Some(refused), 2));
+        assert!(worth_saying(refused, Some(refused), 30));
+        assert!(worth_saying(
+            "the daemon did not answer the handshake",
+            Some(refused),
+            31
+        ));
     }
 
     #[test]
