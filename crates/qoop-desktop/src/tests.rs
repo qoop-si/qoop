@@ -9078,6 +9078,8 @@ fn a_window_that_cannot_reach_the_daemon_says_why(cx: &mut TestAppContext) {
             // As a window that has not connected since it opened.
             d.connected = false;
             d.lost_at = None;
+            // With qoop on this machine (a CI runner has none on its PATH).
+            d.qoop_missing = false;
             let why = "the daemon did not answer the handshake";
             d.apply(Down::Disconnected(why.into()), window, cx);
             d.apply(Down::Disconnected(why.into()), window, cx);
