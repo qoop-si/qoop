@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.0](https://github.com/qoop-si/qoop/compare/v0.23.2...v0.24.0) (2026-12-01)
+
+
+### New
+
+* **desktop:** home page, terminal mouse, one-line strips, computers in the column ([bf0d100](https://github.com/qoop-si/qoop/commit/bf0d100a6080156abf5cb81938e626d8b230bd92))
+* **inbox:** Done on failed agents and dialogs too ([a2865fa](https://github.com/qoop-si/qoop/commit/a2865fac36b5db4584badf1291703e44c23b1c77))
+
 ## [0.23.2](https://github.com/qoop-si/qoop/compare/v0.23.1...v0.23.2) (2026-12-01)
 
 
