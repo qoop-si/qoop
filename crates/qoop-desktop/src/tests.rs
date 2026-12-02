@@ -7226,6 +7226,191 @@ fn keys_in_go_to_never_reach_the_terminal(cx: &mut TestAppContext) {
     assert!(palette_field_focused(&desk, &mut vcx));
 }
 
+/// The prefix is nobody's while Go to is open: `ctrl-a a` never puts the keys on the terminal
+/// behind it, and `ctrl-a ctrl-a` sends no prefix byte. A key that finds the focus off the
+/// field (a click left it on the panel) puts it back there and reaches nothing.
+#[gpui::test]
+fn the_prefix_never_reaches_the_terminal_under_go_to(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = on_the_tax_desk(cx);
+    sent(&mut rx);
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("ctrl-a a 1 u ctrl-a ctrl-a ctrl-a tab");
+    vcx.run_until_parked();
+    assert!(
+        !sent(&mut rx).iter().any(|u| matches!(u, Up::Input(..))),
+        "the terminal heard nothing"
+    );
+    assert!(
+        desk.read_with(&vcx, |d, _| d.palette.is_some()),
+        "still open"
+    );
+    assert!(
+        palette_field_focused(&desk, &mut vcx),
+        "the field has the keys"
+    );
+    // The focus moved off the field while open: the next key brings it back, typed nowhere.
+    vcx.update(|window, cx| {
+        let term = desk.read(cx).term_focus.clone();
+        window.focus(&term, cx);
+    });
+    vcx.simulate_keystrokes("9");
+    vcx.run_until_parked();
+    assert!(
+        !sent(&mut rx).iter().any(|u| matches!(u, Up::Input(..))),
+        "a stray key reached nothing"
+    );
+    assert!(palette_field_focused(&desk, &mut vcx), "back in the field");
+}
+
+/// The selection follows a list that shrinks under it: the agent's Needs-you row goes (answered
+/// elsewhere) while its second row is selected, and Enter still opens the row drawn selected.
+#[gpui::test]
+fn enter_opens_the_drawn_row_after_the_list_shrinks(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = on_the_tax_desk(cx);
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.simulate_input("tax");
+    vcx.simulate_keystrokes("down");
+    vcx.run_until_parked();
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.palette.as_ref().map(|p| p.at)),
+        Some(1)
+    );
+    desk.update(&mut vcx, |d, cx| {
+        for r in d.model.rows.iter_mut().filter(|r| r.terminal == 2) {
+            r.status = Some("working".into());
+            r.state = "working".into();
+        }
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("palette-need-t:2").is_none(),
+        "its card went"
+    );
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    desk.read_with(&vcx, |d, _| {
+        assert_eq!(d.page, Page::Session(2), "the one row left opens");
+        assert!(d.palette.is_none());
+    });
+}
+
+/// A card that opens the Inbox (qass's own) lands on the Inbox with every item shown and the
+/// ring on that card, whatever chip was on: from Go to and from Cmd-J alike.
+#[gpui::test]
+fn going_to_a_card_shows_all_and_rings_that_card(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = on_the_tax_desk(cx);
+    let mut card = tab_card("E5", 0, "open");
+    card.terminal = None;
+    desk.update(&mut vcx, |d, cx| {
+        for r in d.model.rows.iter_mut().filter(|r| r.terminal == 2) {
+            r.status = Some("working".into());
+            r.state = "working".into();
+        }
+        d.asks = vec![card];
+        d.inbox_filter = crate::inbox::Filter::Failed;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    click_on(&mut vcx, "palette-need-c:E5");
+    let landed = |vcx: &mut VisualTestContext| {
+        desk.read_with(vcx, |d, _| {
+            (
+                d.page,
+                d.inbox_filter,
+                d.inbox_cursor.clone(),
+                d.inbox_held.is_none(),
+            )
+        })
+    };
+    let want = (
+        Page::Inbox,
+        crate::inbox::Filter::All,
+        Some(crate::state::Slot::Card("E5".into())),
+        true,
+    );
+    assert_eq!(landed(&mut vcx), want, "Go to");
+    // Cmd-J from an agent's page, with a chip on again.
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            d.inbox_filter = crate::inbox::Filter::Failed;
+            d.open(Page::Session(1), window, cx);
+        })
+    });
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("cmd-j");
+    vcx.run_until_parked();
+    assert_eq!(landed(&mut vcx), want, "Cmd-J");
+}
+
+/// A space with no agent starts New agent there, as the column's `+` does.
+#[gpui::test]
+fn an_empty_space_in_go_to_starts_new_agent_there(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = on_the_tax_desk(cx);
+    desk.update(&mut vcx, |d, cx| {
+        d.model.spaces.push(crate::state::tests::space(4, "docs"));
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.simulate_input("docs");
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("palette-space-4").is_some(),
+        "the empty space is listed"
+    );
+    vcx.simulate_keystrokes("enter");
+    vcx.run_until_parked();
+    desk.read_with(&vcx, |d, _| {
+        assert!(d.palette.is_none(), "Go to closed");
+        assert_eq!(
+            d.sheet.as_ref().and_then(|s| s.space),
+            Some(4),
+            "New agent in docs"
+        );
+    });
+}
+
+/// Cmd-, on Settings leaves the keys where they are (the find field); Go to closed with nothing
+/// to give the focus back to leaves it on the terminal on screen.
+#[gpui::test]
+fn cmd_comma_on_settings_and_go_to_without_a_way_back_keep_the_keys(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = on_the_tax_desk(cx);
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    desk.update(&mut vcx, |d, _| {
+        if let Some(p) = d.palette.as_mut() {
+            p.back = None;
+        }
+    });
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(
+        vcx.update(|window, cx| desk.read(cx).term_focus.is_focused(window)),
+        "the terminal on screen"
+    );
+    vcx.simulate_keystrokes("cmd-,");
+    vcx.run_until_parked();
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Settings);
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open_find(window, cx)));
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("cmd-,");
+    vcx.run_until_parked();
+    assert!(
+        vcx.update(|window, cx| {
+            desk.read(cx)
+                .settings
+                .find
+                .as_ref()
+                .is_some_and(|f| f.read(cx).focus.is_focused(window))
+        }),
+        "the find field keeps the keys"
+    );
+}
+
 // The desktop redesign, P2: the agent list.
 
 /// The pointer onto the page, off the column.

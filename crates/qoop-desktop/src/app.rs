@@ -321,7 +321,7 @@ pub struct Desk {
     /// `config.toml`'s time and size when last read: the window follows a change to it.
     config_stamp: Option<(SystemTime, u64)>,
     pub dark: bool,
-    prefix_pending: bool,
+    pub(crate) prefix_pending: bool,
     pub up: UnboundedSender<Up>,
     latest: Latest,
     pub connected: bool,
@@ -948,6 +948,10 @@ impl Desk {
     fn capture_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.last_input = Some(Instant::now());
         let k = &event.keystroke;
+        // Go to open: its keys first, the prefix too (nobody's while it is open).
+        if self.palette_key(event, window, cx) {
+            return;
+        }
         if self.prefix_pending {
             self.prefix_pending = false;
             cx.stop_propagation();
@@ -1033,7 +1037,7 @@ impl Desk {
                     return;
                 }
                 "," => {
-                    if free {
+                    if free && self.page != Page::Settings {
                         self.open(Page::Settings, window, cx);
                     }
                     cx.stop_propagation();
@@ -1041,9 +1045,6 @@ impl Desk {
                 }
                 _ => {}
             }
-        }
-        if self.palette_key(event, window, cx) {
-            return;
         }
         if self.sheet.is_some() {
             self.sheet_key(event, window, cx);
@@ -1088,7 +1089,7 @@ impl Desk {
     }
 
     /// Focus back on the control that opened a sheet while it is still drawn, else on the
-    /// window (WEB-06).
+    /// terminal on screen, else on the window (WEB-06).
     pub(crate) fn focus_back(
         &self,
         back: Option<FocusHandle>,
@@ -1097,7 +1098,13 @@ impl Desk {
     ) {
         let to = back
             .filter(|b| self.focus.contains(b, window))
-            .unwrap_or_else(|| self.focus.clone());
+            .unwrap_or_else(|| {
+                if self.term_drawn() {
+                    self.term_focus.clone()
+                } else {
+                    self.focus.clone()
+                }
+            });
         window.focus(&to, cx);
     }
 
