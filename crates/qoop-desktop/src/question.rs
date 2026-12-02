@@ -726,6 +726,22 @@ impl Desk {
             Some(card) => Slot::Card(card.clone()),
             None => Slot::Agent(terminal),
         };
+        // Open for this one already: the keys go back to it, its words as they are. Open for
+        // another: what was typed there waits as that one's draft.
+        if let Some(open) = self.own.as_ref() {
+            let on = match &open.card {
+                Some(card) => Slot::Card(card.clone()),
+                None => Slot::Agent(open.terminal),
+            };
+            if on == slot {
+                window.focus(&open.field.read(cx).focus.clone(), cx);
+                return;
+            }
+            let words = open.field.read(cx).text.trim().to_string();
+            if !words.is_empty() {
+                self.drafts.insert(on, words);
+            }
+        }
         let kept = self.drafts.remove(&slot);
         let field = cx.new(|cx| {
             let mut field = Field::new("Type your own answer", cx);
