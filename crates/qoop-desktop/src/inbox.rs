@@ -422,7 +422,8 @@ impl Desk {
         }
     }
 
-    /// A key on the Inbox or Home, for the card the keys answer ([`Self::keyed_item`]): a digit
+    /// A key on the Inbox or Home, for the card the keys answer ([`Self::keyed_item`]), or on an
+    /// agent's page for its Answer panel: a digit
     /// is the agent's own answer of that number (once its menu is armed), `q` hands it to qass
     /// where the hand rule allows, `e` asks the agent to explain, `w` opens the field for words
     /// of one's own, `x` is Not now. Whether the key was taken.
@@ -433,7 +434,15 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> bool {
         let list = self.inbox();
-        let Some(item) = self.keyed_item(&list) else {
+        // On an agent's page, its Answer panel's: the agent's own menu.
+        let item = match self.page {
+            Page::Session(_) => self
+                .card_offers()
+                .and_then(|(terminal, ..)| self.model.row(terminal))
+                .map(|row| self.page_item(&list, row)),
+            _ => self.keyed_item(&list),
+        };
+        let Some(item) = item else {
             return false;
         };
         if key == "x" {
@@ -1572,7 +1581,7 @@ impl Desk {
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(self.menu_answers(item, row, keys, t, cx))
+                .child(self.menu_answers(item, row, keys, false, t, cx))
                 .children(done(row.terminal, cx))
                 .into_any_element(),
             (ItemKind::Reply, Some(row), _) => {
@@ -1834,12 +1843,15 @@ impl Desk {
     /// An agent's own menu: its question and what it is about, its answers with the agent's own
     /// digits, then qoop's own offers with their letters (`keys`: on the card the keys answer):
     /// Hand to qass (only where the hand rule allows it), Explain this in more detail and Write
-    /// my own (only where the menu takes words).
-    fn menu_answers(
+    /// my own (only where the menu takes words). `docked`: the agent page's Answer panel under
+    /// the terminal, which shows the question itself: no question or context here, and the hold
+    /// bar right under the answers.
+    pub(crate) fn menu_answers(
         &self,
         item: &Item,
         row: &AgentRow,
         keys: bool,
+        docked: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1850,7 +1862,8 @@ impl Desk {
         let (own_offers, ours): (Vec<state::Offer>, Vec<state::Offer>) = state::offers(menu)
             .into_iter()
             .partition(|o| matches!(o.pick, Pick::Key(_)));
-        let words = state::text_key(menu).is_some() && self.takes_words(row);
+        // A computer not reached: the last question seen, nothing to type into it.
+        let words = state::text_key(menu).is_some() && self.takes_words(row) && !item.lost;
         let hand = ours
             .iter()
             .find(|o| o.pick == Pick::Qass)
@@ -1870,7 +1883,7 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(6.))
-            .when(!menu.question.is_empty(), |d| {
+            .when(!docked && !menu.question.is_empty(), |d| {
                 d.child(
                     div()
                         .text_size(px(14.))
@@ -1879,7 +1892,7 @@ impl Desk {
                         .child(menu.question.clone()),
                 )
             })
-            .when(!menu.context.is_empty(), |d| {
+            .when(!docked && !menu.context.is_empty(), |d| {
                 d.child(screen_box(&menu.context))
             })
             .when(own_offers.is_empty(), |d| {
@@ -1895,12 +1908,13 @@ impl Desk {
                         })),
                 )
             })
-            .children(
-                own_offers
-                    .iter()
-                    .enumerate()
-                    .map(|(n, o)| self.offer_button(terminal, o, ("inbox", n), t, cx)),
-            )
+            .children(own_offers.iter().enumerate().map(|(n, o)| {
+                let place = if docked { "card" } else { "inbox" };
+                self.offer_button(terminal, o, (place, n), t, cx)
+            }))
+            .when(docked, |d| {
+                d.children(self.docked_hold(&item.slot, menu, t, cx))
+            })
             .when(!own_offers.is_empty(), |d| {
                 d.child(
                     div()
@@ -1969,9 +1983,12 @@ impl Desk {
                         .child(own.field.clone()),
                 )
             })
-            .when_some(self.said_line_in(&item.slot, false, t, cx), |d, line| {
-                d.child(line)
-            })
+            .when_some(
+                (!docked || self.holds.of(&item.slot).is_none())
+                    .then(|| self.said_line_in(&item.slot, false, t, cx))
+                    .flatten(),
+                |d, line| d.child(line),
+            )
             .into_any_element()
     }
 

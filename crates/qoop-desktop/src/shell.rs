@@ -1045,7 +1045,13 @@ impl Desk {
         let spoken = self
             .as_of(entry.workspace())
             .or_else(|| self.side_secs(entry, inbox).map(state::spoken_span));
-        let label = self.model.row_label_aged(entry, spoken);
+        let mut label = self.model.row_label_aged(entry, spoken);
+        if let Some(sent) = self
+            .sent_word(entry.terminal())
+            .filter(|_| self.as_of(entry.workspace()).is_none())
+        {
+            label = format!("{label}, {sent}");
+        }
         let handed = matches!(entry, Entry::Live(r) if self.model.with_qass(r));
         let cards = self.cards_of(entry.terminal(), entry.workspace()).len();
         if handed || cards > 0 {
