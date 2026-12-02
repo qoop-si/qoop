@@ -27,7 +27,7 @@ pub struct Palette {
     /// The selection moved by a key: the list scrolls it into view once.
     reveal: bool,
     /// What had the focus when it opened: it gets it back on close.
-    back: Option<FocusHandle>,
+    pub(crate) back: Option<FocusHandle>,
     _typed: Subscription,
 }
 
@@ -37,8 +37,8 @@ pub(crate) enum Go {
     /// What waits on the person: its agent's page, or the Inbox for a card about none.
     Waiting(Slot),
     Agent(u32),
-    /// A space: its first agent's page, when it has one.
-    Space(Option<u32>),
+    /// A space by its id: its first agent's page, else New agent in it.
+    Space(i64, Option<u32>),
     Page(Page),
     NewAgent,
     NextWaiting,
@@ -100,6 +100,8 @@ impl Desk {
             self.close_palette(window, cx);
             return;
         }
+        // A prefix pressed before it opened is let go: its next key would act after Go to.
+        self.prefix_pending = false;
         let back = window.focused(cx);
         let field = cx.new(|cx| {
             let mut field = Field::new("Go to an agent, space, page or action", cx);
@@ -195,7 +197,7 @@ impl Desk {
             }
             rows.push(Row {
                 group: "Spaces",
-                go: Go::Space(g.rows.first().map(|e| e.terminal())),
+                go: Go::Space(g.space.id, g.rows.first().map(|e| e.terminal())),
                 id: format!("palette-space-{}", g.space.id),
                 lead: Lead::Space(slot),
                 title: state::short_space(g.space),
@@ -281,11 +283,24 @@ impl Desk {
         }
         let k = &event.keystroke;
         let m = &k.modifiers;
+        // The app's chords (Cmd-K closes it, Cmd-J, Cmd-N, Cmd-,) are the window's own.
+        if m.platform
+            && !m.control
+            && !m.alt
+            && !m.shift
+            && matches!(k.key.as_str(), "k" | "j" | "n" | ",")
+        {
+            return false;
+        }
         let plain = !m.control && !m.platform && !m.alt && !m.shift;
+        let field = self
+            .palette
+            .as_ref()
+            .map(|p| p.field.read(cx).focus.clone());
         match k.key.as_str() {
             "escape" => self.close_palette(window, cx),
             "up" | "down" if plain => {
-                let n = self.palette_rows(cx).len();
+                let n = self.palette_clamp(cx);
                 if let Some(p) = self.palette.as_mut()
                     && n > 0
                 {
@@ -297,6 +312,7 @@ impl Desk {
                 }
             }
             "enter" if plain => {
+                self.palette_clamp(cx);
                 let at = self.palette.as_ref().map_or(0, |p| p.at);
                 if let Some(row) = self.palette_rows(cx).into_iter().nth(at) {
                     self.palette_go(row.go, window, cx);
@@ -304,36 +320,48 @@ impl Desk {
             }
             // The focus stays in the field: nothing under the scrim is a stop.
             "tab" => {}
-            _ => return true,
+            // Every other key is the field's, and nobody else's: the prefix too.
+            _ if field.as_ref().is_some_and(|f| f.is_focused(window)) => return true,
+            // The focus left the field (a click on the panel): this key goes nowhere and the
+            // field has the keys again.
+            _ => {
+                if let Some(f) = field {
+                    window.focus(&f, cx);
+                }
+            }
         }
         cx.stop_propagation();
         cx.notify();
         true
     }
 
-    /// Go where a row goes. A space with no agent goes nowhere and Go to stays open.
-    pub(crate) fn palette_go(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
-        if go == Go::Space(None) {
-            return;
+    /// The selection held to the rows there are now (an agent left, a card was answered
+    /// elsewhere), as they are drawn. Returns how many there are.
+    fn palette_clamp(&mut self, cx: &App) -> usize {
+        let n = self.palette_rows(cx).len();
+        if let Some(p) = self.palette.as_mut() {
+            p.at = p.at.min(n.saturating_sub(1));
         }
+        n
+    }
+
+    /// Go where a row goes.
+    pub(crate) fn palette_go(&mut self, go: Go, window: &mut Window, cx: &mut Context<Self>) {
         self.close_palette(window, cx);
         match go {
             Go::Waiting(slot) => {
                 let inbox = self.inbox();
-                let Some((at, item)) = inbox.items.iter().enumerate().find(|(_, i)| i.slot == slot)
-                else {
+                let Some(item) = inbox.items.iter().find(|i| i.slot == slot) else {
                     return;
                 };
                 match item.terminal.filter(|_| !item.opens_inbox()) {
                     Some(t) => self.open(Page::Session(t), window, cx),
-                    None => {
-                        self.open(Page::Inbox, window, cx);
-                        self.set_cursor(slot, at);
-                    }
+                    None => self.open_on_item(slot, window, cx),
                 }
             }
-            Go::Agent(t) | Go::Space(Some(t)) => self.open(Page::Session(t), window, cx),
-            Go::Space(None) => {}
+            Go::Agent(t) | Go::Space(_, Some(t)) => self.open(Page::Session(t), window, cx),
+            // As the column's `+`: New agent in that space.
+            Go::Space(id, None) => self.new_work(Some(id), window, cx),
             Go::Page(page) => self.open(page, window, cx),
             Go::NewAgent => self.new_work(None, window, cx),
             Go::NextWaiting => self.next_waiting(window, cx),

@@ -341,6 +341,16 @@ impl Desk {
         self.cursor_at = at;
     }
 
+    /// The Inbox with every item shown (no chip, nothing held) and the ring on `slot`: where an
+    /// item that opens there is answered, so a digit then answers that one and no other.
+    pub(crate) fn open_on_item(&mut self, slot: Slot, window: &mut Window, cx: &mut Context<Self>) {
+        self.inbox_filter = Filter::All;
+        self.inbox_held = None;
+        let at = self.inbox().items.iter().position(|i| i.slot == slot);
+        self.open(Page::Inbox, window, cx);
+        self.set_cursor(slot, at.unwrap_or(0));
+    }
+
     /// `ctrl-a tab` and Cmd-J: on the Inbox the ring moves to the next card; anywhere else the
     /// agent that has waited longest opens (the Inbox, for a card that names none).
     pub(crate) fn next_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -380,11 +390,7 @@ impl Desk {
             // The one rule the terminal interface goes by too (`Item::opens_inbox`).
             Some(item) => match item.terminal.filter(|_| !item.opens_inbox()) {
                 Some(terminal) => self.open(Page::Session(terminal), window, cx),
-                None => {
-                    let (slot, at) = (item.slot.clone(), 0);
-                    self.open(Page::Inbox, window, cx);
-                    self.set_cursor(slot, at);
-                }
+                None => self.open_on_item(item.slot.clone(), window, cx),
             },
             None => self.open(Page::Inbox, window, cx),
         }
