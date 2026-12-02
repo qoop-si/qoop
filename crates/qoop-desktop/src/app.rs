@@ -1250,18 +1250,52 @@ impl Desk {
             .row(terminal)
             .and_then(|r| r.menu.as_ref())
             .map(|m| m.seal);
-        self.holds
-            .held
-            .iter()
-            .rev()
-            .find(|h| match &h.slot {
-                state::Slot::Agent(t) => *t == terminal && h.seal != 0 && menu_seal == Some(h.seal),
+        // The agent's own pick first: the one the Answer panel's bar shows.
+        let own = self.holds.held.iter().rev().find(|h| {
+            h.slot == state::Slot::Agent(terminal) && h.seal != 0 && menu_seal == Some(h.seal)
+        });
+        let card = || {
+            self.holds.held.iter().rev().find(|h| match &h.slot {
                 state::Slot::Card(id) => self
                     .asks
                     .iter()
                     .any(|a| a.card == *id && a.terminal == Some(terminal) && a.status == "open"),
+                state::Slot::Agent(_) => false,
             })
-            .map(|h| h.slot.clone())
+        };
+        own.or_else(card).map(|h| h.slot.clone())
+    }
+
+    /// On an agent's page, whether `digit` is one of its answers the Answer panel offers.
+    fn panel_digit(&self, digit: u8) -> bool {
+        let Some((terminal, offers, ..)) = self.card_offers() else {
+            return false;
+        };
+        let reached = self
+            .model
+            .row(terminal)
+            .is_some_and(|r| self.as_of(r.workspace).is_none());
+        reached
+            && offers
+                .iter()
+                .any(|o| matches!(o.pick, state::Pick::Key(_)) && o.digit == Some(digit))
+    }
+
+    /// On an agent's page, whether its pick is on its way while the menu it answers is still
+    /// up: a second Enter then would confirm the agent's highlighted option, a double answer.
+    fn sending_here(&self) -> bool {
+        let Page::Session(terminal) = self.page else {
+            return false;
+        };
+        let menu_seal = self
+            .model
+            .row(terminal)
+            .and_then(|r| r.menu.as_ref())
+            .map(|m| m.seal);
+        matches!(
+            self.said.get(&state::Slot::Agent(terminal)),
+            Some(Said::Sending { hold, .. }) if hold.seal != 0 && menu_seal == Some(hold.seal)
+        )
     }
 
     /// While a question card is on screen, the Inbox or Home is: a digit picks its answer, `q`,
@@ -1316,38 +1350,40 @@ impl Desk {
         let term_keys = self.term_focus.is_focused(window);
         // On an agent's page that waits: its Answer panel's keys.
         let asking = matches!(self.page, Page::Session(_)) && self.card_offers().is_some();
+        let page_keys = self.focus.is_focused(window);
         // Enter sends this agent's held pick now, where `u` would undo it (the terminal or the
-        // page has the keys; a control keeps its own Enter).
-        if asking
-            && k.key == "enter"
-            && !keys::newline(k)
-            && (term_keys || self.focus.is_focused(window))
-            && let Some(slot) = self.held_here()
-        {
-            self.send_now(Some(&slot), cx);
-            cx.stop_propagation();
-            return;
+        // page has the keys; a control keeps its own Enter). While a pick is held or on its way
+        // for the menu still up, every Enter stops here, a key repeat included, and only a
+        // fresh press sends: one reaching the terminal would answer a second time.
+        if asking && k.key == "enter" && !keys::newline(k) && (term_keys || page_keys) {
+            let held = self.held_here();
+            if held.is_some() || self.sending_here() {
+                if let Some(slot) = held.filter(|_| !event.is_held) {
+                    self.send_now(Some(&slot), cx);
+                }
+                cx.stop_propagation();
+                return;
+            }
         }
         let taken = match digit {
             _ if on_cards && (digit.is_some() || letter) => {
                 self.card_key(keys::typed(k), window, cx)
             }
             // Digits only while the keys are the terminal's or the page's (`ctrl-a a`): a
-            // control keeps its own.
-            Some(_)
-                if asking && self.own.is_none() && (term_keys || self.focus.is_focused(window)) =>
+            // control keeps its own. Only a digit one of the agent's answers has; any other
+            // (a multi-select menu, "5" of 3, a computer not reached) is the terminal's.
+            Some(d)
+                if asking
+                    && self.own.is_none()
+                    && (term_keys || page_keys)
+                    && self.panel_digit(d) =>
             {
                 self.card_key(keys::typed(k), window, cx);
                 true
             }
-            // qoop's own offers by their letters, only while the terminal does not have the
-            // keys, nor the drawer beside it (another agent's block, the changes).
-            None if asking
-                && matches!(keys::typed(k), "q" | "e" | "w")
-                && !term_keys
-                && !self.panel_focus.contains_focused(window, cx)
-                && !self.review_focus.contains_focused(window, cx) =>
-            {
+            // qoop's own offers by their letters, only while the page itself has the keys: not
+            // the terminal, a field, a control, nor the drawer beside it.
+            None if asking && matches!(keys::typed(k), "q" | "e" | "w") && page_keys => {
                 self.card_key(keys::typed(k), window, cx);
                 true
             }
