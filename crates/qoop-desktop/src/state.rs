@@ -301,16 +301,21 @@ impl Model {
         })
     }
 
-    /// The plain terminals (a shell or a command, no agent) of the spaces `of` takes, qass's
-    /// left out: what a heading counts as shells beside its agents.
-    pub fn shells(&self, of: impl Fn(i64) -> bool) -> usize {
+    /// Each space's plain terminals (a shell or a command, no agent), qass's left out: what a
+    /// heading counts as shells beside its agents. `agents` is [`Self::agents`]: a terminal it
+    /// lists is an agent, a tab waking from sleep (its row says no agent yet) among them.
+    pub fn shells(&self, agents: &[Entry<'_>]) -> HashMap<i64, usize> {
         let qass = self.qass_spaces();
-        let agents: BTreeSet<u32> = self.live().map(|r| r.terminal).collect();
-        self.rows
+        let listed: BTreeSet<u32> = agents.iter().map(|e| e.terminal()).collect();
+        let mut out = HashMap::new();
+        for r in self
+            .rows
             .iter()
-            .filter(|r| of(r.workspace) && !qass.contains(&r.workspace))
-            .filter(|r| !agents.contains(&r.terminal))
-            .count()
+            .filter(|r| !qass.contains(&r.workspace) && !listed.contains(&r.terminal))
+        {
+            *out.entry(r.workspace).or_insert(0) += 1;
+        }
+        out
     }
 
     /// Every agent of the owner: the awake ones, then the sleeping tabs that held an agent,

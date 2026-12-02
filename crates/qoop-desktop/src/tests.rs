@@ -3409,27 +3409,44 @@ fn a_down_machine_reads_by_name_and_retries_at_once(cx: &mut TestAppContext) {
     let retry = vcx
         .debug_bounds("retry-page-1")
         .expect("Retry now on the page");
+    // Each ask here goes to a link that is down: the mux refuses it, and the next press asks
+    // again (one ask out at a time).
+    let asked =
+        |desk: &Entity<Desk>, vcx: &mut VisualTestContext, rx: &mut UnboundedReceiver<Up>| {
+            let pets: Vec<String> = via_sent(rx, remote)
+                .into_iter()
+                .filter_map(|r| match r {
+                    ControlRequest::Pet { id } => Some(id),
+                    _ => None,
+                })
+                .collect();
+            for id in &pets {
+                answer(
+                    desk,
+                    vcx,
+                    ControlResponse::Failed {
+                        id: id.clone(),
+                        reason: "staging went offline".into(),
+                    },
+                );
+            }
+            pets.len()
+        };
     sent(&mut rx);
     vcx.simulate_click(retry.center(), gpui::Modifiers::none());
     assert_eq!(
-        via_sent(&mut rx, remote)
-            .iter()
-            .filter(|r| matches!(r, ControlRequest::Pet { .. }))
-            .count(),
+        asked(&desk, &mut vcx, &mut rx),
         1,
         "the page's Retry now asks it"
     );
-    sent(&mut rx);
     vcx.update(|_, cx| desk.update(cx, |d, _| d.retry_machine(1)));
-    let asked = |rx: &mut UnboundedReceiver<Up>| {
-        via_sent(rx, remote)
-            .iter()
-            .filter(|r| matches!(r, ControlRequest::Pet { .. }))
-            .count()
-    };
-    assert_eq!(asked(&mut rx), 1, "Retry now asks it");
+    assert_eq!(asked(&desk, &mut vcx, &mut rx), 1, "Retry now asks it");
     vcx.update(|_, cx| desk.update(cx, |d, _| d.retry_away()));
-    assert_eq!(asked(&mut rx), 1, "the window back asks it too");
+    assert_eq!(
+        asked(&desk, &mut vcx, &mut rx),
+        1,
+        "the window back asks it too"
+    );
 }
 
 /// A question card `id` of the agent in `terminal`, `status` as the daemon lists it.
@@ -7980,7 +7997,7 @@ fn a_folded_space_says_what_it_holds_in_words(cx: &mut TestAppContext) {
         "1 failed, 1 working"
     );
     assert_eq!(
-        desk.read_with(&vcx, |d, _| d.heading_parts(2, false))
+        desk.read_with(&vcx, |d, _| d.heading_parts(2, false, &d.tally()))
             .into_iter()
             .map(|(_, kind)| kind)
             .collect::<Vec<_>>(),
@@ -8024,7 +8041,7 @@ fn a_computer_heading_counts_agents_and_shells_apart(cx: &mut TestAppContext) {
         row
     };
     let words = |desk: &Entity<Desk>, vcx: &VisualTestContext, m: usize| {
-        desk.read_with(vcx, |d, _| d.machine_words(m))
+        desk.read_with(vcx, |d, _| d.machine_words(m, &d.tally()))
     };
     // This Mac: five agents (qass's not one); staging: one awake, one asleep.
     assert_eq!(words(&desk, &vcx, 0), ("5 agents".to_string(), None));
@@ -8084,7 +8101,7 @@ fn a_computer_not_reached_says_why_offers_retry_and_keeps_its_rows_greyed(cx: &m
     });
     vcx.run_until_parked();
     let (words, below, since) = desk.read_with(&vcx, |d, _| {
-        let (words, below) = d.machine_words(1);
+        let (words, below) = d.machine_words(1, &d.tally());
         (words, below, crate::state::clock(2000, d.zone))
     });
     assert_eq!(words, "not reached");
@@ -8107,23 +8124,137 @@ fn a_computer_not_reached_says_why_offers_retry_and_keeps_its_rows_greyed(cx: &m
         format!("as of {since}")
     );
     assert_eq!(
-        desk.read_with(&vcx, |d, _| d.heading_parts(remote, false))
+        desk.read_with(&vcx, |d, _| d.heading_parts(remote, false, &d.tally()))
             .iter()
             .filter(|(_, kind)| kind.is_some())
             .count(),
         0,
         "greyed: no state's ink"
     );
-    sent(&mut rx);
-    click_on(&mut vcx, "side-retry-1");
-    assert_eq!(
-        via_sent(&mut rx, remote)
+    // Its row's name says it is as of then, as the row does, not a live age.
+    let name = desk.read_with(&vcx, |d, _| {
+        let inbox = d.inbox();
+        let agents = d.model.agents();
+        let row = agents
             .iter()
-            .filter(|r| matches!(r, ControlRequest::Pet { .. }))
-            .count(),
-        1,
-        "Retry asks it at once"
+            .find(|e| e.terminal() == 0x8100_0001)
+            .copied()
+            .expect("its agent");
+        d.row_name(row, &inbox)
+    });
+    assert!(name.ends_with(&format!("as of {since}")), "{name}");
+    sent(&mut rx);
+    let pets = |rx: &mut UnboundedReceiver<Up>| -> Vec<String> {
+        via_sent(rx, remote)
+            .into_iter()
+            .filter_map(|r| match r {
+                ControlRequest::Pet { id } => Some(id),
+                _ => None,
+            })
+            .collect()
+    };
+    click_on(&mut vcx, "side-retry-1");
+    let asked = pets(&mut rx);
+    assert_eq!(asked.len(), 1, "Retry asks it at once");
+    // Pressed again while that ask is out: no second one piled on.
+    click_on(&mut vcx, "side-retry-1");
+    assert!(pets(&mut rx).is_empty(), "one ask out at a time");
+    // The mux refuses it (the link is down): the next Retry asks again.
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Failed {
+            id: asked[0].clone(),
+            reason: "staging went offline".into(),
+        },
     );
+    click_on(&mut vcx, "side-retry-1");
+    assert_eq!(pets(&mut rx).len(), 1, "asked again");
+}
+
+/// A computer's long name wraps in its heading: Retry stays inside the column.
+#[gpui::test]
+fn a_long_computer_name_keeps_retry_in_the_column(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let long = |response: ControlResponse| match response {
+        ControlResponse::Workspaces { id, mut workspaces } => {
+            for w in &mut workspaces {
+                if crate::state::machine_of(w.id) == 1 {
+                    w.name = "atlas-prod-eu-west-1.internal.example:billing-api".into();
+                }
+            }
+            ControlResponse::Workspaces { id, workspaces }
+        }
+        other => other,
+    };
+    answer(&desk, &mut vcx, long(staging_link(LinkState::Up, None)));
+    answer(
+        &desk,
+        &mut vcx,
+        long(staging_link(LinkState::Down, Some(TIMED_OUT))),
+    );
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            d.now = 2000 + crate::state::STALE_AFTER;
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    let side = vcx.debug_bounds("sidebar").expect("the column");
+    let retry = vcx.debug_bounds("side-retry-1").expect("Retry");
+    let name = vcx.debug_bounds("side-machine-name-1").expect("its name");
+    assert!(
+        retry.origin.x + retry.size.width <= side.origin.x + side.size.width,
+        "Retry at {retry:?} inside the column {side:?}"
+    );
+    assert!(
+        name.origin.x + name.size.width <= retry.origin.x,
+        "the name {name:?} wraps before Retry {retry:?}"
+    );
+}
+
+/// A tab between asleep and awake is listed as an agent (its sleeping tab) while its row says
+/// no agent yet: it counts once, as an agent, never as a shell too.
+#[gpui::test]
+fn a_tab_waking_counts_as_an_agent_not_a_shell(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let remote = 1i64 << 40 | 1;
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            // The sleeping tab 0x8100_0002 wakes: its row is there, its agent not back yet.
+            let mut row = crate::state::tests::row(0x8100_0002, remote, "idle", "zsh", "");
+            row.agent = false;
+            d.model.rows.push(row);
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.machine_words(1, &d.tally()).0),
+        "2 agents"
+    );
+}
+
+/// With This Mac alone there is no computer heading: a fold of it left from before hides
+/// nothing, since nothing could open it again.
+#[gpui::test]
+fn no_heading_no_computer_fold(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            d.model
+                .spaces
+                .retain(|w| crate::state::machine_of(w.id) == 0);
+            d.model
+                .rows
+                .retain(|r| crate::state::machine_of(r.workspace) == 0);
+            d.machine_folds.insert(0);
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("side-machine-0").is_none(), "no heading");
+    assert!(vcx.debug_bounds("tree-row-1").is_some(), "its agents drawn");
 }
 
 /// A computer the window never reached has nothing listed to keep: its heading says so, with
@@ -8145,7 +8276,7 @@ fn a_computer_never_reached_has_nothing_under_it(cx: &mut TestAppContext) {
     });
     vcx.run_until_parked();
     assert_eq!(
-        desk.read_with(&vcx, |d, _| d.machine_words(1).1),
+        desk.read_with(&vcx, |d, _| d.machine_words(1, &d.tally()).1),
         Some(
             "since the window opened, ssh: connect to host staging port 22: Operation timed out"
                 .to_string()

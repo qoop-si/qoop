@@ -1502,6 +1502,10 @@ impl Desk {
         else {
             return;
         };
+        // One ask out at a time, as `ping_machines`: presses while it is out pile up nothing.
+        if self.pet_asks.values().any(|a| *a == m) {
+            return;
+        }
         let id = link::fresh_id("pet");
         self.pet_asks.insert(id.clone(), m);
         self.pinged.insert(m, self.now);
