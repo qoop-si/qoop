@@ -10,7 +10,7 @@
 //! it (`+`) and opens its menu (`...`). New space opens a field under the strip; an empty name
 //! takes the numbered name `ctrl-a w` would give (`qoop_tui::run::space_name_after`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use gpui::{
     AnyElement, Context, ElementId, Entity, FocusHandle, FontWeight, Role, Transformation, Window,
@@ -762,16 +762,44 @@ impl Desk {
             })
             .children({
                 // Spaces of other computers sit under their computer's heading, which folds them;
-                // This Mac gets a heading too once another computer is listed.
-                let others = drawn.blocks.iter().any(|b| b.machine != 0);
-                let mut out: Vec<AnyElement> = Vec::new();
-                let mut last = None;
-                for b in &drawn.blocks {
-                    if b.space.is_some() && others && last != Some(b.machine) {
-                        last = Some(b.machine);
-                        out.push(self.machine_heading(b.machine, t, cx));
+                // This Mac gets a heading too once another computer is listed. Every computer
+                // listed gets its heading, one with no space drawn too (a computer not reached).
+                let mut machines: BTreeSet<usize> = drawn
+                    .blocks
+                    .iter()
+                    .filter(|b| b.space.is_some())
+                    .map(|b| b.machine)
+                    .collect();
+                if self.side_view == SideView::Spaces {
+                    machines.extend(
+                        state::machines(&self.model.spaces)
+                            .into_iter()
+                            .map(|(m, _, _)| m),
+                    );
+                }
+                let headed = machines.len() > 1;
+                let mut out: Vec<AnyElement> = drawn
+                    .blocks
+                    .iter()
+                    .filter(|b| b.space.is_none())
+                    .map(|b| self.block(b, drawn, &by_terminal, inbox, t, cx))
+                    .collect();
+                for m in machines {
+                    if headed {
+                        out.push(self.machine_heading(m, t, cx));
                     }
-                    if !self.machine_folds.contains(&b.machine) || b.space.is_none() {
+                    // A computer not reached keeps what the window last listed of it, greyed;
+                    // one the window never reached has nothing listed to keep.
+                    if self.machine_folds.contains(&m)
+                        || self.machine_state(m) == state::MachineState::NeverReached
+                    {
+                        continue;
+                    }
+                    for b in drawn
+                        .blocks
+                        .iter()
+                        .filter(|b| b.space.is_some() && b.machine == m)
+                    {
                         out.push(self.block(b, drawn, &by_terminal, inbox, t, cx));
                     }
                 }
@@ -979,82 +1007,149 @@ impl Desk {
             .child(tail)
     }
 
-    /// A computer's heading over its spaces: its chevron, name, whether it answers and its
-    /// agent count. A click folds or opens its spaces.
-    fn machine_heading(&self, m: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let name = state::machines(&self.model.spaces)
-            .into_iter()
-            .find(|(n, _, _)| *n == m)
-            .map_or_else(|| format!("computer {m}"), |(_, name, _)| name);
+    /// What computer `m`'s heading says after its name, and the line under it: "7 agents,
+    /// 2 shells"; "not reached" and "since 15:16, ssh: ..." while it is not reached.
+    pub(crate) fn machine_words(&self, m: usize) -> (String, Option<String>) {
         let agents = self
             .model
             .agents()
             .iter()
             .filter(|e| state::machine_of(e.workspace()) == m)
             .count();
-        let up = self.machine_up(m);
+        let holds = state::holds(agents, self.model.shells(|w| state::machine_of(w) == m));
+        let reach = self.machine_state(m);
+        let words = match reach {
+            _ if state::unreached(reach) => "not reached".to_string(),
+            state::MachineState::Parked => format!("{holds}, parked"),
+            state::MachineState::Retrying => format!("{holds}, retrying"),
+            _ => holds,
+        };
+        let below = state::down_line(
+            reach,
+            self.link_reasons.get(&m).map(String::as_str),
+            self.zone,
+        );
+        (words, below)
+    }
+
+    /// A computer's heading over its spaces: its chevron, name, and what it holds ("7 agents,
+    /// 2 shells"), a click folds or opens its spaces. One not reached reads "not reached",
+    /// greyed, with Retry beside it and, under it, since when and why.
+    fn machine_heading(&self, m: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let name = state::machines(&self.model.spaces)
+            .into_iter()
+            .find(|(n, _, _)| *n == m)
+            .map_or_else(|| format!("computer {m}"), |(_, name, _)| name);
+        let (words, below) = self.machine_words(m);
+        let reach = self.machine_state(m);
+        let away = state::unreached(reach);
+        // This Mac is retried by starting qoop (the banner's), and another computer behind it
+        // waits on This Mac: a retry of either reaches nothing.
+        let retry = away && m != 0 && !matches!(reach, state::MachineState::Behind { .. });
         let open = !self.machine_folds.contains(&m);
-        ui::control(
-            ("side-machine", m as u64),
-            Role::Button,
-            format!(
-                "{} {name}, {}, {}",
-                if open { "Fold" } else { "Open" },
-                if up { "online" } else { "not answering" },
-                state::count(agents, "agent")
-            ),
-            t,
-        )
-        .debug_selector(move || format!("side-machine-{m}"))
-        .aria_expanded(open)
-        .mt(px(8.))
-        .h(px(26.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(6.))
-        .rounded(px(6.))
-        .hover(|s| ui::paint(s, t.hover()))
-        .child({
-            let chevron = ui::icon(Icon::Chevron, 12., c(t.t3));
-            if open {
-                chevron.with_transformation(Transformation::rotate(percentage(0.25)))
-            } else {
-                chevron
-            }
-        })
-        .child(ui::icon(Icon::Server, 13., c(t.t2)))
-        .child(
-            div()
-                .min_w_0()
-                .truncate()
-                .text_size(px(12.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(c(t.t1))
-                .child(name),
-        )
-        .child(
-            div()
-                .flex_none()
-                .size(px(6.))
-                .rounded_full()
-                .bg(c(if up { t.done } else { t.t3 })),
-        )
-        .child(div().flex_1())
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(11.5))
-                .text_color(c(t.t2))
-                .child(agents.to_string()),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            if !this.machine_folds.remove(&m) {
-                this.machine_folds.insert(m);
-            }
-            cx.notify();
-        }))
-        .into_any_element()
+        let ink = if away { t.t3 } else { t.t1 };
+        div()
+            .id(("side-machine-box", m as u64))
+            .flex()
+            .flex_col()
+            .mt(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        ui::control(
+                            ("side-machine", m as u64),
+                            Role::Button,
+                            format!(
+                                "{} {name}, {words}{}",
+                                if open { "Fold" } else { "Open" },
+                                below
+                                    .as_ref()
+                                    .map_or_else(String::new, |line| format!(" {line}"))
+                            ),
+                            t,
+                        )
+                        .debug_selector(move || format!("side-machine-{m}"))
+                        .aria_expanded(open)
+                        .flex_1()
+                        .min_w_0()
+                        .min_h(px(26.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(6.))
+                        .rounded(px(6.))
+                        .hover(|s| ui::paint(s, t.hover()))
+                        .child({
+                            let chevron = ui::icon(Icon::Chevron, 12., c(t.t3));
+                            if open {
+                                chevron
+                                    .with_transformation(Transformation::rotate(percentage(0.25)))
+                            } else {
+                                chevron
+                            }
+                        })
+                        .child(ui::icon(
+                            Icon::Server,
+                            13.,
+                            c(if away { t.t3 } else { t.t2 }),
+                        ))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(12.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(ink))
+                                .child(name.clone()),
+                        )
+                        .child(
+                            div()
+                                .debug_selector(move || format!("side-holds-{m}"))
+                                .min_w_0()
+                                .whitespace_normal()
+                                .text_size(px(11.5))
+                                .text_color(c(t.t3))
+                                .child(words),
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if !this.machine_folds.remove(&m) {
+                                this.machine_folds.insert(m);
+                            }
+                            cx.notify();
+                        })),
+                    )
+                    .when(retry, |d| {
+                        d.child(
+                            ui::pill(("side-retry", m as u64), &format!("Retry {name}"), t)
+                                .debug_selector(move || format!("side-retry-{m}"))
+                                .flex_none()
+                                .h(px(24.))
+                                .px(px(10.))
+                                .text_size(px(12.5))
+                                .child("Retry")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.retry_machine(m);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            // Whole, wrapping: the error is never cut.
+            .when_some(below, |d, line| {
+                d.child(
+                    div()
+                        .debug_selector(move || format!("side-down-{m}"))
+                        .pl(px(43.))
+                        .pr(px(6.))
+                        .whitespace_normal()
+                        .text_size(px(11.5))
+                        .text_color(c(t.t3))
+                        .child(line),
+                )
+            })
+            .into_any_element()
     }
 
     /// One block: a space's heading and, open, its agents; or the Priority list.
@@ -1116,8 +1211,15 @@ impl Desk {
             .values()
             .filter(|e| e.workspace() == space && state::in_filter(e, self.side_filter))
             .count();
-        let none = self.side_filter != StateTab::All && matches == 0;
-        let counted = self.heading_count(space, block.open);
+        let as_of = self.as_of(space);
+        // Off the filter, or of a computer not reached: greyed.
+        let quiet = self.side_filter != StateTab::All && matches == 0 || as_of.is_some();
+        let counted = self.heading_words(space, block.open, quiet, t);
+        let holds = state::holds(total, self.model.shells(|w| w == space));
+        let said = match &as_of {
+            Some(when) => format!("{holds}, {when}"),
+            None => holds,
+        };
         let name = block.name.clone();
         let slot = row.map_or(0, state::space_slot);
         let open = block.open;
@@ -1156,11 +1258,7 @@ impl Desk {
                     ui::control(
                         ("side-fold", space as u64),
                         Role::Button,
-                        format!(
-                            "{} {name}, {}",
-                            if open { "Fold" } else { "Open" },
-                            state::count(total, "agent")
-                        ),
+                        format!("{} {name}, {said}", if open { "Fold" } else { "Open" }),
                         t,
                     )
                     .track_focus(&name_focus)
@@ -1168,7 +1266,7 @@ impl Desk {
                     .aria_expanded(open)
                     .flex_1()
                     .min_w_0()
-                    .h(px(26.))
+                    .min_h(px(26.))
                     .flex()
                     .items_center()
                     .gap(px(6.))
@@ -1187,18 +1285,24 @@ impl Desk {
                         div()
                             .debug_selector(move || format!("side-name-{space}"))
                             .min_w_0()
-                            .truncate()
+                            .whitespace_normal()
                             .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(t.space(slot))
+                            .text_color(if as_of.is_some() {
+                                c(t.t3).into()
+                            } else {
+                                t.space(slot)
+                            })
                             .child(name.clone()),
                     )
+                    // What it holds wraps whole in the column's width.
                     .child(
                         div()
                             .debug_selector(move || format!("side-count-{space}"))
-                            .flex_none()
+                            .min_w_0()
+                            .whitespace_normal()
                             .text_size(px(12.))
-                            .text_color(c(if none { t.t3 } else { t.t2 }))
+                            .text_color(c(if quiet { t.t3 } else { t.t2 }))
                             .child(counted),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_fold(space, cx))),
@@ -1331,17 +1435,76 @@ impl Desk {
         .with_priority(1)
     }
 
-    /// What a space's heading says beside its name, `open` or folded as drawn: its count (of
-    /// the filter's list when filtered), and the machine for another computer's space.
-    pub(crate) fn heading_count(&self, space: i64, open: bool) -> String {
+    /// What a space's heading says beside its name, `open` or folded as drawn, each part with
+    /// the state whose ink it wears: open, its count ("4"); folded, what it holds by state and
+    /// shells ("1 failed", "1 working"; "2 shells"; "no agents"); filtered, its count on the
+    /// filter's list ("1 of 3", "none working"). A space of a computer not reached ends "as of
+    /// 15:16" (open, only that), and wears no state's ink.
+    pub(crate) fn heading_parts(&self, space: i64, open: bool) -> Vec<(String, Option<Kind>)> {
         let agents = self.model.agents();
-        let of_space = || agents.iter().filter(|e| e.workspace() == space);
-        let total = of_space().count();
-        let matches = of_space()
+        let of_space: Vec<Entry<'_>> = agents
+            .iter()
+            .copied()
+            .filter(|e| e.workspace() == space)
+            .collect();
+        let total = of_space.len();
+        let matches = of_space
+            .iter()
             .filter(|e| state::in_filter(e, self.side_filter))
             .count();
+        let as_of = self.as_of(space);
         // The computer is the heading above: not repeated here.
-        count_words(self.side_filter, matches, total, open)
+        let mut parts = match (self.side_filter, open) {
+            (StateTab::All, true) if as_of.is_some() => Vec::new(),
+            (StateTab::All, false) => {
+                let mut parts = state_words(&of_space);
+                let shells = self.model.shells(|w| w == space);
+                if shells > 0 {
+                    parts.push((state::count(shells, "shell"), None));
+                }
+                if parts.is_empty() {
+                    parts.push(("no agents".to_string(), None));
+                }
+                parts
+            }
+            (tab, _) => vec![(count_words(tab, matches, total), None)],
+        };
+        if let Some(when) = as_of {
+            parts.iter_mut().for_each(|p| p.1 = None);
+            parts.push((when, None));
+        }
+        parts
+    }
+
+    /// [`Self::heading_parts`] as one line: "1 failed, 1 working".
+    #[cfg(test)]
+    pub(crate) fn heading_count(&self, space: i64, open: bool) -> String {
+        self.heading_parts(space, open)
+            .into_iter()
+            .map(|(words, _)| words)
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+
+    /// [`Self::heading_parts`] drawn: each state's words in its ink, the rest in the heading's
+    /// own (greyed when `quiet`).
+    fn heading_words(&self, space: i64, open: bool, quiet: bool, t: &Theme) -> gpui::StyledText {
+        let mut text = String::new();
+        let mut inks = Vec::new();
+        for (words, kind) in self.heading_parts(space, open) {
+            if !text.is_empty() {
+                text.push_str(", ");
+            }
+            if let Some(kind) = kind.filter(|_| !quiet) {
+                let style = gpui::HighlightStyle {
+                    color: Some(c(ui::word_ink(kind, t)).into()),
+                    ..Default::default()
+                };
+                inks.push((text.len()..text.len() + words.len(), style));
+            }
+            text.push_str(&words);
+        }
+        gpui::StyledText::new(text).with_highlights(inks)
     }
 
     /// A space field and the line under it.
@@ -1372,8 +1535,10 @@ impl Desk {
             })
     }
 
-    /// One agent of the list: its avatar with its mark, its title (wrapped whole), qass's eye
-    /// with its card count, then how long it has waited (Needs you) or its state word.
+    /// One agent of the list, on two lines: its whole title, wrapping (in Priority after its
+    /// space), then its state's mark and word in the state's ink, its age ("Needs you 3m",
+    /// "Working 12m") and qass's eye with its card count. A computer not reached greys it:
+    /// "Working as of 15:16".
     fn agent_row(
         &self,
         entry: Entry<'_>,
@@ -1383,92 +1548,106 @@ impl Desk {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let kind = self.shown_kind(entry);
+        let kind = entry.kind();
         let terminal = entry.terminal();
         let on = self.page == Page::Session(terminal);
         let handed = matches!(entry, Entry::Live(r) if self.model.with_qass(r));
         let cards = self.cards_of(terminal, entry.workspace()).len();
-        let right: AnyElement = if kind.needs_you() {
-            div()
-                .flex_none()
-                .text_size(px(11.5))
-                .text_color(c(t.t2))
-                .children(self.side_age(entry, inbox))
-                .into_any_element()
-        } else {
-            div()
-                .flex_none()
-                .text_size(px(11.5))
-                .text_color(c(ui::word_ink(kind, t)))
-                .child(kind.word())
-                .into_any_element()
-        };
+        let as_of = self.as_of(entry.workspace());
+        let stale = as_of.is_some();
         let space = self.model.space(entry.workspace());
         let label = self.row_name(entry, inbox);
+        let title = title.unwrap_or_else(|| entry.title());
+        // In Priority each row says its space, in its ink, before its title.
+        let text = match space.filter(|_| tagged) {
+            Some(w) => {
+                // Another computer's agent says which computer it is on, too.
+                let tag = match state::machine_of(w.id) {
+                    0 => state::short_space(w),
+                    _ => format!("{}/{}", state::machine_name(w), state::short_space(w)),
+                };
+                let highlight = gpui::HighlightStyle {
+                    color: Some(t.space(state::space_slot(w))),
+                    font_weight: Some(FontWeight::SEMIBOLD),
+                    ..Default::default()
+                };
+                gpui::StyledText::new(format!("{tag} {title}"))
+                    .with_highlights([(0..tag.len(), highlight)])
+            }
+            None => gpui::StyledText::new(title),
+        };
+        let (mark, word, age) = match &as_of {
+            Some(when) => (
+                ui::dots_mark(&state::mark_dots(kind, None), t.t3, 10.),
+                format!("{} {when}", capital(kind.word())),
+                None,
+            ),
+            None => (
+                ui::mark(kind, t, 10.),
+                capital(kind.word()),
+                self.side_age(entry, inbox),
+            ),
+        };
+        let title_ink = match (stale, kind.needs_you()) {
+            (true, _) => t.t3,
+            (false, true) => t.ink,
+            (false, false) => t.t1,
+        };
         ui::control(("tree-row", u64::from(terminal)), Role::Link, label, t)
             .debug_selector(move || format!("tree-row-{terminal}"))
-            .tooltip(ui::tip_text(
-                title.clone().unwrap_or_else(|| entry.title()),
-                *t,
-            ))
-            .group(ui::AVATAR_ROW)
             .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(30.))
-            .px(px(8.))
+            .flex_col()
+            .gap(px(2.))
+            .py(px(3.))
+            .pr(px(8.))
+            // Under a space the title lines up with the space's name; in Priority, flush.
+            .pl(px(if tagged { 8. } else { 24. }))
             .rounded(px(10.))
             .text_size(px(13.))
             .when(on, |d| ui::current(d, t))
             .hover(|s| ui::paint(s, t.hover()))
-            .child(ui::avatar(entry.program(), kind, 20., !on, t))
-            .child({
-                let title = title.unwrap_or_else(|| entry.title());
-                // In Priority each row says its space, in its ink, before its title.
-                let text = match space.filter(|_| tagged) {
-                    Some(w) => {
-                        // Another computer's agent says which computer it is on, too.
-                        let tag = match state::machine_of(w.id) {
-                            0 => state::short_space(w),
-                            _ => format!("{}/{}", state::machine_name(w), state::short_space(w)),
-                        };
-                        let highlight = gpui::HighlightStyle {
-                            color: Some(t.space(state::space_slot(w))),
-                            font_weight: Some(FontWeight::SEMIBOLD),
-                            ..Default::default()
-                        };
-                        gpui::StyledText::new(format!("{tag} {title}"))
-                            .with_highlights([(0..tag.len(), highlight)])
-                    }
-                    None => gpui::StyledText::new(title),
-                };
-                // One line, cut with an ellipsis to the column's width; whole in the tooltip.
+            .child(
                 div()
-                    .flex_1()
+                    .debug_selector(move || format!("tree-title-{terminal}"))
                     .min_w_0()
-                    .truncate()
-                    .text_color(c(if kind.needs_you() { t.ink } else { t.t1 }))
-                    .child(text)
-            })
-            .when(handed || cards > 0, |d| {
-                d.child(
-                    div()
-                        .debug_selector(move || format!("tree-cards-{terminal}"))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(3.))
-                        .px(px(5.))
-                        .rounded(px(8.))
-                        .bg(ca(t.needs_bg))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(c(t.needs_text))
-                        .child(ui::icon(Icon::Eye, 11., c(t.t2)))
-                        .when(cards > 0, |d| d.child(cards.to_string())),
-                )
-            })
-            .child(right)
+                    .whitespace_normal()
+                    .line_height(px(18.))
+                    .text_color(c(title_ink))
+                    .child(text),
+            )
+            .child(
+                div()
+                    .debug_selector(move || format!("tree-state-{terminal}"))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_x(px(5.))
+                    .text_size(px(11.5))
+                    .child(mark)
+                    .child(
+                        div()
+                            .text_color(c(if stale { t.t3 } else { ui::word_ink(kind, t) }))
+                            .child(word),
+                    )
+                    .children(age.map(|age| div().text_color(c(t.t3)).child(age)))
+                    .when(handed || cards > 0, |d| {
+                        d.child(
+                            div()
+                                .debug_selector(move || format!("tree-cards-{terminal}"))
+                                .flex_none()
+                                .flex()
+                                .items_center()
+                                .gap(px(3.))
+                                .px(px(5.))
+                                .rounded(px(8.))
+                                .bg(ca(t.needs_bg))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c(t.needs_text))
+                                .child(ui::icon(Icon::Eye, 11., c(t.t2)))
+                                .when(cards > 0, |d| d.child(cards.to_string())),
+                        )
+                    }),
+            )
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(Page::Session(terminal), window, cx)
             }))
@@ -1520,15 +1699,40 @@ pub(crate) fn filter_words(tab: StateTab, shown: usize, others: usize) -> (Strin
     (head, format!("shows the other {others}."))
 }
 
-/// A space heading's count: "2" open, "2 agents" folded; filtered, "1 of 2", or "none
-/// working" when none of its agents is on the list.
-pub(crate) fn count_words(tab: StateTab, matches: usize, total: usize, open: bool) -> String {
-    match (tab, matches, open) {
-        (StateTab::All, _, true) => total.to_string(),
-        (StateTab::All, _, false) => state::count(total, "agent"),
-        (tab, 0, _) => format!("none {}", tab.word()),
+/// An open space heading's count: "2"; filtered, "1 of 2", or "none working" when none of its
+/// agents is on the list.
+pub(crate) fn count_words(tab: StateTab, matches: usize, total: usize) -> String {
+    match (tab, matches) {
+        (StateTab::All, _) => total.to_string(),
+        (tab, 0) => format!("none {}", tab.word()),
         _ => format!("{matches} of {total}"),
     }
+}
+
+/// A folded space's agents by state, the states that want a person first: "1 failed",
+/// "1 working", each with its state for its ink.
+fn state_words(entries: &[Entry<'_>]) -> Vec<(String, Option<Kind>)> {
+    let mut kinds: Vec<Kind> = entries.iter().map(|e| e.kind()).collect();
+    kinds.sort_by_key(|k| k.rank());
+    let mut counted: Vec<(&str, Kind, usize)> = Vec::new();
+    for kind in kinds {
+        match counted.iter_mut().find(|(word, _, _)| *word == kind.word()) {
+            Some(seen) => seen.2 += 1,
+            None => counted.push((kind.word(), kind, 1)),
+        }
+    }
+    counted
+        .into_iter()
+        .map(|(word, kind, n)| (format!("{n} {}", word.to_lowercase()), Some(kind)))
+        .collect()
+}
+
+/// A state word at the head of a row's second line: "Idle", "Sleeping", "Needs you".
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().chain(chars).collect()
+    })
 }
 
 /// A space's name as its heading draws it: This Mac's whole, another machine's without its

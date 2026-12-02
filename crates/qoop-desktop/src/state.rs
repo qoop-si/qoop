@@ -301,6 +301,18 @@ impl Model {
         })
     }
 
+    /// The plain terminals (a shell or a command, no agent) of the spaces `of` takes, qass's
+    /// left out: what a heading counts as shells beside its agents.
+    pub fn shells(&self, of: impl Fn(i64) -> bool) -> usize {
+        let qass = self.qass_spaces();
+        let agents: BTreeSet<u32> = self.live().map(|r| r.terminal).collect();
+        self.rows
+            .iter()
+            .filter(|r| of(r.workspace) && !qass.contains(&r.workspace))
+            .filter(|r| !agents.contains(&r.terminal))
+            .count()
+    }
+
     /// Every agent of the owner: the awake ones, then the sleeping tabs that held an agent,
     /// one per tab, as the spaces list them (`WorkspaceRow::sleeping`, as the TUI reads them).
     pub fn agents(&self) -> Vec<Entry<'_>> {
@@ -761,6 +773,16 @@ pub fn count(n: usize, one: &str) -> String {
     match n {
         1 => format!("1 {one}"),
         n => format!("{n} {one}s"),
+    }
+}
+
+/// What a computer or a space holds: "7 agents, 2 shells", "2 agents", "2 shells", "no agents".
+pub fn holds(agents: usize, shells: usize) -> String {
+    match (agents, shells) {
+        (0, 0) => "no agents".into(),
+        (a, 0) => count(a, "agent"),
+        (0, s) => count(s, "shell"),
+        (a, s) => format!("{}, {}", count(a, "agent"), count(s, "shell")),
     }
 }
 
@@ -1396,6 +1418,32 @@ pub fn reach_words(state: MachineState, zone: Zone) -> String {
             clock(as_of, zone)
         ),
     }
+}
+
+/// The line under a computer that is not reached: when it was last reached and why it is not,
+/// as far as the window knows (`reason` is the mux's, "offline: " said by "not reached"
+/// already): "since 15:16, ssh: connect to host atlas port 22: Operation timed out". `None`
+/// while it is reached.
+pub fn down_line(state: MachineState, reason: Option<&str>, zone: Zone) -> Option<String> {
+    let since = match state {
+        MachineState::Stale { as_of } => format!("since {}", clock(as_of, zone)),
+        MachineState::NeverReached => "since the window opened".into(),
+        // Reached through This Mac's daemon: its own link's reason is not why.
+        MachineState::Behind { as_of } => {
+            return Some(format!(
+                "since {}, while This Mac is down",
+                clock(as_of, zone)
+            ));
+        }
+        _ => return None,
+    };
+    let why = reason
+        .map(|r| r.strip_prefix("offline:").unwrap_or(r).trim())
+        .filter(|r| !r.is_empty());
+    Some(match why {
+        Some(why) => format!("{since}, {why}"),
+        None => since,
+    })
 }
 
 /// Whether a machine in `state` is not reached: its rows are shown as of a time.

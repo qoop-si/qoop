@@ -7515,7 +7515,7 @@ fn typing_in_a_space_field_answers_no_card_and_stays_on_the_inbox(cx: &mut TestA
 }
 
 /// `+` in the strip opens the new-space field; Enter sends `CreateWorkspace`, the answer reads
-/// the spaces again, and the new space is listed, folded, "0 agents", once they come.
+/// the spaces again, and the new space is listed, folded, "no agents", once they come.
 #[gpui::test]
 fn the_new_space_field_sends_create_workspace_and_lists_again_on_the_answer(
     cx: &mut TestAppContext,
@@ -7560,7 +7560,7 @@ fn the_new_space_field_sends_create_workspace_and_lists_again_on_the_answer(
     assert!(vcx.debug_bounds("side-space-8").is_some(), "listed");
     assert_eq!(
         desk.read_with(&vcx, |d, _| d.heading_count(8, false)),
-        "0 agents",
+        "no agents",
         "what its heading says"
     );
     assert!(
@@ -7680,7 +7680,7 @@ fn the_filter_shows_one_state_and_says_how_many_are_hidden(cx: &mut TestAppConte
         desk.read_with(&vcx, |d, _| d.heading_count(1, web_open)),
         "1 of 3"
     );
-    assert_eq!(count_words(StateTab::Working, 0, 2, false), "none working");
+    assert_eq!(count_words(StateTab::Working, 0, 2), "none working");
     desk.update(&mut vcx, |d, cx| {
         d.side_filter = StateTab::Failed;
         cx.notify();
@@ -7705,6 +7705,271 @@ fn the_filter_shows_one_state_and_says_how_many_are_hidden(cx: &mut TestAppConte
     click_on(&mut vcx, "side-tab-working");
     assert_eq!(desk.read_with(&vcx, |d, _| d.side_filter), StateTab::All);
     assert!(vcx.debug_bounds("side-filter-note").is_none());
+}
+
+/// An agent row is two lines: its whole title, wrapping in the column's width (never cut),
+/// then its state's word and its age.
+#[gpui::test]
+fn an_agent_row_wraps_its_whole_title_over_its_state_and_age(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let long = "Refactor the payment gateway adapter into smaller modules with tests and docs";
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            let row = d
+                .model
+                .rows
+                .iter_mut()
+                .find(|r| r.terminal == 1)
+                .expect("1");
+            row.agent_title = Some(long.into());
+            row.last_active_at_unix = Some(2000 - 12 * 60);
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    let side = vcx.debug_bounds("sidebar").expect("the column");
+    let title = vcx.debug_bounds("tree-title-1").expect("its title");
+    let line = vcx.debug_bounds("tree-state-1").expect("its state line");
+    assert!(
+        title.size.height > gpui::px(30.),
+        "wrapped over more than one line: {title:?}"
+    );
+    assert!(
+        title.origin.x + title.size.width <= side.origin.x + side.size.width,
+        "inside the column"
+    );
+    assert!(
+        line.origin.y >= title.origin.y + title.size.height,
+        "the state under the title"
+    );
+    let (name, age) = desk.read_with(&vcx, |d, _| {
+        let inbox = d.inbox();
+        let agents = d.model.agents();
+        let one = agents
+            .iter()
+            .find(|e| e.terminal() == 1)
+            .copied()
+            .expect("1");
+        (d.row_name(one, &inbox), d.side_age(one, &inbox))
+    });
+    assert!(name.starts_with(long), "the whole title: {name}");
+    assert!(name.contains("Working"), "{name}");
+    assert_eq!(age.as_deref(), Some("12m"));
+}
+
+/// A folded space says what it holds in words, the states that want a person first, each in
+/// its state's ink: "1 failed, 1 working"; shells counted apart; "no agents" when empty.
+#[gpui::test]
+fn a_folded_space_says_what_it_holds_in_words(cx: &mut TestAppContext) {
+    use crate::state::Kind;
+    use qoop_domain::status::Status;
+    let (desk, mut vcx, _rx) = open(cx);
+    let shell = |terminal: u32, space: i64| {
+        let mut row = crate::state::tests::row(terminal, space, "idle", "zsh", "");
+        row.agent = false;
+        row.agent_title = None;
+        row
+    };
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            // api: its done agent failed; one still works.
+            let row = d
+                .model
+                .rows
+                .iter_mut()
+                .find(|r| r.terminal == 4)
+                .expect("4");
+            row.status = Some("failed".into());
+            // Folded by the person (a failed agent opens its space).
+            d.folds.insert(2, false);
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert!(
+        drawn_blocks(&desk, &vcx).contains(&(Some(2), false)),
+        "api is folded"
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.heading_count(2, false)),
+        "1 failed, 1 working"
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.heading_parts(2, false))
+            .into_iter()
+            .map(|(_, kind)| kind)
+            .collect::<Vec<_>>(),
+        [
+            Some(Kind::Status(Status::Failed)),
+            Some(Kind::Status(Status::Working))
+        ],
+        "each in its state's ink"
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.heading_count(2, true)),
+        "2",
+        "open, its count"
+    );
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            d.model.rows.push(shell(20, 2));
+            d.model.spaces.push(crate::state::tests::space(6, "site"));
+            d.model.rows.push(shell(21, 6));
+            d.model.rows.push(shell(22, 6));
+            d.model.spaces.push(crate::state::tests::space(7, "notes"));
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    let said = |space: i64| desk.read_with(&vcx, |d, _| d.heading_count(space, false));
+    assert_eq!(said(2), "1 failed, 1 working, 1 shell");
+    assert_eq!(said(6), "2 shells");
+    assert_eq!(said(7), "no agents");
+}
+
+/// A computer's heading counts its agents and its shells apart: "5 agents, 1 shell", qass's
+/// own terminals left out.
+#[gpui::test]
+fn a_computer_heading_counts_agents_and_shells_apart(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let remote = 1i64 << 40 | 1;
+    let shell = |terminal: u32, space: i64| {
+        let mut row = crate::state::tests::row(terminal, space, "idle", "zsh", "");
+        row.agent = false;
+        row
+    };
+    let words = |desk: &Entity<Desk>, vcx: &VisualTestContext, m: usize| {
+        desk.read_with(vcx, |d, _| d.machine_words(m))
+    };
+    // This Mac: five agents (qass's not one); staging: one awake, one asleep.
+    assert_eq!(words(&desk, &vcx, 0), ("5 agents".to_string(), None));
+    assert_eq!(words(&desk, &vcx, 1), ("2 agents".to_string(), None));
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            d.model.rows.push(shell(30, 1));
+            d.model.rows.push(shell(31, 3));
+            d.model.rows.push(shell(0x8100_0005, remote));
+            d.model.rows.push(shell(0x8100_0006, remote));
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert_eq!(words(&desk, &vcx, 0).0, "5 agents, 1 shell");
+    assert_eq!(words(&desk, &vcx, 1).0, "2 agents, 2 shells");
+    assert!(vcx.debug_bounds("side-holds-0").is_some(), "drawn");
+    assert!(vcx.debug_bounds("side-holds-1").is_some(), "drawn");
+}
+
+/// The space list with every space of staging's link `link`, and why when it is down.
+fn staging_link(link: LinkState, reason: Option<&str>) -> ControlResponse {
+    let mut workspaces = fixture().spaces;
+    for w in &mut workspaces {
+        if crate::state::machine_of(w.id) == 1 {
+            w.link = Some(link);
+            w.link_reason = reason.map(Into::into);
+        }
+    }
+    ControlResponse::Workspaces {
+        id: "mux".into(),
+        workspaces,
+    }
+}
+
+const TIMED_OUT: &str = "offline: ssh: connect to host staging port 22: Operation timed out";
+
+/// A computer that stops answering: its heading says "not reached", and under it since when
+/// and why; Retry beside it tries it at once; its spaces and agents stay, greyed, "as of" the
+/// last time it answered.
+#[gpui::test]
+fn a_computer_not_reached_says_why_offers_retry_and_keeps_its_rows_greyed(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let remote = 1i64 << 40 | 1;
+    answer(&desk, &mut vcx, staging_link(LinkState::Up, None));
+    answer(
+        &desk,
+        &mut vcx,
+        staging_link(LinkState::Down, Some(TIMED_OUT)),
+    );
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            d.now = 2000 + crate::state::STALE_AFTER;
+            d.folds.insert(remote, true);
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    let (words, below, since) = desk.read_with(&vcx, |d, _| {
+        let (words, below) = d.machine_words(1);
+        (words, below, crate::state::clock(2000, d.zone))
+    });
+    assert_eq!(words, "not reached");
+    assert_eq!(
+        below,
+        Some(format!(
+            "since {since}, ssh: connect to host staging port 22: Operation timed out"
+        ))
+    );
+    assert!(vcx.debug_bounds("side-down-1").is_some(), "said under it");
+    // What the window last listed of it stays, as of then.
+    let space: &'static str = format!("side-space-{remote}").leak();
+    assert!(vcx.debug_bounds(space).is_some(), "its space");
+    assert!(
+        vcx.debug_bounds("tree-row-2164260865").is_some(),
+        "its agent"
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.heading_count(remote, true)),
+        format!("as of {since}")
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.heading_parts(remote, false))
+            .iter()
+            .filter(|(_, kind)| kind.is_some())
+            .count(),
+        0,
+        "greyed: no state's ink"
+    );
+    sent(&mut rx);
+    click_on(&mut vcx, "side-retry-1");
+    assert_eq!(
+        via_sent(&mut rx, remote)
+            .iter()
+            .filter(|r| matches!(r, ControlRequest::Pet { .. }))
+            .count(),
+        1,
+        "Retry asks it at once"
+    );
+}
+
+/// A computer the window never reached has nothing listed to keep: its heading says so, with
+/// no spaces under it.
+#[gpui::test]
+fn a_computer_never_reached_has_nothing_under_it(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let remote = 1i64 << 40 | 1;
+    answer(
+        &desk,
+        &mut vcx,
+        staging_link(LinkState::Down, Some(TIMED_OUT)),
+    );
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, cx| {
+            d.now = 2000 + crate::state::STALE_AFTER;
+            cx.notify();
+        })
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.machine_words(1).1),
+        Some(
+            "since the window opened, ssh: connect to host staging port 22: Operation timed out"
+                .to_string()
+        )
+    );
+    assert!(vcx.debug_bounds("side-machine-1").is_some(), "its heading");
+    assert!(vcx.debug_bounds("side-retry-1").is_some(), "Retry");
+    let space: &'static str = format!("side-space-{remote}").leak();
+    assert!(vcx.debug_bounds(space).is_none(), "nothing under it");
 }
 
 /// While the pointer is on the column, or the keys drive inside it, nothing moves: a re-sort,
