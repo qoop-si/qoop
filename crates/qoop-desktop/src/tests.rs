@@ -739,6 +739,41 @@ fn new_work_survives_escape_and_a_reconnect(cx: &mut TestAppContext) {
     );
 }
 
+/// An open sheet takes every click on its scrim: a click there over an answer on the Inbox
+/// card under it picks nothing (a click in New work once sent "Yes, and auto-accept edits").
+#[gpui::test]
+fn a_click_on_a_sheet_never_reaches_the_answer_under_it(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let mut rows = crate::state::tests::fixture().rows;
+    rows[1].menu = Some(crate::state::tests::edit_menu(5));
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        },
+    );
+    let at = vcx
+        .debug_bounds("inbox-2-1")
+        .expect("the card's answer 1")
+        .center();
+    let held = |vcx: &mut VisualTestContext| desk.read_with(vcx, |d, _| d.holds.held.len());
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    assert_eq!(held(&mut vcx), 1, "with no sheet, a click there picks 1");
+    vcx.update(|_, cx| desk.update(cx, |d, _| d.holds.held.clear()));
+    vcx.simulate_keystrokes("ctrl-a c");
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("sheet-close").is_some(),
+        "New work is open"
+    );
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    assert_eq!(held(&mut vcx), 0, "the scrim took the click");
+}
+
 /// A task typed into New work and closed with Escape comes back on the next open, and the
 /// focus goes back to the terminal that opened the sheet (STATE-41, WEB-06).
 #[gpui::test]
@@ -1704,7 +1739,8 @@ fn the_question_card_holds_a_digit_and_sends_it(cx: &mut TestAppContext) {
     );
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
     vcx.run_until_parked();
-    for digit in 1..=5 {
+    // Claude's own digits; its 3 is the "always" option, which takes none.
+    for digit in [1, 2, 4, 5, 6] {
         let at = format!("card-2-{digit}");
         let at: &'static str = Box::leak(at.into_boxed_str());
         assert!(vcx.debug_bounds(at).is_some(), "{at} is drawn");
@@ -1723,7 +1759,7 @@ fn the_question_card_holds_a_digit_and_sends_it(cx: &mut TestAppContext) {
         vcx.debug_bounds("task-strip").is_some() && vcx.debug_bounds("card-2-1").is_some(),
         "opened beside the terminal, the question card stays under it"
     );
-    assert!(vcx.debug_bounds("card-2-6").is_none());
+    assert!(vcx.debug_bounds("card-2-3").is_none() && vcx.debug_bounds("card-2-7").is_none());
     sent(&mut rx);
     vcx.simulate_keystrokes("1");
     assert!(
@@ -1976,8 +2012,8 @@ fn explain_is_typed_words_and_an_old_daemon_hides_them(cx: &mut TestAppContext) 
             let explain =
                 crate::state::offers(d.model.row(2).and_then(|r| r.menu.as_ref()).expect("menu"))
                     .into_iter()
-                    .find(|o| o.digit == Some(4))
-                    .expect("Explain is 4");
+                    .find(|o| o.digit == Some(5))
+                    .expect("Explain is 5, after Claude's 4");
             d.pick(2, &explain, window, cx);
             for hold in &mut d.holds.held {
                 hold.until = std::time::Instant::now();
@@ -4909,7 +4945,10 @@ fn the_inbox_says_when_qass_is_stopped_and_starts_it(cx: &mut TestAppContext) {
         vcx.debug_bounds("qass-stopped").is_none(),
         "qass runs and watches"
     );
-    assert!(vcx.debug_bounds("inbox-2-4").is_some() || vcx.debug_bounds("inbox-2-5").is_some());
+    assert!(
+        vcx.debug_bounds("inbox-2-6").is_some(),
+        "Hand to qass, after Claude's 4 and Explain"
+    );
     // Not watching: Start watching.
     vcx.update(|_, cx| {
         desk.update(cx, |d, cx| {
@@ -4945,7 +4984,7 @@ fn the_inbox_says_when_qass_is_stopped_and_starts_it(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("qass-start").is_some(), "Start qass");
     assert!(
-        vcx.debug_bounds("card-qass-Q1").is_none() && vcx.debug_bounds("inbox-2-5").is_none(),
+        vcx.debug_bounds("card-qass-Q1").is_none() && vcx.debug_bounds("inbox-2-6").is_none(),
         "no Hand to qass while it is stopped"
     );
 }

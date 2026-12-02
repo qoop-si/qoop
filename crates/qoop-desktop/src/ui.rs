@@ -1070,6 +1070,8 @@ pub fn sheet(
         .id("scrim")
         .absolute()
         .inset_0()
+        // Every click and hover stops here: nothing under an open sheet can be picked through it.
+        .occlude()
         .flex()
         .items_center()
         .justify_center()

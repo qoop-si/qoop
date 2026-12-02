@@ -113,7 +113,8 @@ pub fn standing(label: &str) -> bool {
 
 /// The card's answers: the agent's own options (its field for an answer of one's own is the
 /// card's text field, not an option), then "Explain this in more detail" when the menu takes
-/// words, then "Hand to qass"; digits in that order, skipping standing permissions. A
+/// words, then "Hand to qass". Each agent option carries the agent's own number (none for a
+/// standing permission), ours follow its highest. A
 /// multiple choice menu offers nothing here: the card says the question and Open.
 pub fn offers(menu: &AgentMenu) -> Vec<Offer> {
     if menu.multi {
@@ -147,11 +148,27 @@ pub fn offers(menu: &AgentMenu) -> Vec<Offer> {
         detail: None,
         pick: Pick::Qass,
     });
-    let mut next = 1u8;
+    // The agent's own number when its key is one, so a digit means what it means on the agent's
+    // screen; a standing permission keeps no digit but its number stays taken, and so does the
+    // number of its field for words ("Type something", not offered here); an option with no number
+    // takes the next free one, and ours follow the highest. The phone shows the agent's numbers too
+    // (mobile `offers.ts`).
+    let mut last = menu
+        .options
+        .iter()
+        .filter(|o| o.input)
+        .filter_map(|o| o.key.parse::<u8>().ok())
+        .max()
+        .unwrap_or(0);
     for offer in &mut out {
-        if !standing(&offer.label) && next <= 9 {
-            offer.digit = Some(next);
-            next += 1;
+        let own = match &offer.pick {
+            Pick::Key(key) => key.parse::<u8>().ok().filter(|d| (1..=9).contains(d)),
+            _ => None,
+        };
+        let number = own.unwrap_or(last + 1);
+        last = last.max(number);
+        if number <= 9 && !standing(&offer.label) {
+            offer.digit = Some(number);
         }
     }
     out
@@ -900,8 +917,8 @@ mod tests {
         assert_eq!(EXPLAIN, qoop_runtime::menu::EXPLAIN);
     }
 
-    /// Digits 1 to 5 in order, none on the "always" option, Explain and qass after the agent's
-    /// own; a multiple choice menu offers nothing to pick here.
+    /// The agent's own digits, none on the "always" option (its 3 stays unused), Explain and
+    /// qass after the agent's highest; a multiple choice menu offers nothing to pick here.
     #[test]
     fn the_card_numbers_its_answers() {
         let menu = edit_menu(7);
@@ -916,9 +933,9 @@ mod tests {
                 (Some(1), "Yes"),
                 (Some(2), "Yes"),
                 (None, "Yes"),
-                (Some(3), "No"),
-                (Some(4), "Explain this in more detail"),
-                (Some(5), "Hand to qass"),
+                (Some(4), "No"),
+                (Some(5), "Explain this in more detail"),
+                (Some(6), "Hand to qass"),
             ]
         );
         assert_eq!(text_key(&menu).as_deref(), Some("4"));
@@ -1153,7 +1170,8 @@ mod tests {
     }
 
     /// Claude Code's Bash question: its "don't ask again" answer is a standing permission,
-    /// click only, as an "always" one is.
+    /// click only, as an "always" one is; "No" stays 3 as on Claude's screen, never "Hand to
+    /// qass".
     #[test]
     fn a_standing_permission_has_no_digit() {
         let menu: AgentMenu = serde_json::from_value(serde_json::json!({
@@ -1167,11 +1185,40 @@ mod tests {
         }))
         .expect("menu");
         let digits: Vec<Option<u8>> = offers(&menu).iter().map(|o| o.digit).collect();
-        assert_eq!(digits, [Some(1), None, Some(2), Some(3), Some(4)]);
+        assert_eq!(digits, [Some(1), None, Some(3), Some(4), Some(5)]);
         assert!(standing("Yes, and don\u{2019}t ask again for this command"));
         assert!(!standing(
             "Yes, allow all edits during this session (shift+tab)"
         ));
+    }
+
+    /// Claude Code's question with a field for words ("3. Type something"): the card offers no
+    /// option for the field, and its 3 stays unused, so Explain is 4 as no key on Claude's screen.
+    #[test]
+    fn the_agents_field_for_words_keeps_its_number() {
+        let menu: AgentMenu = serde_json::from_value(serde_json::json!({
+            "question": "Which database?",
+            "seal": 4,
+            "options": [
+                {"key": "1", "label": "Postgres"},
+                {"key": "2", "label": "SQLite"},
+                {"key": "3", "label": "Type something", "input": true},
+            ],
+        }))
+        .expect("menu");
+        let offered: Vec<(Option<u8>, String)> = offers(&menu)
+            .into_iter()
+            .map(|o| (o.digit, o.label))
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                (Some(1), "Postgres".to_string()),
+                (Some(2), "SQLite".to_string()),
+                (Some(4), "Explain this in more detail".to_string()),
+                (Some(5), "Hand to qass".to_string()),
+            ]
+        );
     }
 
     const REMOTE_SPACE: i64 = (1 << 40) | 1;
