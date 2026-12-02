@@ -1940,13 +1940,21 @@ impl Desk {
             .when(!docked && !menu.context.is_empty(), |d| {
                 d.child(screen_box(&menu.context))
             })
-            .when(own_offers.is_empty(), |d| {
+            // On the agent's own page the terminal is right above: no way to open it again.
+            .when(docked && own_offers.is_empty(), |d| {
+                d.child(
+                    self.note_line("Answer it in the terminal above.".into(), t)
+                        .debug_selector(move || format!("answer-in-terminal-{terminal}")),
+                )
+            })
+            .when(!docked && own_offers.is_empty(), |d| {
                 d.child(self.note_line(
                     "Several boxes to tick: open the agent and answer it there.".into(),
                     t,
                 ))
                 .child(
                     ui::pill(("open-agent", u64::from(terminal)), "Open the agent", t)
+                        .debug_selector(move || format!("open-agent-{terminal}"))
                         .child("Open the agent")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open(Page::Session(terminal), window, cx)

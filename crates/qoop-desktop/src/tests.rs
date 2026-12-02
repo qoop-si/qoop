@@ -10597,3 +10597,159 @@ fn a_key_on_home_brings_its_card_into_view(cx: &mut TestAppContext) {
         list.origin.y
     );
 }
+
+/// Agent 2 asks; the agent page is open on it, its menu armed.
+fn on_asking_page(
+    desk: &Entity<Desk>,
+    vcx: &mut VisualTestContext,
+    menu: impl FnOnce(&mut qoop_runtime::control::AgentMenu),
+) {
+    let ControlResponse::Agents {
+        mut agents,
+        splits,
+        qass_checks,
+        ..
+    } = asking(&[(2, 22, 1, 100)])
+    else {
+        unreachable!()
+    };
+    menu(agents[1].menu.as_mut().expect("a menu"));
+    answer(
+        desk,
+        vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents,
+            splits,
+            qass_checks,
+        },
+    );
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
+    vcx.run_until_parked();
+    std::thread::sleep(qoop_tui::answers::ARMING);
+}
+
+fn typed_into(rx: &mut UnboundedReceiver<Up>, terminal: u32) -> bool {
+    sent(rx)
+        .iter()
+        .any(|u| matches!(u, Up::Input(t, _) if *t == terminal))
+}
+
+/// Send now takes the hold; a second Enter (a double tap) while the answer is on its way, or a
+/// key repeat of Enter while a pick is held, never reaches the terminal, where it would confirm
+/// the agent's highlighted option: a second answer.
+#[gpui::test]
+fn a_second_enter_after_send_now_is_not_a_second_answer(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    on_asking_page(&desk, &mut vcx, |_| {});
+    vcx.simulate_keystrokes("2 enter");
+    assert!(
+        request_of(&sent(&mut rx), |r| matches!(
+            r,
+            ControlRequest::AnswerMenu { terminal: 2, .. }
+        ))
+        .is_some(),
+        "sent now"
+    );
+    vcx.simulate_keystrokes("enter");
+    assert!(!typed_into(&mut rx, 2), "the second Enter stopped");
+    // A key repeat of Enter while a pick is held: neither sent nor typed.
+    answer(&desk, &mut vcx, asking(&[(2, 23, 2, 100)]));
+    std::thread::sleep(qoop_tui::answers::ARMING);
+    vcx.simulate_keystrokes("1");
+    sent(&mut rx);
+    vcx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse("enter").expect("a key"),
+                is_held: true,
+                prefer_character_input: false,
+            }),
+            cx,
+        );
+    });
+    vcx.run_until_parked();
+    assert_eq!(
+        held_slot(&desk, &vcx),
+        Some(crate::state::Slot::Agent(2)),
+        "still held"
+    );
+    assert!(!typed_into(&mut rx, 2), "nor typed");
+}
+
+/// A digit the Answer panel has no answer for is the terminal's: a multi-select menu (which
+/// says to answer in the terminal, with no Open the agent there) and a number past its answers.
+#[gpui::test]
+fn digits_without_an_answer_reach_the_terminal(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    on_asking_page(&desk, &mut vcx, |m| m.multi = true);
+    assert!(vcx.debug_bounds("answer-in-terminal-2").is_some());
+    assert!(vcx.debug_bounds("open-agent-2").is_none(), "already on it");
+    sent(&mut rx);
+    vcx.simulate_keystrokes("1");
+    assert!(typed_into(&mut rx, 2), "a multi-select menu's digit");
+    let (desk, mut vcx, mut rx) = open(cx);
+    on_asking_page(&desk, &mut vcx, |_| {});
+    sent(&mut rx);
+    vcx.simulate_keystrokes("5");
+    assert_eq!(held_slot(&desk, &vcx), None);
+    assert!(typed_into(&mut rx, 2), "5 of 4");
+    vcx.simulate_keystrokes("1");
+    assert_eq!(
+        held_slot(&desk, &vcx),
+        Some(crate::state::Slot::Agent(2)),
+        "1 is held"
+    );
+    assert!(!typed_into(&mut rx, 2), "and not typed");
+}
+
+/// `q`, `e` and `w` are the Answer panel's only while the page itself has the keys: with a
+/// control focused (Tab after `ctrl-a a`) they are not.
+#[gpui::test]
+fn letters_are_not_the_panels_while_a_control_has_the_keys(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    on_asking_page(&desk, &mut vcx, |_| {});
+    vcx.simulate_keystrokes("ctrl-a a tab");
+    assert!(!term_has_keys(&desk, &mut vcx));
+    assert!(!vcx.update(|window, cx| desk.read(cx).focus.is_focused(window)));
+    vcx.simulate_keystrokes("q e");
+    assert_eq!(held_slot(&desk, &vcx), None);
+}
+
+/// With the agent's own pick and a newer one for qass's card about it both held, Enter sends
+/// the agent's, the one the panel's bar shows.
+#[gpui::test]
+fn enter_sends_the_pick_the_panel_shows(cx: &mut TestAppContext) {
+    use crate::state::{Pick, Slot};
+    let (desk, mut vcx, mut rx) = open(cx);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q1", 2, "open")];
+        cx.notify();
+    });
+    on_asking_page(&desk, &mut vcx, |_| {});
+    vcx.simulate_keystrokes("1");
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            let pick = Pick::Card {
+                card: "Q1".into(),
+                option: "a".into(),
+            };
+            d.hold_card("Q1", pick, "Run it".into(), window, cx);
+        })
+    });
+    sent(&mut rx);
+    vcx.simulate_keystrokes("enter");
+    assert!(
+        request_of(&sent(&mut rx), |r| matches!(
+            r,
+            ControlRequest::AnswerMenu { terminal: 2, .. }
+        ))
+        .is_some(),
+        "the agent's own"
+    );
+    assert_eq!(
+        held_slot(&desk, &vcx),
+        Some(Slot::Card("Q1".into())),
+        "the card's waits"
+    );
+}
