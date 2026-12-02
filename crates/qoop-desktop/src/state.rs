@@ -462,7 +462,8 @@ impl Model {
             .any(|r| spaces.contains(&r.workspace) && r.agent)
     }
 
-    /// qass's pill: not running, not watching, or "watching 6 of 7".
+    /// qass's line in the column: not running, not watching, or "watching 6 agents" (the agents
+    /// awake that qass does not leave alone).
     pub fn qass_line(&self) -> String {
         if self.qass_row().is_none() {
             return "not running".into();
@@ -470,12 +471,11 @@ impl Model {
         if self.qass_watch == Some(false) {
             return "not watching".into();
         }
-        let agents: Vec<&AgentRow> = self
+        let watched = self
             .live()
-            .filter(|r| Kind::of(r) != Kind::Sleeping)
-            .collect();
-        let watched = agents.iter().filter(|r| !r.qass_skip).count();
-        format!("watching {watched} of {}", agents.len())
+            .filter(|r| Kind::of(r) != Kind::Sleeping && !r.qass_skip)
+            .count();
+        format!("watching {}", count(watched, "agent"))
     }
 
     /// After a new agent list, card read or switch read at `now` (the window's clock): the
@@ -2179,9 +2179,9 @@ pub(crate) mod tests {
     #[test]
     fn qass_pill_says_running_watching_and_the_count() {
         let mut m = fixture();
-        assert_eq!(m.qass_line(), "watching 6 of 6");
+        assert_eq!(m.qass_line(), "watching 6 agents");
         m.rows[0].qass_skip = true;
-        assert_eq!(m.qass_line(), "watching 5 of 6");
+        assert_eq!(m.qass_line(), "watching 5 agents");
         m.qass_watch = Some(false);
         assert_eq!(m.qass_line(), "not watching");
         // The one rule a qass card's hand-off shares with an agent's question.

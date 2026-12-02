@@ -1569,9 +1569,8 @@ fn the_local_daemon_down_offers_start_and_no_remote_retry(cx: &mut TestAppContex
 }
 
 /// Every control at the column's top takes the ring: from the window's own focus, Tab once
-/// reaches the fold toggle, twice qass (its agent page), three times Home, four times New
-/// agent, five times the Inbox, then its fold and its first rows, then the Board and Schedules, each focused
-/// with a key as the last input (what
+/// reaches the fold toggle, twice qass (its agent page), three times Go to, then the tabs Home,
+/// Inbox, Board and Schedules, then New agent, each focused with a key as the last input (what
 /// `focus_visible` draws the ring on), and Space presses the one that has it.
 #[gpui::test]
 fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
@@ -1600,11 +1599,10 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
     };
     for (tabs, link, from) in [
         (2, Page::Session(9), Page::Inbox),
-        (3, Page::Home, Page::Inbox),
+        (4, Page::Home, Page::Inbox),
         (5, Page::Inbox, Page::Settings),
-        // The Inbox's fold (6) and its one waiting row (7) come before the Board.
-        (8, Page::Board, Page::Inbox),
-        (9, Page::Schedules, Page::Inbox),
+        (6, Page::Board, Page::Inbox),
+        (7, Page::Schedules, Page::Inbox),
     ] {
         vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(from, window, cx)));
         vcx.run_until_parked();
@@ -1637,17 +1635,17 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
     // New agent: Space opens its sheet.
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
     vcx.run_until_parked();
-    press(&mut vcx, 4, "New agent");
+    press(&mut vcx, 8, "New agent");
     assert!(
         desk.read_with(&vcx, |d, _| d.sheet.is_some()),
         "New agent opens"
     );
     vcx.simulate_keystrokes("escape");
-    // The Inbox's fold: Space folds its first rows.
+    // Go to: Space asks for the palette.
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
     vcx.run_until_parked();
-    press(&mut vcx, 6, "the Inbox's fold");
-    assert!(desk.read_with(&vcx, |d, _| !d.inbox_open), "folded");
+    press(&mut vcx, 3, "Go to");
+    assert!(desk.read_with(&vcx, |d, _| d.palette_open), "Go to asked");
     // Further down, the order switch, the filter and each heading's controls are Tab stops:
     // Tab reaches acme-web's `...`, and Space opens its menu.
     let more = desk
@@ -1668,7 +1666,7 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
         "Space opens the menu"
     );
     vcx.simulate_keystrokes("escape");
-    // In order after Schedules (9): the order switch (10), the strip's + (11), then the state
+    // In order after New agent (8): the order switch (9), the strip's + (10), then the state
     // tabs some agent is in, the computers' headings and each space's fold and +. Each by Tab
     // from the window, each pressed with Space.
     let reset = |vcx: &mut VisualTestContext| {
@@ -1681,27 +1679,26 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
                 d.side_filter = crate::state::StateTab::All;
                 d.folds.clear();
                 d.machine_folds.clear();
-                d.inbox_open = true;
                 d.open(Page::Inbox, window, cx);
             })
         });
         vcx.run_until_parked();
     };
     reset(&mut vcx);
-    press(&mut vcx, 10, "the order switch");
+    press(&mut vcx, 9, "the order switch");
     assert_eq!(
         desk.read_with(&vcx, |d, _| d.side_view),
         crate::state::SideView::Priority
     );
     reset(&mut vcx);
-    press(&mut vcx, 11, "the strip's +");
+    press(&mut vcx, 10, "the strip's +");
     assert_eq!(
         desk.read_with(&vcx, |d, _| d.space_edit.as_ref().map(|e| e.target)),
         Some(crate::column::EditFor::New)
     );
     // Further on, by as many Tabs as it takes: the Working tab, acme-web's fold, its +.
     let mut found = (false, false, false);
-    for n in 12..40 {
+    for n in 11..40 {
         reset(&mut vcx);
         press(&mut vcx, n, "a column control");
         let (filter, fold, sheet) = desk.read_with(&vcx, |d, _| {
@@ -6503,33 +6500,34 @@ fn listed_with(name: &str, waiting: bool) -> ControlResponse {
     }
 }
 
-/// The column's top, in order: the corner's fold toggle, qass, New agent, Inbox, Board and
-/// Schedules. No wordmark and no gear in the column: Settings is the band's.
+/// The column's top, in order down: the corner's fold toggle, qass, Go to, the page tabs, New
+/// agent, the Agents strip; the tabs Home, Inbox, Board and Schedules side by side on one row.
+/// No small Inbox list, no wordmark and no gear in the column: Settings is the band's.
 #[gpui::test]
-fn the_column_head_is_qass_new_agent_inbox_board_schedules(cx: &mut TestAppContext) {
+fn the_column_head_is_qass_go_to_tabs_new_agent(cx: &mut TestAppContext) {
     let (_desk, mut vcx, _rx) = open(cx);
-    let order = [
-        "side-toggle",
-        "nav-qass",
-        "new-work",
-        "nav-inbox",
-        "nav-board",
-        "nav-schedules",
-    ];
     let side = vcx.debug_bounds("sidebar").expect("the column");
-    let at: Vec<_> = order
-        .iter()
-        .map(|s| {
-            vcx.debug_bounds(s)
-                .unwrap_or_else(|| panic!("{s} is not drawn"))
-                .origin
-        })
-        .collect();
+    let at = |vcx: &mut VisualTestContext, s: &'static str| {
+        vcx.debug_bounds(s)
+            .unwrap_or_else(|| panic!("{s} is not drawn"))
+            .origin
+    };
+    let down = ["side-toggle", "nav-qass", "goto", "nav-home", "new-work"];
+    let ys: Vec<_> = down.iter().map(|s| at(&mut vcx, s)).collect();
+    assert!(ys.windows(2).all(|w| w[0].y < w[1].y), "{down:?} at {ys:?}");
+    let tabs = ["nav-home", "nav-inbox", "nav-board", "nav-schedules"];
+    let xs: Vec<_> = tabs.iter().map(|s| at(&mut vcx, s)).collect();
     assert!(
-        at.windows(2).all(|w| w[0].y < w[1].y),
-        "{order:?} at {at:?}"
+        xs.windows(2).all(|w| w[0].y == w[1].y && w[0].x < w[1].x),
+        "{tabs:?} side by side at {xs:?}"
     );
-    assert!(at.iter().all(|p| side.contains(p)), "all in the column");
+    assert!(
+        ys.iter().chain(&xs).all(|p| side.contains(p)),
+        "all in the column"
+    );
+    for gone in ["side-inbox", "side-inbox-fold", "side-item-agent-2"] {
+        assert!(vcx.debug_bounds(gone).is_none(), "{gone} is gone");
+    }
     assert!(vcx.debug_bounds("nav-settings").is_none(), "no gear link");
     let gear = vcx.debug_bounds("band-settings").expect("the band's gear");
     assert!(
@@ -6931,47 +6929,101 @@ fn reduce_motion_stills_the_marks_and_their_clock(cx: &mut TestAppContext) {
     assert!(desk.read_with(&vcx, |d, _| d.animating()), "moving again");
 }
 
-/// qass's line is said in words a screen reader reads right: "idle 23 minutes, claude", where
-/// the column draws "idle 23m, claude".
+/// qass's block at the column's top opens qass's page, says what qass does, and says "asks you
+/// N" only while qass's own cards wait: an agent's card is not qass's ask.
 #[gpui::test]
-fn the_qass_row_says_its_age_in_words(cx: &mut TestAppContext) {
+fn the_qass_block_opens_qass_and_says_when_it_asks(cx: &mut TestAppContext) {
     let (desk, mut vcx, _rx) = open(cx);
-    desk.update(&mut vcx, |d, _| {
-        let at = d.now - 23 * 60;
-        for r in d.model.rows.iter_mut().filter(|r| r.terminal == 9) {
-            r.state = "idle".into();
-            r.status = Some("idle".into());
-            r.last_active_at_unix = Some(at);
-        }
+    assert!(vcx.debug_bounds("qass-line").is_some(), "what qass does");
+    assert!(vcx.debug_bounds("qass-asks").is_none(), "no card of qass's");
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q1", 1, "open")];
+        cx.notify();
     });
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("qass-asks").is_none(),
+        "an agent's card is not qass's"
+    );
+    let mut card = tab_card("E5", 0, "open");
+    card.terminal = None;
+    desk.update(&mut vcx, |d, cx| {
+        d.asks.push(card);
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("qass-asks").is_some(), "asks you 1");
+    assert_eq!(desk.read_with(&vcx, |d, _| Desk::qass_asks(&d.inbox())), 1);
+    // Enter on the focused block opens it, as a click does (on the key's release).
+    vcx.simulate_keystrokes("tab tab enter");
+    vcx.update(|window, cx| {
+        window.dispatch_event(
+            gpui::PlatformInput::KeyUp(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("enter").expect("enter"),
+            }),
+            cx,
+        );
+    });
+    vcx.run_until_parked();
     assert_eq!(
-        desk.read_with(&vcx, |d, _| d.qass_note()),
-        (
-            "idle 23m, claude".to_string(),
-            "idle 23 minutes, claude".to_string()
-        )
+        desk.read_with(&vcx, |d, _| d.page),
+        Page::Session(9),
+        "Enter"
+    );
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
+    vcx.run_until_parked();
+    click_on(&mut vcx, "nav-qass");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(9));
+    assert!(
+        desk.read_with(&vcx, |d, _| d.nav_on(Page::Qass)),
+        "selected"
     );
 }
 
-/// The mark's ring on qass's avatar is drawn only on the column's own ground: not on the row
-/// of the page on screen. And qass not running still wears its agent's face.
+/// The four tabs open their pages, and the one on screen is the selected one; the Inbox's
+/// carries the count of what waits.
 #[gpui::test]
-fn the_avatar_ring_is_only_on_the_columns_ground(cx: &mut TestAppContext) {
+fn the_page_tabs_open_their_pages(cx: &mut TestAppContext) {
     let (desk, mut vcx, _rx) = open(cx);
-    assert!(vcx.debug_bounds("qass-ring").is_some(), "on the Inbox");
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Qass, window, cx)));
+    assert!(vcx.debug_bounds("nav-inbox-count").is_some(), "1 waits");
+    let pages = [
+        ("nav-home", Page::Home),
+        ("nav-board", Page::Board),
+        ("nav-schedules", Page::Schedules),
+        ("nav-inbox", Page::Inbox),
+    ];
+    for (tab, page) in pages {
+        click_on(&mut vcx, tab);
+        assert_eq!(desk.read_with(&vcx, |d, _| d.page), page, "{tab}");
+        let on: Vec<Page> = desk.read_with(&vcx, |d, _| {
+            pages
+                .iter()
+                .map(|(_, p)| *p)
+                .filter(|p| d.nav_on(*p))
+                .collect()
+        });
+        assert_eq!(on, vec![page], "{tab} is the one selected");
+    }
+}
+
+/// Cmd-K asks for Go to from any page, the terminal never hearing it; so does a click on the
+/// column's Go to field.
+#[gpui::test]
+fn cmd_k_and_the_go_to_field_ask_for_the_palette(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(1), window, cx)));
     vcx.run_until_parked();
+    sent(&mut rx);
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    assert!(desk.read_with(&vcx, |d, _| d.palette_open), "Cmd-K");
     assert!(
-        desk.read_with(&vcx, |d, _| d.nav_on(Page::Qass)),
-        "qass's row is the current one"
+        !sent(&mut rx).iter().any(|u| matches!(u, Up::Input(..))),
+        "the terminal never hears it"
     );
-    assert!(vcx.debug_bounds("qass-ring").is_none(), "no patch on it");
-    desk.update(&mut vcx, |d, _| d.model.rows.retain(|r| r.terminal != 9));
-    assert_eq!(
-        desk.read_with(&vcx, |d, _| d.qass_program().map(str::to_string)),
-        Some("claude".to_string()),
-        "not running: the agent it runs as"
-    );
+    desk.update(&mut vcx, |d, _| d.palette_open = false);
+    click_on(&mut vcx, "goto");
+    assert!(desk.read_with(&vcx, |d, _| d.palette_open), "the field");
 }
 
 // The desktop redesign, P2: the agent list.
@@ -7456,8 +7508,8 @@ fn the_filter_shows_one_state_and_says_how_many_are_hidden(cx: &mut TestAppConte
 }
 
 /// While the pointer is on the column, or the keys drive inside it, nothing moves: a re-sort,
-/// a new Inbox item, a space whose default would open and an agent leaving the filter all
-/// wait, the new ones counted at the foot. Off the column it settles once. A focus a click
+/// a space whose default would open and an agent leaving the filter all wait, the new ones
+/// counted at the foot; a new Inbox item is only the Inbox tab's count, which is live. Off the column it settles once. A focus a click
 /// left there holds nothing once the pointer leaves; one Tab brought there holds.
 #[gpui::test]
 fn the_list_holds_while_hovered_or_focused(cx: &mut TestAppContext) {
@@ -7485,13 +7537,13 @@ fn the_list_holds_while_hovered_or_focused(cx: &mut TestAppContext) {
         "nothing moved, api still folded"
     );
     assert!(
-        vcx.debug_bounds("side-new").is_some(),
-        "the new item is counted"
+        vcx.debug_bounds("side-new").is_none(),
+        "api is folded: nothing new on the list"
     );
     assert_eq!(
-        desk.read_with(&vcx, |d, _| d.drawn_column(&d.inbox()).inbox.len()),
-        1,
-        "the small Inbox keeps its one drawn row"
+        desk.read_with(&vcx, |d, _| d.inbox().count),
+        2,
+        "the tab counts it"
     );
     pointer_away(&mut vcx);
     let after = drawn_blocks(&desk, &vcx);
@@ -7677,46 +7729,6 @@ fn an_empty_new_space_takes_the_numbered_name_and_an_empty_rename_sends_nothing(
     );
 }
 
-/// The Inbox row folds its first rows: five at most, then "N more in the Inbox"; nothing
-/// waiting, it says so; the chevron folds it away.
-#[gpui::test]
-fn the_inbox_row_folds_its_first_rows(cx: &mut TestAppContext) {
-    let (desk, mut vcx, _rx) = open(cx);
-    assert!(vcx.debug_bounds("side-item-agent-2").is_some(), "2 waits");
-    desk.update(&mut vcx, |d, cx| {
-        d.asks = (0..6)
-            .map(|n| tab_card(&format!("Q{n}"), 3, "open"))
-            .collect();
-        cx.notify();
-    });
-    vcx.run_until_parked();
-    let shown = desk.read_with(&vcx, |d, _| d.drawn_column(&d.inbox()).inbox.len());
-    assert_eq!(shown, 5, "five at most");
-    assert!(vcx.debug_bounds("side-inbox-more").is_some(), "2 more");
-    click_on(&mut vcx, "side-inbox-fold");
-    assert!(vcx.debug_bounds("side-inbox").is_none(), "folded");
-    click_on(&mut vcx, "side-inbox-fold");
-    pointer_away(&mut vcx);
-    desk.update(&mut vcx, |d, cx| {
-        d.asks.clear();
-        cx.notify();
-    });
-    answer(
-        &desk,
-        &mut vcx,
-        listed_changed(|r| {
-            if r.terminal == 2 {
-                r.status = Some("working".into());
-                r.state = "working".into();
-            }
-        }),
-    );
-    assert!(
-        vcx.debug_bounds("side-inbox-none").is_some(),
-        "nothing waits"
-    );
-}
-
 /// The window in front again reads the spaces: one made or renamed in the TUI or on the phone
 /// has no event of its own.
 #[gpui::test]
@@ -7801,24 +7813,6 @@ fn the_menu_lets_the_keys_go_when_the_focus_leaves(cx: &mut TestAppContext) {
             .any(|u| matches!(u, Up::Input(2, b) if b == b" ")),
         "the agent got the space"
     );
-}
-
-/// Opening the small Inbox while the column is held shows its rows at once: it is his own
-/// action.
-#[gpui::test]
-fn opening_the_small_inbox_while_held_shows_its_rows(cx: &mut TestAppContext) {
-    let (_desk, mut vcx, _rx) = open(cx);
-    pointer_on_column(&mut vcx);
-    click_on(&mut vcx, "side-inbox-fold");
-    assert!(vcx.debug_bounds("side-item-agent-2").is_none(), "folded");
-    pointer_away(&mut vcx);
-    pointer_on_column(&mut vcx);
-    click_on(&mut vcx, "side-inbox-fold");
-    assert!(
-        vcx.debug_bounds("side-item-agent-2").is_some(),
-        "its row, at once"
-    );
-    assert!(vcx.debug_bounds("side-new").is_none(), "not counted as new");
 }
 
 /// Escape in the rename field gives the keys back to the space's name; in the new-space

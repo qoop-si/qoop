@@ -1,5 +1,5 @@
-//! The shell around every page: the sidebar (Inbox, qass, the spaces folded to what waits, the
-//! computers), the drag dividers that size it, the banner strip for what is wrong with the
+//! The shell around every page: the sidebar (qass, Go to, the pages, the spaces folded to what
+//! waits), the drag dividers that size it, the banner strip for what is wrong with the
 //! connection, a page's header, and the computer page.
 //!
 //! Nothing here has a fixed width but the dividers' hit area: the sidebar and a drawer are
@@ -717,40 +717,9 @@ impl Desk {
         cx.notify();
     }
 
-    /// qass's line in the column, drawn and spoken: its state, how long, and the agent it runs
-    /// while it runs and watches ("idle 23m, claude", said "idle 23 minutes, claude"); else why
-    /// not ("not running", "not watching").
-    pub(crate) fn qass_note(&self) -> (String, String) {
-        let line = self.model.qass_line();
-        let Some(row) = self
-            .model
-            .qass_row()
-            .filter(|_| line.starts_with("watching"))
-        else {
-            return (line.clone(), line);
-        };
-        let word = self.shown_kind(Entry::Live(row)).word();
-        let since = row.slept_at_unix.or(row.last_active_at_unix);
-        let ago = since.map(|at| self.now.saturating_sub(at).max(0));
-        let (mut drawn, mut spoken) = (word.to_string(), word.to_string());
-        if let Some(secs) = ago {
-            drawn = format!("{drawn} {}", state::short_span(secs));
-            spoken = format!("{spoken} {}", state::spoken_span(secs));
-        }
-        if let Some(program) = &row.program {
-            drawn = format!("{drawn}, {program}");
-            spoken = format!("{spoken}, {program}");
-        }
-        (drawn, spoken)
-    }
-
-    /// The agent qass's avatar wears: the one it runs, or while it does not run the one it
-    /// runs as (qass's own pick comes first), so its face is never a bare "?".
-    pub(crate) fn qass_program(&self) -> Option<&str> {
-        self.model
-            .qass_row()
-            .and_then(|r| r.program.as_deref())
-            .or_else(|| self.agent_names.first().map(String::as_str))
+    /// How many of qass's own cards wait on the person: what "asks you N" counts.
+    pub(crate) fn qass_asks(inbox: &Inbox) -> usize {
+        inbox.items.iter().filter(|i| i.kind.from_qass()).count()
     }
 
     /// Whether the sidebar's link to `page` is the page on screen: qass's is on its agent page too.
@@ -762,9 +731,204 @@ impl Desk {
                     .is_some_and(|q| self.page == Page::Session(q)))
     }
 
-    /// The sidebar: the corner (the window buttons' room and the fold toggle), then qass, New
-    /// agent, Inbox, Board and Schedules, the spaces folded to what waits and the agent on
-    /// screen, and the computers pinned under the list.
+    /// Go to (Cmd-K and the column's field).
+    /// ponytail: only notes the ask; the palette that answers it is drawn in a later phase.
+    pub(crate) fn open_palette(&mut self, cx: &mut Context<Self>) {
+        self.palette_open = true;
+        cx.notify();
+    }
+
+    /// qass's block at the column's top: its eye, "qass" and what it does ("watching 9 agents",
+    /// "not running", "not watching"), and "asks you N" in the Needs-you ink while its cards
+    /// wait. One click opens qass's page.
+    fn qass_block(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let line = self.model.qass_line();
+        let asks = Self::qass_asks(inbox);
+        let label = match asks {
+            0 => format!("qass, {line}"),
+            n => format!("qass, {line}, asks you {n}"),
+        };
+        ui::control("nav-qass", Role::Link, label, t)
+            .debug_selector(|| "nav-qass".to_string())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .min_h(px(52.))
+            .px(px(10.))
+            .py(px(8.))
+            .rounded(px(12.))
+            .bg(c(t.card2))
+            .text_color(c(t.t1))
+            .when(self.nav_on(Page::Qass), |d| ui::current(d, t))
+            .hover(|s| ui::paint(s, t.hover()))
+            .child(
+                div()
+                    .size(px(32.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(c(t.bg))
+                    .border_1()
+                    .border_color(ca(t.line))
+                    .child(ui::icon(Icon::Eye, 18., c(t.t1))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(13.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("qass"),
+                    )
+                    .child(
+                        div()
+                            .debug_selector(|| "qass-line".to_string())
+                            .whitespace_normal()
+                            .text_size(px(12.))
+                            .text_color(c(t.t2))
+                            .child(line),
+                    ),
+            )
+            .when(asks > 0, |d| {
+                d.child(
+                    div()
+                        .debug_selector(|| "qass-asks".to_string())
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .text_size(px(12.))
+                        .text_color(c(t.needs_text))
+                        .child(ui::mark(Kind::Status(Status::Blocked), t, 12.))
+                        .child(format!("asks you {asks}")),
+                )
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.open(Page::Qass, window, cx)))
+    }
+
+    /// The Go to field's look-alike under qass: a click opens Go to, as Cmd-K does.
+    fn go_to(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        ui::control("goto", Role::Button, "Go to, Command K", t)
+            .debug_selector(|| "goto".to_string())
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .min_h(px(34.))
+            .mt(px(6.))
+            .px(px(10.))
+            .rounded(px(8.))
+            .bg(c(t.bg))
+            .border_color(ca(t.line))
+            .text_size(px(13.5))
+            .text_color(c(t.t2))
+            .hover(|s| s.border_color(c(t.t3)))
+            .child(ui::icon(Icon::Search, 16., c(t.t2)))
+            .child(div().flex_1().min_w_0().child("Go to"))
+            .child(ui::kbd("\u{2318}K", t))
+            .on_click(cx.listener(|this, _, _, cx| this.open_palette(cx)))
+    }
+
+    /// The pages as four icon tabs side by side: Home, Inbox with what waits, Board and
+    /// Schedules; the page on screen is the selected one. Too narrow for four, they wrap whole.
+    fn page_tabs(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let tab = |id: &'static str,
+                   which: Icon,
+                   label: &'static str,
+                   page: Page,
+                   count: usize,
+                   note: Option<String>,
+                   cx: &mut Context<Self>| {
+            let mut said = match count {
+                0 => label.to_string(),
+                n => format!("{label}, {n} waiting"),
+            };
+            if let Some(note) = note {
+                said = format!("{said}, {note}");
+            }
+            let on = self.nav_on(page);
+            ui::control(id, Role::Link, said, t)
+                .debug_selector(move || id.to_string())
+                .flex_1()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(2.))
+                .px(px(4.))
+                .py(px(6.))
+                .rounded(px(10.))
+                .text_size(px(12.))
+                .text_color(c(t.t2))
+                .when(on, |d| ui::current(d, t).font_weight(FontWeight::SEMIBOLD))
+                .hover(|s| ui::paint(s, t.hover()))
+                .child(ui::icon(which, 20., c(if on { t.t1 } else { t.t2 })))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(4.))
+                        .whitespace_nowrap()
+                        .child(label)
+                        .when(count > 0, |d| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("{id}-count"))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(c(t.needs_text))
+                                    .child(count.to_string()),
+                            )
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
+        };
+        div()
+            .id("page-tabs")
+            .role(Role::Group)
+            .aria_label("Pages")
+            .flex_none()
+            .flex()
+            .flex_wrap()
+            .gap(px(2.))
+            .mt(px(6.))
+            .child(tab("nav-home", Icon::Home, "Home", Page::Home, 0, None, cx))
+            .child(tab(
+                "nav-inbox",
+                Icon::Inbox,
+                "Inbox",
+                Page::Inbox,
+                inbox.count,
+                None,
+                cx,
+            ))
+            .child(tab(
+                "nav-board",
+                Icon::Board,
+                "Board",
+                Page::Board,
+                0,
+                self.board_note(inbox),
+                cx,
+            ))
+            .child(tab(
+                "nav-schedules",
+                Icon::Clock,
+                "Schedules",
+                Page::Schedules,
+                0,
+                Some(state::schedules_line(&self.model.schedules)),
+                cx,
+            ))
+    }
+
+    /// The sidebar: the corner (the window buttons' room and the fold toggle), then qass, Go to,
+    /// the pages' tabs and New agent, then the spaces folded to what waits and the agent on
+    /// screen.
     pub(crate) fn sidebar(
         &self,
         width: f32,
@@ -772,81 +936,6 @@ impl Desk {
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let nav = |id: &'static str,
-                   lead: AnyElement,
-                   label: &'static str,
-                   page: Page,
-                   badge: usize,
-                   note: Option<String>,
-                   spoken: Option<String>,
-                   cx: &mut Context<Self>| {
-            let on = self.nav_on(page);
-            let mut said = match badge {
-                0 => label.to_string(),
-                n => format!("{label}, {n} waiting"),
-            };
-            // The note as a screen reader says it, where its drawn words are short.
-            if let Some(note) = spoken.or_else(|| note.clone()) {
-                said = format!("{said}, {note}");
-            }
-            ui::control(id, Role::Link, said, t)
-                .debug_selector(move || id.to_string())
-                .group(ui::AVATAR_ROW)
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .min_h(px(32.))
-                .px(px(10.))
-                .rounded(px(10.))
-                .text_size(px(13.5))
-                .text_color(c(t.t1))
-                .when(on, |d| ui::current(d, t))
-                .hover(|s| ui::paint(s, t.hover()))
-                .child(lead)
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .child(label)
-                        .when_some(note, |d, note| {
-                            d.child(div().text_size(px(11.5)).text_color(c(t.t2)).child(note))
-                        }),
-                )
-                .when(badge > 0, |d| {
-                    d.child(
-                        div()
-                            .min_w(px(18.))
-                            .h(px(18.))
-                            .px(px(5.))
-                            .rounded_full()
-                            .bg(c(t.needs))
-                            .text_color(c(t.badge_fg))
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .flex()
-                            .justify_center()
-                            .child(badge.to_string()),
-                    )
-                })
-                .on_click(cx.listener(move |this, _, window, cx| this.open(page, window, cx)))
-        };
-        let icon = |which: Icon| ui::icon(which, 16., c(t.t2)).into_any_element();
-        let qass = self.model.qass_row();
-        let qass_kind = qass.map_or(Kind::Status(Status::Unknown), |r| {
-            self.shown_kind(Entry::Live(r))
-        });
-        let (qass_note, qass_spoken) = self.qass_note();
-        let qass_ring = !self.nav_on(Page::Qass);
-        let qass_face = div()
-            .when(qass_ring, |d| d.debug_selector(|| "qass-ring".to_string()))
-            .child(ui::avatar(
-                self.qass_program(),
-                qass_kind,
-                20.,
-                qass_ring,
-                t,
-            ))
-            .into_any_element();
         let drawn = self.drawn_column(inbox);
         div()
             .id("sidebar")
@@ -885,26 +974,9 @@ impl Desk {
                     .on_mouse_down(MouseButton::Left, drag_window)
                     .child(self.side_toggle(t, cx)),
             )
-            .child(nav(
-                "nav-qass",
-                qass_face,
-                "qass",
-                Page::Qass,
-                0,
-                Some(qass_note),
-                Some(qass_spoken),
-                cx,
-            ))
-            .child(nav(
-                "nav-home",
-                icon(Icon::Home),
-                "Home",
-                Page::Home,
-                0,
-                None,
-                None,
-                cx,
-            ))
+            .child(self.qass_block(inbox, t, cx))
+            .child(self.go_to(t, cx))
+            .child(self.page_tabs(inbox, t, cx))
             .child(
                 ui::control("new-work", Role::Button, "New agent, Command N", t)
                     .debug_selector(|| "new-work".to_string())
@@ -912,6 +984,7 @@ impl Desk {
                     .items_center()
                     .gap(px(10.))
                     .min_h(px(32.))
+                    .mt(px(6.))
                     .px(px(10.))
                     .rounded(px(10.))
                     .text_size(px(13.5))
@@ -922,79 +995,6 @@ impl Desk {
                     .child(ui::kbd("\u{2318}N", t))
                     .on_click(cx.listener(|this, _, window, cx| this.new_work(None, window, cx))),
             )
-            // The Inbox: its chevron on the left (where the other entries have their icon) folds
-            // its first rows under it; the rest of the row opens the page.
-            .child({
-                let fold = ui::control(
-                    "side-inbox-fold",
-                    Role::Button,
-                    if self.inbox_open {
-                        "Hide the first waiting items"
-                    } else {
-                        "Show the first waiting items"
-                    },
-                    t,
-                )
-                .debug_selector(|| "side-inbox-fold".to_string())
-                .aria_expanded(self.inbox_open)
-                .size(px(20.))
-                .ml(px(-2.))
-                .mr(px(-2.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(6.))
-                .hover(|s| ui::paint(s, t.hover()))
-                .child({
-                    let chevron = ui::icon(Icon::Chevron, 12., c(t.t2));
-                    if self.inbox_open {
-                        chevron.with_transformation(gpui::Transformation::rotate(gpui::percentage(
-                            0.25,
-                        )))
-                    } else {
-                        chevron
-                    }
-                })
-                .on_click(cx.listener(|this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_small_inbox(cx);
-                }))
-                .into_any_element();
-                nav(
-                    "nav-inbox",
-                    fold,
-                    "Inbox",
-                    Page::Inbox,
-                    inbox.count,
-                    None,
-                    None,
-                    cx,
-                )
-            })
-            .when_some(self.small_inbox(&drawn, inbox, t, cx), |d, small| {
-                d.child(small)
-            })
-            .child(nav(
-                "nav-board",
-                icon(Icon::Board),
-                "Board",
-                Page::Board,
-                0,
-                self.board_note(inbox),
-                None,
-                cx,
-            ))
-            .child(nav(
-                "nav-schedules",
-                icon(Icon::Clock),
-                "Schedules",
-                Page::Schedules,
-                0,
-                Some(state::schedules_line(&self.model.schedules)),
-                None,
-                cx,
-            ))
             // The spaces scroll as one list, and a Tab stop below the fold scrolls into view;
             // the computers stay under it.
             .child(

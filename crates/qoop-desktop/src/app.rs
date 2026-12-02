@@ -150,12 +150,13 @@ pub struct Desk {
     pub(crate) own_answers: Vec<qoop_tui::inbox::OwnAnswer>,
     /// When the person's day began, for Answered today; looked up again once a day.
     pub(crate) day_start: i64,
-    /// The column: the person's own folds of spaces (over each one's default), the small
-    /// Inbox open, the order, the state filter.
+    /// The column: the person's own folds of spaces (over each one's default), the order, the
+    /// state filter.
     pub(crate) folds: BTreeMap<i64, bool>,
     /// Other computers folded under their heading in the column (open until folded).
     pub(crate) machine_folds: BTreeSet<usize>,
-    pub(crate) inbox_open: bool,
+    /// Go to (Cmd-K) asked for. ponytail: a flag only until the palette is drawn.
+    pub(crate) palette_open: bool,
     pub(crate) side_view: state::SideView,
     pub(crate) side_filter: state::StateTab,
     /// The hold: the pointer over the column, the column's focus (keys driving inside it), and
@@ -450,7 +451,7 @@ impl Desk {
             day_start: 0,
             folds: BTreeMap::new(),
             machine_folds: BTreeSet::new(),
-            inbox_open: true,
+            palette_open: false,
             side_view: Default::default(),
             side_filter: Default::default(),
             side_hovered: false,
@@ -1000,7 +1001,7 @@ impl Desk {
             return;
         }
         // The app's own chords, before any terminal or field hears them: Cmd-J the next agent
-        // that waits, Cmd-N a new agent.
+        // that waits, Cmd-N a new agent, Cmd-K Go to.
         if k.modifiers.platform && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
             match k.key.as_str() {
                 // Taken either way (the terminal never hears them); they act only with no sheet
@@ -1015,6 +1016,13 @@ impl Desk {
                 "n" => {
                     if !self.schedule_sheet_open() {
                         self.new_work(None, window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "k" => {
+                    if self.sheet.is_none() && !self.schedule_sheet_open() {
+                        self.open_palette(cx);
                     }
                     cx.stop_propagation();
                     return;

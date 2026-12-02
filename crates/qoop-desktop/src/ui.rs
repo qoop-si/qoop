@@ -35,6 +35,8 @@ pub enum Icon {
     Panel,
     /// The Board's entry: three columns.
     Board,
+    /// The Inbox's tab: a tray.
+    Inbox,
     /// A space heading's menu: three dots.
     More,
 }
@@ -44,6 +46,7 @@ impl Icon {
         match self {
             Icon::Panel => "icons/panel.svg",
             Icon::Board => "icons/board.svg",
+            Icon::Inbox => "icons/inbox.svg",
             Icon::More => "icons/more.svg",
             Icon::Home => "icons/home.svg",
             Icon::Clock => "icons/clock.svg",
@@ -88,6 +91,9 @@ impl Icon {
             "icons/more.svg" => r#"<path d="M6 12h.01M12 12h.01M18 12h.01" stroke-width="2.6"/>"#,
             "icons/board.svg" => {
                 r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><path d="M9.2 4.5v15M14.8 4.5v15"/>"#
+            }
+            "icons/inbox.svg" => {
+                r#"<path d="M4 13.5l2.2-7.1a1.5 1.5 0 0 1 1.4-1.1h8.8a1.5 1.5 0 0 1 1.4 1.1l2.2 7.1V18a1.5 1.5 0 0 1-1.5 1.5h-13A1.5 1.5 0 0 1 4 18z"/><path d="M4 13.5h4.5l1 2h5l1-2H20"/>"#
             }
             _ => return None,
         })
