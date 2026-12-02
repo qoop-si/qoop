@@ -1043,9 +1043,12 @@ impl Desk {
     }
 
     /// An agent row's name to a screen reader: its title, agent, space and state in words, the
-    /// age the row draws said as words ("22 minutes", never "22m"), and qass's cards on it.
+    /// age the row draws said as words ("22 minutes", never "22m"), and qass's cards on it. A
+    /// row of a computer not reached says "as of 18:14" in place of its age, as it is drawn.
     pub(crate) fn row_name(&self, entry: Entry<'_>, inbox: &Inbox) -> String {
-        let spoken = self.side_secs(entry, inbox).map(state::spoken_span);
+        let spoken = self
+            .as_of(entry.workspace())
+            .or_else(|| self.side_secs(entry, inbox).map(state::spoken_span));
         let label = self.model.row_label_aged(entry, spoken);
         let handed = matches!(entry, Entry::Live(r) if self.model.with_qass(r));
         let cards = self.cards_of(entry.terminal(), entry.workspace()).len();

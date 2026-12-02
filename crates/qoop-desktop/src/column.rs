@@ -58,6 +58,38 @@ impl Drawn {
     }
 }
 
+/// What each space holds, counted once per draw of the column: its agents' states, each with
+/// whether it is on the filter's list, and its shells, and each agent by its terminal. A
+/// computer holds what its spaces do.
+#[derive(Default)]
+pub(crate) struct Tally<'a> {
+    by_terminal: HashMap<u32, Entry<'a>>,
+    agents: HashMap<i64, Vec<(Kind, bool)>>,
+    shells: HashMap<i64, usize>,
+}
+
+impl Tally<'_> {
+    fn of_space(&self, space: i64) -> &[(Kind, bool)] {
+        self.agents.get(&space).map_or(&[], Vec::as_slice)
+    }
+
+    fn shells_of(&self, space: i64) -> usize {
+        self.shells.get(&space).copied().unwrap_or(0)
+    }
+
+    /// Computer `m`'s agents and shells.
+    fn machine(&self, m: usize) -> (usize, usize) {
+        let on = |space: &&i64| state::machine_of(**space) == m;
+        let agents = self
+            .agents
+            .iter()
+            .filter(|(s, _)| on(s))
+            .map(|(_, a)| a.len());
+        let shells = self.shells.iter().filter(|(s, _)| on(s)).map(|(_, n)| *n);
+        (agents.sum(), shells.sum())
+    }
+}
+
 /// What a space field writes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EditFor {
@@ -728,8 +760,7 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let agents = self.model.agents();
-        let by_terminal: HashMap<u32, Entry<'_>> =
-            agents.iter().map(|e| (e.terminal(), *e)).collect();
+        let tally = self.tally_of(&agents);
         let tab = self.side_filter;
         let shown = agents.iter().filter(|e| state::in_filter(e, tab)).count();
         let fresh = self.held_back(drawn, inbox);
@@ -782,15 +813,16 @@ impl Desk {
                     .blocks
                     .iter()
                     .filter(|b| b.space.is_none())
-                    .map(|b| self.block(b, drawn, &by_terminal, inbox, t, cx))
+                    .map(|b| self.block(b, drawn, &tally, inbox, t, cx))
                     .collect();
                 for m in machines {
                     if headed {
-                        out.push(self.machine_heading(m, t, cx));
+                        out.push(self.machine_heading(m, &tally, t, cx));
                     }
-                    // A computer not reached keeps what the window last listed of it, greyed;
-                    // one the window never reached has nothing listed to keep.
-                    if self.machine_folds.contains(&m)
+                    // Only a heading drawn can fold, or open again, its computer. A computer not
+                    // reached keeps what the window last listed of it, greyed; one the window
+                    // never reached has nothing listed to keep.
+                    if headed && self.machine_folds.contains(&m)
                         || self.machine_state(m) == state::MachineState::NeverReached
                     {
                         continue;
@@ -800,7 +832,7 @@ impl Desk {
                         .iter()
                         .filter(|b| b.space.is_some() && b.machine == m)
                     {
-                        out.push(self.block(b, drawn, &by_terminal, inbox, t, cx));
+                        out.push(self.block(b, drawn, &tally, inbox, t, cx));
                     }
                 }
                 out
@@ -1009,14 +1041,9 @@ impl Desk {
 
     /// What computer `m`'s heading says after its name, and the line under it: "7 agents,
     /// 2 shells"; "not reached" and "since 15:16, ssh: ..." while it is not reached.
-    pub(crate) fn machine_words(&self, m: usize) -> (String, Option<String>) {
-        let agents = self
-            .model
-            .agents()
-            .iter()
-            .filter(|e| state::machine_of(e.workspace()) == m)
-            .count();
-        let holds = state::holds(agents, self.model.shells(|w| state::machine_of(w) == m));
+    pub(crate) fn machine_words(&self, m: usize, tally: &Tally) -> (String, Option<String>) {
+        let (agents, shells) = tally.machine(m);
+        let holds = state::holds(agents, shells);
         let reach = self.machine_state(m);
         let words = match reach {
             _ if state::unreached(reach) => "not reached".to_string(),
@@ -1035,12 +1062,18 @@ impl Desk {
     /// A computer's heading over its spaces: its chevron, name, and what it holds ("7 agents,
     /// 2 shells"), a click folds or opens its spaces. One not reached reads "not reached",
     /// greyed, with Retry beside it and, under it, since when and why.
-    fn machine_heading(&self, m: usize, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    fn machine_heading(
+        &self,
+        m: usize,
+        tally: &Tally,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let name = state::machines(&self.model.spaces)
             .into_iter()
             .find(|(n, _, _)| *n == m)
             .map_or_else(|| format!("computer {m}"), |(_, name, _)| name);
-        let (words, below) = self.machine_words(m);
+        let (words, below) = self.machine_words(m, tally);
         let reach = self.machine_state(m);
         let away = state::unreached(reach);
         // This Mac is retried by starting qoop (the banner's), and another computer behind it
@@ -1098,7 +1131,9 @@ impl Desk {
                         ))
                         .child(
                             div()
-                                .flex_none()
+                                .debug_selector(move || format!("side-machine-name-{m}"))
+                                .min_w_0()
+                                .whitespace_normal()
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(c(ink))
@@ -1157,7 +1192,7 @@ impl Desk {
         &self,
         block: &Block,
         drawn: &Drawn,
-        by_terminal: &HashMap<u32, Entry<'_>>,
+        tally: &Tally,
         inbox: &Inbox,
         t: &Theme,
         cx: &mut Context<Self>,
@@ -1165,7 +1200,8 @@ impl Desk {
         let rows = div().flex().flex_col().gap(px(1.)).when(block.open, |d| {
             d.children(block.rows.iter().map(|terminal| {
                 let title = drawn.titles.get(terminal).cloned();
-                match by_terminal
+                match tally
+                    .by_terminal
                     .get(terminal)
                     .filter(|e| state::in_filter(e, self.side_filter))
                 {
@@ -1175,7 +1211,7 @@ impl Desk {
                     None => left_row(
                         format!("tree-row-{terminal}"),
                         title.unwrap_or_else(|| format!("tab {terminal}")),
-                        self.left_word(by_terminal.get(terminal).copied()),
+                        self.left_word(tally.by_terminal.get(terminal).copied()),
                         t,
                     ),
                 }
@@ -1188,7 +1224,7 @@ impl Desk {
             .id(("side-group", space as u64))
             .flex()
             .flex_col()
-            .child(self.heading(space, block, by_terminal, t, cx))
+            .child(self.heading(space, block, tally, t, cx))
             .child(rows)
             .into_any_element()
     }
@@ -1198,24 +1234,18 @@ impl Desk {
         &self,
         space: i64,
         block: &Block,
-        by_terminal: &HashMap<u32, Entry<'_>>,
+        tally: &Tally,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let row = self.model.space(space);
-        let total = by_terminal
-            .values()
-            .filter(|e| e.workspace() == space)
-            .count();
-        let matches = by_terminal
-            .values()
-            .filter(|e| e.workspace() == space && state::in_filter(e, self.side_filter))
-            .count();
+        let of_space = tally.of_space(space);
+        let matches = of_space.iter().filter(|(_, on)| *on).count();
         let as_of = self.as_of(space);
         // Off the filter, or of a computer not reached: greyed.
         let quiet = self.side_filter != StateTab::All && matches == 0 || as_of.is_some();
-        let counted = self.heading_words(space, block.open, quiet, t);
-        let holds = state::holds(total, self.model.shells(|w| w == space));
+        let counted = self.heading_words(space, block.open, quiet, tally, t);
+        let holds = state::holds(of_space.len(), tally.shells_of(space));
         let said = match &as_of {
             Some(when) => format!("{holds}, {when}"),
             None => holds,
@@ -1440,25 +1470,22 @@ impl Desk {
     /// shells ("1 failed", "1 working"; "2 shells"; "no agents"); filtered, its count on the
     /// filter's list ("1 of 3", "none working"). A space of a computer not reached ends "as of
     /// 15:16" (open, only that), and wears no state's ink.
-    pub(crate) fn heading_parts(&self, space: i64, open: bool) -> Vec<(String, Option<Kind>)> {
-        let agents = self.model.agents();
-        let of_space: Vec<Entry<'_>> = agents
-            .iter()
-            .copied()
-            .filter(|e| e.workspace() == space)
-            .collect();
+    pub(crate) fn heading_parts(
+        &self,
+        space: i64,
+        open: bool,
+        tally: &Tally,
+    ) -> Vec<(String, Option<Kind>)> {
+        let of_space = tally.of_space(space);
         let total = of_space.len();
-        let matches = of_space
-            .iter()
-            .filter(|e| state::in_filter(e, self.side_filter))
-            .count();
+        let matches = of_space.iter().filter(|(_, on)| *on).count();
         let as_of = self.as_of(space);
         // The computer is the heading above: not repeated here.
         let mut parts = match (self.side_filter, open) {
             (StateTab::All, true) if as_of.is_some() => Vec::new(),
             (StateTab::All, false) => {
-                let mut parts = state_words(&of_space);
-                let shells = self.model.shells(|w| w == space);
+                let mut parts = state_words(of_space.iter().map(|(kind, _)| *kind));
+                let shells = tally.shells_of(space);
                 if shells > 0 {
                     parts.push((state::count(shells, "shell"), None));
                 }
@@ -1476,10 +1503,33 @@ impl Desk {
         parts
     }
 
+    /// What each space holds, from `agents` ([`state::Model::agents`]), for one draw.
+    pub(crate) fn tally_of<'a>(&'a self, agents: &[Entry<'a>]) -> Tally<'a> {
+        let mut tally = Tally {
+            by_terminal: agents.iter().map(|e| (e.terminal(), *e)).collect(),
+            agents: HashMap::new(),
+            shells: self.model.shells(agents),
+        };
+        for e in agents {
+            tally
+                .agents
+                .entry(e.workspace())
+                .or_default()
+                .push((e.kind(), state::in_filter(e, self.side_filter)));
+        }
+        tally
+    }
+
+    /// [`Self::tally_of`] the agents listed now.
+    #[cfg(test)]
+    pub(crate) fn tally(&self) -> Tally<'_> {
+        self.tally_of(&self.model.agents())
+    }
+
     /// [`Self::heading_parts`] as one line: "1 failed, 1 working".
     #[cfg(test)]
     pub(crate) fn heading_count(&self, space: i64, open: bool) -> String {
-        self.heading_parts(space, open)
+        self.heading_parts(space, open, &self.tally())
             .into_iter()
             .map(|(words, _)| words)
             .collect::<Vec<_>>()
@@ -1488,10 +1538,17 @@ impl Desk {
 
     /// [`Self::heading_parts`] drawn: each state's words in its ink, the rest in the heading's
     /// own (greyed when `quiet`).
-    fn heading_words(&self, space: i64, open: bool, quiet: bool, t: &Theme) -> gpui::StyledText {
+    fn heading_words(
+        &self,
+        space: i64,
+        open: bool,
+        quiet: bool,
+        tally: &Tally,
+        t: &Theme,
+    ) -> gpui::StyledText {
         let mut text = String::new();
         let mut inks = Vec::new();
-        for (words, kind) in self.heading_parts(space, open) {
+        for (words, kind) in self.heading_parts(space, open, tally) {
             if !text.is_empty() {
                 text.push_str(", ");
             }
@@ -1711,8 +1768,8 @@ pub(crate) fn count_words(tab: StateTab, matches: usize, total: usize) -> String
 
 /// A folded space's agents by state, the states that want a person first: "1 failed",
 /// "1 working", each with its state for its ink.
-fn state_words(entries: &[Entry<'_>]) -> Vec<(String, Option<Kind>)> {
-    let mut kinds: Vec<Kind> = entries.iter().map(|e| e.kind()).collect();
+fn state_words(kinds: impl Iterator<Item = Kind>) -> Vec<(String, Option<Kind>)> {
+    let mut kinds: Vec<Kind> = kinds.collect();
     kinds.sort_by_key(|k| k.rank());
     let mut counted: Vec<(&str, Kind, usize)> = Vec::new();
     for kind in kinds {
