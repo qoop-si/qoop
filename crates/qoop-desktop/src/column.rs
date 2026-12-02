@@ -1,6 +1,5 @@
-//! The column's lists under its head: the small Inbox that folds under the Inbox row, the
-//! Agents strip (Spaces or Priority, and a new space), the state filter, and the spaces with
-//! their agents, newest first.
+//! The column's lists under its head: the Agents strip (Spaces or Priority, and a new space),
+//! the state filter, and the spaces with their agents, newest first.
 //!
 //! The hold: while the pointer is over the column, or the keyboard drives inside it, the rows
 //! drawn stay where they are. Only the person's own changes (a fold, a rename, a new space, an
@@ -23,7 +22,7 @@ use qoop_tui::inbox::Inbox;
 use crate::app::{Desk, Page};
 use crate::field::Field;
 use crate::link;
-use crate::state::{self, Entry, Kind, SideView, Slot, StateTab};
+use crate::state::{self, Entry, Kind, SideView, StateTab};
 use crate::theme::{Theme, c, ca};
 use crate::ui::{self, Icon};
 
@@ -48,8 +47,6 @@ pub struct Block {
 /// does nothing; a row's own state (its mark, age and word) is always the live one.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Drawn {
-    /// The small Inbox's rows.
-    pub inbox: Vec<Slot>,
     pub blocks: Vec<Block>,
     /// Each agent row's title as drawn: one renamed elsewhere keeps it while held.
     pub titles: HashMap<u32, String>,
@@ -203,20 +200,7 @@ impl Desk {
                 }
             }
         }
-        Drawn {
-            inbox: if self.inbox_open {
-                inbox
-                    .items
-                    .iter()
-                    .take(qoop_tui::sidebar::INBOX_ROWS)
-                    .map(|i| i.slot.clone())
-                    .collect()
-            } else {
-                Vec::new()
-            },
-            blocks,
-            titles,
-        }
+        Drawn { blocks, titles }
     }
 
     /// What the column draws: the held rows while held, else the live ones.
@@ -296,19 +280,6 @@ impl Desk {
                         held.titles.insert(*t, title.clone());
                     }
                 }
-            }
-        }
-        cx.notify();
-    }
-
-    /// The person opens or folds the small Inbox: at once, in the held rows too.
-    pub(crate) fn toggle_small_inbox(&mut self, cx: &mut Context<Self>) {
-        self.inbox_open = !self.inbox_open;
-        if self.held.is_some() {
-            let inbox = self.inbox();
-            let now = self.live_column(&inbox).inbox;
-            if let Some(held) = self.held.as_mut() {
-                held.inbox = now;
             }
         }
         cx.notify();
@@ -733,164 +704,6 @@ impl Desk {
         true
     }
 
-    /// The small Inbox under the Inbox row while it is open: its first rows (the question,
-    /// then the space and title, then the age), "N more in the Inbox", or that nothing waits.
-    pub(crate) fn small_inbox(
-        &self,
-        drawn: &Drawn,
-        inbox: &Inbox,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        if !self.inbox_open {
-            return None;
-        }
-        let quiet = |text: String| {
-            div()
-                .px(px(10.))
-                .py(px(4.))
-                .text_size(px(12.5))
-                .text_color(c(t.t2))
-                .child(text)
-        };
-        let body: AnyElement = if !self.listed {
-            div().child(crate::inbox::skeleton(0, t)).into_any_element()
-        } else if drawn.inbox.is_empty() && inbox.items.is_empty() {
-            quiet("Nothing waits on you.".into())
-                .id("side-inbox-none")
-                .debug_selector(|| "side-inbox-none".to_string())
-                .into_any_element()
-        } else {
-            let more = inbox
-                .items
-                .len()
-                .saturating_sub(qoop_tui::sidebar::INBOX_ROWS);
-            div()
-                .flex()
-                .flex_col()
-                .children(
-                    drawn
-                        .inbox
-                        .iter()
-                        .enumerate()
-                        .map(|(n, slot)| self.small_item(n, slot, inbox, t, cx)),
-                )
-                .when(more > 0, |d| {
-                    d.child(
-                        ui::link_button("side-inbox-more", &format!("{more} more in the Inbox"), t)
-                            .debug_selector(|| "side-inbox-more".to_string())
-                            .ml(px(10.))
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open(Page::Inbox, window, cx)
-                            })),
-                    )
-                })
-                .into_any_element()
-        };
-        Some(
-            div()
-                .id("side-inbox")
-                .debug_selector(|| "side-inbox".to_string())
-                .role(Role::List)
-                .aria_label("Waiting on you")
-                .pl(px(18.))
-                .pb(px(4.))
-                .child(body)
-                .into_any_element(),
-        )
-    }
-
-    /// One row of the small Inbox: a click opens its card in the Inbox.
-    fn small_item(
-        &self,
-        n: usize,
-        slot: &Slot,
-        inbox: &Inbox,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let key = match slot {
-            Slot::Agent(t) => format!("agent-{t}"),
-            Slot::Card(id) => format!("card-{id}"),
-        };
-        let selector = format!("side-item-{key}");
-        let Some(item) = inbox.items.iter().find(|i| &i.slot == slot) else {
-            // Answered while held: in place, dimmed, not a link.
-            return div()
-                .debug_selector(move || selector)
-                .px(px(10.))
-                .py(px(3.))
-                .text_size(px(12.5))
-                .text_color(c(t.t2))
-                .child("Answered")
-                .into_any_element();
-        };
-        let question = self.item_question(item);
-        let row = item.terminal.and_then(|t| self.model.row(t));
-        let who = row.map_or_else(
-            || "qass".to_string(),
-            |r| match self.model.space(r.workspace) {
-                Some(w) => format!("{} {}", state::short_space(w), state::title_of(r)),
-                None => state::title_of(r),
-            },
-        );
-        let ago = item.since.map(|at| self.now.saturating_sub(at).max(0));
-        let label = match ago {
-            Some(secs) => format!("{who} asks: {question}, {}", state::spoken_span(secs)),
-            None => format!("{who} asks: {question}"),
-        };
-        let at = n;
-        let open_slot = slot.clone();
-        ui::control(ElementId::from(selector.clone()), Role::Link, label, t)
-            .debug_selector(move || selector)
-            .group(ui::AVATAR_ROW)
-            .flex()
-            .items_start()
-            .gap(px(8.))
-            .px(px(8.))
-            .py(px(3.))
-            .rounded(px(8.))
-            .text_size(px(12.5))
-            .hover(|s| ui::paint(s, t.hover()))
-            .child(div().pt(px(2.)).child(ui::avatar(
-                row.and_then(|r| r.program.as_deref()).or(Some("qass")),
-                Kind::Status(qoop_domain::status::Status::Blocked),
-                18.,
-                true,
-                t,
-            )))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().truncate().text_color(c(t.ink)).child(question))
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.5))
-                            .text_color(c(t.t2))
-                            .child(who),
-                    ),
-            )
-            .when_some(ago, |d, secs| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.5))
-                        .text_color(c(t.t2))
-                        .child(state::short_span(secs)),
-                )
-            })
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.inbox_filter = crate::inbox::Filter::All;
-                this.set_cursor(open_slot.clone(), at);
-                this.open(Page::Inbox, window, cx);
-            }))
-            .into_any_element()
-    }
-
     /// The Agents strip, the filter, the new-space field, the list and its foot.
     pub(crate) fn agent_list(
         &self,
@@ -914,11 +727,6 @@ impl Desk {
                 .flat_map(|b| b.rows.iter())
                 .filter(|t| !drawn.has_row(**t))
                 .count()
-                + live
-                    .inbox
-                    .iter()
-                    .filter(|s| !drawn.inbox.contains(s))
-                    .count()
         } else {
             0
         };
