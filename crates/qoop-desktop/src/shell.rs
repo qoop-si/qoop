@@ -731,26 +731,17 @@ impl Desk {
                     .is_some_and(|q| self.page == Page::Session(q)))
     }
 
-    /// Go to (Cmd-K and the column's field).
-    /// ponytail: only notes the ask; the palette that answers it is drawn in a later phase.
-    pub(crate) fn open_palette(&mut self, cx: &mut Context<Self>) {
-        self.palette_open = true;
-        cx.notify();
-    }
-
     /// qass's block at the column's top: its eye, "qass" and what it does ("watching 9 agents",
     /// "not running", "not watching"), and "asks you N" in the Needs-you ink while its cards
-    /// wait. One click opens qass's page.
+    /// wait. A click on the block opens qass's page; "asks you N" is a button of its own that
+    /// opens the Inbox on qass's cards (From qass).
     fn qass_block(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let line = self.model.qass_line();
         let asks = Self::qass_asks(inbox);
-        let label = match asks {
-            0 => format!("qass, {line}"),
-            n => format!("qass, {line}, asks you {n}"),
-        };
-        ui::control("nav-qass", Role::Link, label, t)
+        let block = ui::control("nav-qass", Role::Link, format!("qass, {line}"), t)
             .debug_selector(|| "nav-qass".to_string())
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex()
             .items_center()
             .gap(px(10.))
@@ -758,7 +749,6 @@ impl Desk {
             .px(px(10.))
             .py(px(8.))
             .rounded(px(12.))
-            .bg(c(t.card2))
             .text_color(c(t.t1))
             .when(self.nav_on(Page::Qass), |d| ui::current(d, t))
             .hover(|s| ui::paint(s, t.hover()))
@@ -796,21 +786,43 @@ impl Desk {
                             .child(line),
                     ),
             )
+            .on_click(cx.listener(|this, _, window, cx| this.open(Page::Qass, window, cx)));
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .when(asks > 0, |d| d.pr(px(6.)))
+            .rounded(px(12.))
+            .bg(c(t.card2))
+            .child(block)
             .when(asks > 0, |d| {
                 d.child(
-                    div()
-                        .debug_selector(|| "qass-asks".to_string())
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .text_size(px(12.))
-                        .text_color(c(t.needs_text))
-                        .child(ui::mark(Kind::Status(Status::Blocked), t, 12.))
-                        .child(format!("asks you {asks}")),
+                    ui::control(
+                        "qass-asks",
+                        Role::Button,
+                        format!("qass asks you {asks}, show its cards"),
+                        t,
+                    )
+                    .debug_selector(|| "qass-asks".to_string())
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .px(px(6.))
+                    .py(px(4.))
+                    .rounded(px(8.))
+                    .text_size(px(12.))
+                    .text_color(c(t.needs_text))
+                    .hover(|s| ui::paint(s, t.hover()))
+                    .child(ui::mark(Kind::Status(Status::Blocked), t, 12.))
+                    .child(format!("asks you {asks}"))
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.inbox_filter = crate::inbox::Filter::FromQass;
+                        this.open(Page::Inbox, window, cx);
+                    })),
                 )
             })
-            .on_click(cx.listener(|this, _, window, cx| this.open(Page::Qass, window, cx)))
     }
 
     /// The Go to field's look-alike under qass: a click opens Go to, as Cmd-K does.
@@ -833,7 +845,7 @@ impl Desk {
             .child(ui::icon(Icon::Search, 16., c(t.t2)))
             .child(div().flex_1().min_w_0().child("Go to"))
             .child(ui::kbd("\u{2318}K", t))
-            .on_click(cx.listener(|this, _, _, cx| this.open_palette(cx)))
+            .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
     }
 
     /// The pages as four icon tabs side by side: Home, Inbox with what waits, Board and

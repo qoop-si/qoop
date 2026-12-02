@@ -24,6 +24,8 @@ mod link;
 #[cfg(target_os = "macos")]
 mod newwork;
 #[cfg(target_os = "macos")]
+mod palette;
+#[cfg(target_os = "macos")]
 mod probe;
 #[cfg(target_os = "macos")]
 mod qass;

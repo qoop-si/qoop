@@ -5,7 +5,8 @@
 //! own terminal's), qass while it does not run, the Board, Schedules, Settings and a Computer. The prefix from `config.toml` (default
 //! `ctrl-a`) belongs to the app: `ctrl-a c` New agent, `ctrl-a i` the Inbox (and back),
 //! `ctrl-a tab` the agent that has waited longest, the prefix twice sends it to the terminal on
-//! screen. Cmd-J (next waiting) and Cmd-N (New agent) are the app's and never reach a terminal.
+//! screen. Cmd-J (next waiting), Cmd-N (New agent), Cmd-K (Go to, `palette.rs`) and Cmd-,
+//! (Settings) are the app's and never reach a terminal.
 
 use std::borrow::Cow;
 use std::cell::Cell;
@@ -155,8 +156,8 @@ pub struct Desk {
     pub(crate) folds: BTreeMap<i64, bool>,
     /// Other computers folded under their heading in the column (open until folded).
     pub(crate) machine_folds: BTreeSet<usize>,
-    /// Go to (Cmd-K) asked for. ponytail: a flag only until the palette is drawn.
-    pub(crate) palette_open: bool,
+    /// Go to (Cmd-K), while it is open.
+    pub(crate) palette: Option<crate::palette::Palette>,
     pub(crate) side_view: state::SideView,
     pub(crate) side_filter: state::StateTab,
     /// The hold: the pointer over the column, the column's focus (keys driving inside it), and
@@ -451,7 +452,7 @@ impl Desk {
             day_start: 0,
             folds: BTreeMap::new(),
             machine_folds: BTreeSet::new(),
-            palette_open: false,
+            palette: None,
             side_view: Default::default(),
             side_filter: Default::default(),
             side_hovered: false,
@@ -843,6 +844,8 @@ impl Desk {
             _ if keep => self.term.as_ref().map(|t| t.terminal),
             _ => None,
         };
+        // Go to never stays over a page it did not open on: the keys go to the new one.
+        self.palette = None;
         if self.term.as_ref().map(|t| t.terminal) != terminal {
             self.marked = None;
             self.review = None;
@@ -1001,13 +1004,15 @@ impl Desk {
             return;
         }
         // The app's own chords, before any terminal or field hears them: Cmd-J the next agent
-        // that waits, Cmd-N a new agent, Cmd-K Go to.
+        // that waits, Cmd-N a new agent, Cmd-K Go to (again: closed), Cmd-, Settings.
         if k.modifiers.platform && !k.modifiers.control && !k.modifiers.alt && !k.modifiers.shift {
+            let free = self.sheet.is_none() && !self.schedule_sheet_open();
             match k.key.as_str() {
                 // Taken either way (the terminal never hears them); they act only with no sheet
                 // open over the page.
                 "j" => {
-                    if self.sheet.is_none() && !self.schedule_sheet_open() {
+                    if free {
+                        self.close_palette(window, cx);
                         self.next_waiting(window, cx);
                     }
                     cx.stop_propagation();
@@ -1021,14 +1026,24 @@ impl Desk {
                     return;
                 }
                 "k" => {
-                    if self.sheet.is_none() && !self.schedule_sheet_open() {
-                        self.open_palette(cx);
+                    if free {
+                        self.open_palette(window, cx);
+                    }
+                    cx.stop_propagation();
+                    return;
+                }
+                "," => {
+                    if free {
+                        self.open(Page::Settings, window, cx);
                     }
                     cx.stop_propagation();
                     return;
                 }
                 _ => {}
             }
+        }
+        if self.palette_key(event, window, cx) {
+            return;
         }
         if self.sheet.is_some() {
             self.sheet_key(event, window, cx);
@@ -1109,6 +1124,10 @@ impl Desk {
                     .any(|f| on(f, window, cx))
             });
         schedule
+            || self
+                .palette
+                .as_ref()
+                .is_some_and(|p| on(&p.field, window, cx))
             || self.menu_has_keys(window)
             || self
                 .space_edit
@@ -1140,19 +1159,25 @@ impl Desk {
         self.page == Page::Schedules && self.schedule_page.sheet.is_some()
     }
 
-    /// The keys' resting place: an open sheet's first stop, else the terminal on screen, else
-    /// the window. Where focus goes when its control leaves the frame or a panel closes.
+    /// The keys' resting place: Go to's field, an open sheet's first stop, else the terminal on
+    /// screen, else the window. Where focus goes when its control leaves the frame or a panel
+    /// closes.
     pub(crate) fn focus_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let schedule_sheet = self
             .schedule_page
             .sheet
             .as_ref()
             .filter(|_| self.page == Page::Schedules);
-        let to = match (&self.sheet, schedule_sheet) {
-            (Some(sheet), _) => sheet.stops[0].clone(),
-            (None, Some(sheet)) => sheet.name.read(cx).focus.clone(),
-            (None, None) if self.term_drawn() => self.term_focus.clone(),
-            (None, None) => self.focus.clone(),
+        let palette = self
+            .palette
+            .as_ref()
+            .map(|p| p.field.read(cx).focus.clone());
+        let to = match (&self.sheet, schedule_sheet, palette) {
+            (_, _, Some(field)) => field,
+            (Some(sheet), _, _) => sheet.stops[0].clone(),
+            (None, Some(sheet), _) => sheet.name.read(cx).focus.clone(),
+            (None, None, _) if self.term_drawn() => self.term_focus.clone(),
+            (None, None, _) => self.focus.clone(),
         };
         window.focus(&to, cx);
         cx.notify();
@@ -1911,6 +1936,9 @@ impl Render for Desk {
             );
         if self.sheet.is_some() {
             root = root.child(self.sheet_view(&t, cx));
+        }
+        if self.palette.is_some() {
+            root = root.child(self.palette_view(&t, cx));
         }
         root
     }

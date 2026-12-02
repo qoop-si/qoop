@@ -163,14 +163,12 @@ fn shots() {
                     let Ok(stroke) = Keystroke::parse(k) else {
                         panic!("no keystroke {k}");
                     };
-                    input(
-                        &mut cx,
-                        PlatformInput::KeyDown(gpui::KeyDownEvent {
-                            keystroke: stroke,
-                            is_held: false,
-                            prefer_character_input: false,
-                        }),
-                    );
+                    // As typed: a key nothing takes is text for the focused field.
+                    cx.update_window(any, |_, window, cx| {
+                        window.dispatch_keystroke(stroke, cx);
+                    })
+                    .expect("the window");
+                    cx.run_until_parked();
                 }
                 pump(&mut cx, 0.5);
             }
