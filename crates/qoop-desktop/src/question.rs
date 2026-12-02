@@ -905,24 +905,10 @@ impl Desk {
             t,
         )
         .debug_selector(move || format!("{place}-{terminal}-{}", picked.digit.unwrap_or(0)))
-        .flex()
-        .items_start()
-        .gap(px(8.))
-        .min_h(px(28.))
-        .px(px(8.))
-        .py(px(4.))
-        .rounded(px(8.))
-        .map(|d| ui::paint(d, t.rest()))
+        .map(|d| crate::inbox::answer_row(d, t))
         .when(reason.is_none(), |d| d.hover(|s| ui::paint(s, t.pressed())))
         .when(reason.is_some(), |d| ui::paint(d, t.off()))
-        .child(
-            div()
-                .w(px(14.))
-                .flex_none()
-                .font_family(MONO_FONT)
-                .text_color(c(t.t2))
-                .child(offer.digit.map(|d| d.to_string()).unwrap_or_default()),
-        )
+        .child(ui::digit_key(offer.digit, t))
         .child(
             div()
                 .flex_1()
@@ -954,11 +940,11 @@ impl Desk {
         self.said_line_in(slot, true, t, cx)
     }
 
-    /// Whether `u` undoes a pick on `slot` here: anywhere on the Inbox; on an agent's page,
-    /// only that agent's own picks (its menu, its cards).
+    /// Whether `u` undoes a pick on `slot` here: anywhere on the Inbox and Home; on an agent's
+    /// page, only that agent's own picks (its menu, its cards).
     fn u_undoes(&self, slot: &Slot) -> bool {
         match (self.page, slot) {
-            (Page::Inbox, _) => true,
+            (Page::Inbox | Page::Home, _) => true,
             (Page::Session(on), Slot::Agent(t)) => on == *t,
             (Page::Session(on), Slot::Card(id)) => self
                 .asks

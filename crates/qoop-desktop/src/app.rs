@@ -207,6 +207,9 @@ pub struct Desk {
     /// What each waiting agent last said (its newest message, read with `Messages`), under the
     /// stop it was read at: a Reply card shows it in place of "It ended its turn".
     pub(crate) last_words: HashMap<u32, (Option<String>, String)>,
+    /// A failed agent's last rows (read with `Scrollback`), under when it last did something:
+    /// Home's Failed card shows them.
+    pub(crate) failed_rows: HashMap<u32, (Option<i64>, Vec<String>)>,
     /// Why Done did not put a wait away (an older daemon), said on that card.
     pub(crate) done_said: HashMap<u32, String>,
     /// Finished and Answered today listed in full, not their first lines.
@@ -481,6 +484,7 @@ impl Desk {
             typed_at: HashMap::new(),
             drafts: HashMap::new(),
             last_words: HashMap::new(),
+            failed_rows: HashMap::new(),
             done_said: HashMap::new(),
             quiet_all: false,
             card_focus: Default::default(),
@@ -695,6 +699,7 @@ impl Desk {
                 self.answered_elsewhere(&before);
                 self.rows_changed();
                 self.ask_last_words();
+                self.ask_failed_rows();
                 self.menus_changed(cx);
                 self.fresh = true;
                 // qass started or woke while its page is open: its terminal comes on.
@@ -765,7 +770,11 @@ impl Desk {
                 total,
                 lines,
                 ..
-            } => self.scrolled_back(&id, from, total, lines),
+            } => {
+                if !self.failed_rows_came(&id, &lines) {
+                    self.scrolled_back(&id, from, total, lines)
+                }
+            }
             ControlResponse::Workspaces { workspaces, .. } => {
                 self.link_reasons = state::link_reasons(&workspaces);
                 let back = self.reach.note(&workspaces, self.now);
@@ -1190,8 +1199,9 @@ impl Desk {
         cx.notify();
     }
 
-    /// While a question card is on screen or the Inbox is: a digit picks its answer, `u` undoes
-    /// the pick, Enter in the own-answer field holds those words. Other keys go on as before.
+    /// While a question card is on screen, the Inbox or Home is: a digit picks its answer, `q`,
+    /// `e`, `w` and `x` are the card's own offers and Not now there, `u` undoes the pick, Enter in
+    /// the own-answer field holds those words. Other keys go on as before.
     fn answer_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
@@ -1206,21 +1216,17 @@ impl Desk {
             return;
         }
         // The Board has no cards to answer: its digits are the person's own.
-        let on_inbox = self.page == Page::Inbox;
-        // `u` is Undo on the Inbox while anything is on hold (the focused card's pick, else the
-        // newest), and on an agent's page, the terminal focused or not, only while a pick for that
-        // agent is held and the menu it was made on is still up (a card's: while the card is
-        // open). Once the menu is gone it is a letter for the terminal again, and anywhere else it
-        // is one too: `ls -lu` never undoes anything.
+        let on_cards = matches!(self.page, Page::Inbox | Page::Home) && self.sheet.is_none();
+        // `u` is Undo on the Inbox and Home while anything is on hold (the focused card's pick,
+        // else the newest), and on an agent's page, the terminal focused or not, only while a pick
+        // for that agent is held and the menu it was made on is still up (a card's: while the card
+        // is open). Once the menu is gone it is a letter for the terminal again, and anywhere else
+        // it is one too: `ls -lu` never undoes anything.
         if keys::typed(k) == "u" {
-            let slot = if self.page == Page::Inbox {
+            let slot = if matches!(self.page, Page::Inbox | Page::Home) {
                 let list = self.inbox();
-                let items: Vec<_> = list
-                    .items
-                    .iter()
-                    .filter(|i| self.inbox_filter_holds(i))
-                    .collect();
-                self.cursor_slot(&items)
+                self.keyed_item(&list)
+                    .map(|i| i.slot)
                     .filter(|slot| self.holds.of(slot).is_some())
                     .map(Some)
                     .or_else(|| (!self.holds.held.is_empty()).then_some(None))
@@ -1259,8 +1265,11 @@ impl Desk {
             }
             _ => None,
         };
+        let letter = matches!(keys::typed(k), "q" | "e" | "w" | "x");
         let taken = match digit {
-            Some(d) if on_inbox && self.sheet.is_none() => self.inbox_digit(d, window, cx),
+            _ if on_cards && (digit.is_some() || letter) => {
+                self.card_key(keys::typed(k), window, cx)
+            }
             // Digits only while the keys are the terminal's: a control keeps its own.
             Some(d)
                 if self.own.is_none()

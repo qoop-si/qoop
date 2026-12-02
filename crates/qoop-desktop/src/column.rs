@@ -1059,6 +1059,14 @@ impl Desk {
         (words, below)
     }
 
+    /// Whether computer `m` offers Retry: not reached, and not This Mac (retried by starting
+    /// qoop, the banner's) nor one behind it (it waits on This Mac): a retry of either reaches
+    /// nothing.
+    pub(crate) fn retry_offered(&self, m: usize) -> bool {
+        let reach = self.machine_state(m);
+        state::unreached(reach) && m != 0 && !matches!(reach, state::MachineState::Behind { .. })
+    }
+
     /// A computer's heading over its spaces: its chevron, name, and what it holds ("7 agents,
     /// 2 shells"), a click folds or opens its spaces. One not reached reads "not reached",
     /// greyed, with Retry beside it and, under it, since when and why.
@@ -1074,11 +1082,8 @@ impl Desk {
             .find(|(n, _, _)| *n == m)
             .map_or_else(|| format!("computer {m}"), |(_, name, _)| name);
         let (words, below) = self.machine_words(m, tally);
-        let reach = self.machine_state(m);
-        let away = state::unreached(reach);
-        // This Mac is retried by starting qoop (the banner's), and another computer behind it
-        // waits on This Mac: a retry of either reaches nothing.
-        let retry = away && m != 0 && !matches!(reach, state::MachineState::Behind { .. });
+        let away = state::unreached(self.machine_state(m));
+        let retry = self.retry_offered(m);
         let open = !self.machine_folds.contains(&m);
         let ink = if away { t.t3 } else { t.t1 };
         div()

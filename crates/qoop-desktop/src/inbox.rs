@@ -280,11 +280,6 @@ impl Desk {
         around
     }
 
-    /// Whether the chip shows `item`.
-    pub(crate) fn inbox_filter_holds(&self, item: &Item) -> bool {
-        self.inbox_filter.holds(item)
-    }
-
     /// The slot of the card with the ring.
     pub(crate) fn cursor_slot(&self, items: &[&Item]) -> Option<Slot> {
         self.cursor_in(items).map(|at| items[at].slot.clone())
@@ -301,9 +296,11 @@ impl Desk {
     /// The ring follows the keyboard: when focus is on a card or inside one (Tab into its
     /// options), that card has the ring, so a digit answers the card the person is on.
     pub(crate) fn follow_card_focus(&mut self, list: &Inbox, window: &Window, cx: &gpui::App) {
-        if self.page != Page::Inbox {
-            return;
-        }
+        let items = match self.page {
+            Page::Inbox => self.shown(list),
+            Page::Home => crate::home::needs(list),
+            _ => return,
+        };
         let on = self
             .card_focus
             .borrow()
@@ -313,10 +310,28 @@ impl Desk {
         let Some(slot) = on.filter(|slot| self.inbox_cursor.as_ref() != Some(slot)) else {
             return;
         };
-        let at = self.shown(list).iter().position(|i| i.slot == slot);
+        let at = items.iter().position(|i| i.slot == slot);
         if let Some(at) = at {
             self.set_cursor(slot, at);
         }
+    }
+
+    /// The card the keys answer: on the Inbox the one with the ring; on Home the one last
+    /// clicked or tabbed into while Home still shows it, else the first (oldest).
+    pub(crate) fn keyed_item(&self, list: &Inbox) -> Option<Item> {
+        let items = match self.page {
+            Page::Inbox => {
+                let items = self.shown(list);
+                return self.cursor_in(&items).map(|at| items[at].clone());
+            }
+            Page::Home => crate::home::needs(list),
+            _ => return None,
+        };
+        items
+            .iter()
+            .find(|i| self.inbox_cursor.as_ref() == Some(&i.slot))
+            .or(items.first())
+            .map(|i| (*i).clone())
     }
 
     /// The position of the card with the focus ring: the one picked, else the same place in the
@@ -407,66 +422,118 @@ impl Desk {
         }
     }
 
-    /// A digit on the Inbox: the answer of that number on the card with the ring, once its menu
-    /// is armed. Whether the key was taken.
-    pub(crate) fn inbox_digit(
+    /// A key on the Inbox or Home, for the card the keys answer ([`Self::keyed_item`]): a digit
+    /// is the agent's own answer of that number (once its menu is armed), `q` hands it to qass
+    /// where the hand rule allows, `e` asks the agent to explain, `w` opens the field for words
+    /// of one's own, `x` is Not now. Whether the key was taken.
+    pub(crate) fn card_key(
         &mut self,
-        digit: u8,
+        key: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let list = self.inbox();
-        let items = self.shown(&list);
-        let Some(item) = self.cursor_in(&items).map(|at| items[at].clone()) else {
+        let Some(item) = self.keyed_item(&list) else {
             return false;
         };
+        if key == "x" {
+            self.not_now(&item.slot, window, cx);
+            return true;
+        }
+        if item.lost {
+            return false;
+        }
+        let digit = key
+            .parse::<u8>()
+            .ok()
+            .filter(|d| (1..=9).contains(d) && key.len() == 1);
         match (&item.slot, item.kind) {
-            (Slot::Agent(terminal), ItemKind::Menu) if !item.lost => {
-                let Some(row) = self.model.row(*terminal) else {
+            (Slot::Agent(terminal), ItemKind::Menu) => {
+                let terminal = *terminal;
+                let Some(row) = self.model.row(terminal) else {
                     return false;
                 };
                 let Some(menu) = row.menu.as_ref() else {
                     return false;
                 };
-                // A menu that has only just appeared takes no digit: a key meant for the
-                // screen before it. Taken, and dropped.
+                // A menu that has only just appeared takes no key: one meant for the screen
+                // before it. Taken, and dropped.
                 if !self.holds.armed(
-                    *terminal,
+                    terminal,
                     menu.seal,
                     row.menu_seal,
                     std::time::Instant::now(),
                 ) {
                     return true;
                 }
-                if let Some(offer) = state::offers(menu)
+                if key == "w" {
+                    if state::text_key(menu).is_some() && self.takes_words(row) {
+                        self.open_own(terminal, None, window, cx);
+                    }
+                    return true;
+                }
+                // Digits are the agent's own; qoop's offers answer to their letters only.
+                let offer = state::offers(menu)
                     .into_iter()
-                    .find(|o| o.digit == Some(digit))
-                    .filter(|o| o.pick != Pick::Qass || item.hand_to_qass)
-                {
-                    self.pick(*terminal, &offer, window, cx);
+                    .find(|o| match (&o.pick, digit) {
+                        (Pick::Key(_), Some(d)) => o.digit == Some(d),
+                        (Pick::Text { .. }, None) => key == "e",
+                        (Pick::Qass, None) => key == "q" && item.hand_to_qass,
+                        _ => false,
+                    });
+                if let Some(offer) = offer {
+                    self.pick(terminal, &offer, window, cx);
                 }
                 true
             }
             // An agent that ended its turn: the digit is its ready answer's.
-            (Slot::Agent(terminal), ItemKind::Reply) if !item.lost => {
-                if let Some(words) = REPLIES.get(usize::from(digit).wrapping_sub(1)) {
-                    self.reply(*terminal, (*words).to_string(), window, cx);
+            (Slot::Agent(terminal), ItemKind::Reply) => {
+                let terminal = *terminal;
+                match digit {
+                    Some(d) => {
+                        if let Some(words) = REPLIES.get(usize::from(d) - 1) {
+                            self.reply(terminal, (*words).to_string(), window, cx);
+                        }
+                    }
+                    None if key == "w" => self.open_own(terminal, None, window, cx),
+                    None => {}
                 }
                 true
             }
-            (Slot::Card(id), ItemKind::Agent | ItemKind::Qass | ItemKind::Plan) if !item.lost => {
-                let card = self.asks.iter().find(|a| &a.card == id).cloned();
-                if let Some(option) = card
-                    .as_ref()
-                    .and_then(|c| c.body.options.get(usize::from(digit) - 1).map(|o| (c, o)))
-                {
-                    let (card, option) = option;
-                    let key = option.key.clone();
-                    self.pick_card(card, &key, window, cx);
+            (Slot::Card(id), ItemKind::Agent | ItemKind::Qass | ItemKind::Plan) => {
+                let Some(card) = self.asks.iter().find(|a| &a.card == id).cloned() else {
+                    return true;
+                };
+                match digit {
+                    Some(d) => {
+                        if let Some(option) = card.body.options.get(usize::from(d) - 1) {
+                            let key = option.key.clone();
+                            self.pick_card(&card, &key, window, cx);
+                        }
+                    }
+                    None if key == "q" && item.hand_to_qass => {
+                        self.card_to_qass(&card.card, window, cx)
+                    }
+                    None if key == "w" => self.open_own(
+                        card.terminal.unwrap_or_default(),
+                        Some(card.card.clone()),
+                        window,
+                        cx,
+                    ),
+                    None => {}
                 }
                 true
             }
             _ => false,
+        }
+    }
+
+    /// Not now on a card: a qass card is put away (held, so it can be undone); an agent's wait
+    /// leaves every Inbox until the agent acts again.
+    pub(crate) fn not_now(&mut self, slot: &Slot, window: &mut Window, cx: &mut Context<Self>) {
+        match slot {
+            Slot::Card(id) => self.put_away(id, window, cx),
+            Slot::Agent(terminal) => self.done_waiting(*terminal, cx),
         }
     }
 
@@ -519,40 +586,6 @@ impl Desk {
             Some(w) => format!("{} {}", state::short_space(w), state::title_of(row)),
             None => state::title_of(row),
         }
-    }
-
-    /// One agent's name beside its mark in a line of the page: its space, its title, and the
-    /// machine when it is not this Mac's.
-    fn who_line(&self, row: &AgentRow, t: &Theme) -> AnyElement {
-        let space = self.model.space(row.workspace);
-        let machine = space
-            .filter(|w| state::machine_of(w.id) != 0)
-            .map(state::machine_name);
-        div()
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_wrap()
-            .items_baseline()
-            .gap_x(px(6.))
-            .when_some(space, |d, w| {
-                d.child(
-                    div()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(t.space(state::space_slot(w)))
-                        .child(state::short_space(w)),
-                )
-            })
-            .child(
-                div()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(state::title_of(row)),
-            )
-            .when_some(machine, |d, machine| {
-                d.child(div().text_color(c(t.t2)).child(format!("on {machine}")))
-            })
-            .into_any_element()
     }
 
     /// The chips: All, From qass, Failed, with a clear control on the one that filters, and the
@@ -1227,8 +1260,9 @@ impl Desk {
             .into_any_element()
     }
 
-    /// One card: who it is from and how long it has waited, what it asks, and its answers. The
-    /// card with the ring takes the digits.
+    /// One card: its head (the state, how long it has waited, the space, the computer, and Not
+    /// now), the agent's title, what it asks and its answers. The card with the ring takes the
+    /// keys, and says so under its answers.
     pub(crate) fn item_card(
         &self,
         item: &Item,
@@ -1249,6 +1283,16 @@ impl Desk {
             .entry(item.slot.clone())
             .or_insert_with(|| cx.focus_handle())
             .clone();
+        // The keys line only where keys answer: a question, a wait for words, a card.
+        let answers = !item.lost
+            && matches!(
+                (&item.slot, item.kind),
+                (Slot::Agent(_), ItemKind::Menu | ItemKind::Reply)
+                    | (
+                        Slot::Card(_),
+                        ItemKind::Agent | ItemKind::Qass | ItemKind::Plan
+                    )
+            );
         ui::control(
             gpui::SharedString::from(format!("inbox-card-{}", slot_name(&slot))),
             Role::Group,
@@ -1269,70 +1313,207 @@ impl Desk {
         .flex()
         .flex_col()
         .gap(px(8.))
-        .p(px(12.))
+        .p(px(14.))
         .rounded(px(14.))
         .bg(c(t.card))
         .border_2()
         .border_color(if focused { c(t.focus) } else { ca(t.hair) })
-        .on_mouse_down(gpui::MouseButton::Left, {
+        // A click takes the keys there once it is done: on the press, the keys line moving to this
+        // card would shift the cards under the pointer before its release.
+        .on_click({
             let slot = item.slot.clone();
             cx.listener(move |this, _, _, cx| {
                 this.set_cursor(slot.clone(), index);
                 cx.notify();
             })
         })
-        // The X sits in the corner; the source line keeps clear of it.
-        .child(
-            div()
-                .pr(px(30.))
-                .child(self.source_line(item, row, card, t, cx)),
-        )
-        .child(self.dismiss_button(item, index, t, cx))
+        .child(self.card_head(item, row, index, focused, t, cx))
+        .child(self.card_title(item, row, card, t, cx))
         .child(if item.lost {
             self.lost_line(row, t)
         } else {
-            self.card_answers(item, row, card, index, t, cx)
+            self.card_answers(
+                item,
+                row,
+                card,
+                index,
+                AnswersIn::Card { keys: focused },
+                t,
+                cx,
+            )
+        })
+        .when_some(
+            item.terminal
+                .filter(|_| matches!(item.slot, Slot::Agent(_)))
+                .and_then(|terminal| self.done_note(terminal, t)),
+            |d, note| d.child(note),
+        )
+        // Drawn on every card that answers keys, seen on the one that has them: the cards never
+        // move when the keys go to another (a click on a card below would miss its target).
+        .when(answers, |d| {
+            d.child(
+                div()
+                    .when(focused, |d| d.debug_selector(|| "card-keys".to_string()))
+                    .when(!focused, |d| d.invisible())
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(12.))
+                    .text_color(c(t.t2))
+                    .child("A key or a click picks; it sends in 3 s, Undo")
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(ui::kbd("u", t))
+                            .child("."),
+                    ),
+            )
         })
         .into_any_element()
     }
 
-    /// The X in a card's corner that takes it off the Inbox, as the owner asked (2026-12-01): a
-    /// qass card is put away, an agent's wait is Done until it acts again.
-    fn dismiss_button(
+    /// The card's head: its mark and state word, how long it has waited, the space in its ink,
+    /// the computer, "via qass" for a card qass passed on; Not now at its right (`x` on the card
+    /// with the keys), which takes it off the Inbox as the owner asked (2026-12-01): a qass card
+    /// is put away, an agent's wait until the agent acts again.
+    fn card_head(
         &self,
         item: &Item,
+        row: Option<&AgentRow>,
         index: usize,
+        focused: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let slot = item.slot.clone();
         let said = match &item.slot {
-            Slot::Card(_) => "Put away",
-            // Every agent's wait takes Done (`PutAway`): a question, a reply, a dialog, a failure.
-            Slot::Agent(_) => "Done, take it off the Inbox",
+            Slot::Card(_) => "Not now, put this card away",
+            // Every agent's wait takes it (`PutAway`): a question, a reply, a dialog, a failure.
+            Slot::Agent(_) => "Not now, take it off the Inbox until the agent acts again",
         };
+        let slot = item.slot.clone();
         let target = item.slot.clone();
-        ui::control(("card-x", index as u64), Role::Button, said, t)
-            .debug_selector(move || format!("card-x-{}", slot_name(&slot)))
-            .tooltip(ui::tip_text(said.to_string(), *t))
-            .absolute()
-            .top(px(8.))
-            .right(px(8.))
-            .size(px(26.))
+        div()
             .flex()
-            .items_center()
-            .justify_center()
-            .rounded(px(7.))
-            .hover(|s| ui::paint(s, t.hover()))
-            .child(ui::icon(Icon::Close, 13., c(t.t2)))
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                match &target {
-                    Slot::Card(id) => this.put_away(id, window, cx),
-                    Slot::Agent(terminal) => this.done_waiting(*terminal, cx),
-                }
-            }))
+            .items_start()
+            .gap(px(8.))
+            .child(self.card_meta(item, row, t).flex_1())
+            .child(
+                ui::control(("card-x", index as u64), Role::Button, said, t)
+                    .debug_selector(move || format!("card-x-{}", slot_name(&slot)))
+                    .tooltip(ui::tip_text(said.to_string(), *t))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .h(px(24.))
+                    .px(px(6.))
+                    .rounded(px(7.))
+                    .text_size(px(12.5))
+                    .text_color(c(t.t1))
+                    .hover(|s| ui::paint(s, t.hover()))
+                    .child("Not now")
+                    .child(ui::kbd("x", t).when(!focused, |d| d.invisible()))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.not_now(&target, window, cx);
+                    })),
+            )
             .into_any_element()
+    }
+
+    /// A card's head line: its mark and state word, how long it has waited (as of when its
+    /// computer was last reached), the space in its ink, the computer, "via qass" for a card
+    /// qass passed on. Wraps whole.
+    pub(crate) fn card_meta(&self, item: &Item, row: Option<&AgentRow>, t: &Theme) -> gpui::Div {
+        let from_qass = item.kind.from_qass();
+        let kind = match row {
+            Some(_) if item.lost => Kind::Status(qoop_domain::status::Status::Unknown),
+            _ if item.kind == ItemKind::Failed => Kind::Status(qoop_domain::status::Status::Failed),
+            _ => Kind::Status(qoop_domain::status::Status::Blocked),
+        };
+        let word = if item.kind == ItemKind::Failed {
+            "Failed"
+        } else {
+            "Needs you"
+        };
+        let age = match (item.lost, row, item.since) {
+            (true, Some(r), _) => self.as_of(r.workspace),
+            (_, _, Some(at)) => Some(state::short_span(self.now.saturating_sub(at).max(0))),
+            _ => None,
+        };
+        let space = row.and_then(|r| self.model.space(r.workspace));
+        // qass's cards live on This Mac's daemon.
+        let machine = space.map_or_else(|| "This Mac".to_string(), state::machine_name);
+        div()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(px(7.))
+            .text_size(px(12.5))
+            .child(if from_qass {
+                ui::icon(Icon::Eye, 13., c(t.t1)).into_any_element()
+            } else {
+                ui::mark(kind, t, 12.).into_any_element()
+            })
+            .child(div().text_color(c(ui::word_ink(kind, t))).child(word))
+            .when_some(age, |d, age| d.child(div().text_color(c(t.t2)).child(age)))
+            .when_some(space, |d, w| {
+                d.child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.space(state::space_slot(w)))
+                        .child(state::short_space(w)),
+                )
+            })
+            .child(div().text_color(c(t.t2)).child(machine))
+            .when(from_qass, |d| {
+                d.child(div().text_color(c(t.t2)).child("via qass"))
+            })
+    }
+
+    /// The agent's title in bold, a link to it; a card about no agent names who asked.
+    fn card_title(
+        &self,
+        item: &Item,
+        row: Option<&AgentRow>,
+        card: Option<&AskInfo>,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let title = |text: String| {
+            div()
+                .text_size(px(14.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .whitespace_normal()
+                .child(text)
+        };
+        match (row, item.terminal) {
+            (Some(r), Some(terminal)) => ui::control(
+                ("inbox-open", u64::from(terminal)),
+                Role::Link,
+                format!("Open {}", self.model.agent_name(r)),
+                t,
+            )
+            .debug_selector(move || format!("inbox-open-{terminal}"))
+            .self_start()
+            .px(px(2.))
+            .mx(px(-2.))
+            .rounded(px(5.))
+            .hover(|s| ui::paint(s, t.hover()))
+            .child(title(state::title_of(r)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.open(Page::Session(terminal), window, cx)
+            }))
+            .into_any_element(),
+            _ => title(
+                card.and_then(|c| c.agent.clone())
+                    .unwrap_or_else(|| "qass".to_string()),
+            )
+            .into_any_element(),
+        }
     }
 
     /// What a screen reader says of a card: its kind and who it is from.
@@ -1353,85 +1534,6 @@ impl Desk {
         format!("{said}, {who}")
     }
 
-    /// Who the card is from: the mark, the agent (a link to it), "via qass", and its age.
-    fn source_line(
-        &self,
-        item: &Item,
-        row: Option<&AgentRow>,
-        card: Option<&AskInfo>,
-        t: &Theme,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let from_qass = item.kind.from_qass();
-        let kind = match row {
-            Some(_) if item.lost => Kind::Status(qoop_domain::status::Status::Unknown),
-            Some(r) => Kind::of(r),
-            None => Kind::Status(qoop_domain::status::Status::Blocked),
-        };
-        let age = match (item.lost, row, item.since) {
-            (true, Some(r), _) => self.as_of(r.workspace),
-            (_, _, Some(at)) => Some(state::short_span(self.now.saturating_sub(at).max(0))),
-            _ => None,
-        };
-        let terminal = item.terminal;
-        div()
-            .flex()
-            .items_start()
-            .gap(px(8.))
-            .text_size(px(13.))
-            .child(div().pt(px(3.)).child(if from_qass {
-                ui::icon(Icon::Eye, 13., c(t.t1)).into_any_element()
-            } else {
-                ui::mark(kind, t, 12.).into_any_element()
-            }))
-            .child(match (row, terminal) {
-                (Some(r), Some(terminal)) => ui::control(
-                    ("inbox-open", u64::from(terminal)),
-                    Role::Link,
-                    format!("Open {}", self.model.agent_name(r)),
-                    t,
-                )
-                .debug_selector(move || format!("inbox-open-{terminal}"))
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_wrap()
-                .items_baseline()
-                .gap_x(px(6.))
-                .px(px(2.))
-                .rounded(px(5.))
-                .hover(|s| ui::paint(s, t.hover()))
-                .child(self.who_line(r, t))
-                .when(from_qass, |d| {
-                    d.child(div().text_color(c(t.t2)).child("via qass"))
-                })
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open(Page::Session(terminal), window, cx)
-                }))
-                .into_any_element(),
-                _ => div()
-                    .flex_1()
-                    .min_w_0()
-                    .whitespace_normal()
-                    .child(
-                        card.and_then(|c| c.agent.clone())
-                            .unwrap_or_else(|| "qass".to_string()),
-                    )
-                    .child(div().text_color(c(t.t2)).child(" via qass"))
-                    .into_any_element(),
-            })
-            .when_some(age, |d, age| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(c(t.t2))
-                        .child(age),
-                )
-            })
-            .into_any_element()
-    }
-
     /// A card whose machine is not reached: it is as of its last answer, and waits for it.
     fn lost_line(&self, row: Option<&AgentRow>, t: &Theme) -> AnyElement {
         let machine = row
@@ -1447,24 +1549,31 @@ impl Desk {
             .into_any_element()
     }
 
-    /// What the card asks and the answers it offers, by its kind.
+    /// What the card asks and the answers it offers, by its kind. On a card (`AnswersIn::Card`)
+    /// its head has Not now; in the agent page's panel, Done sits under the answers.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn card_answers(
         &self,
         item: &Item,
         row: Option<&AgentRow>,
         card: Option<&AskInfo>,
         index: usize,
+        place: AnswersIn,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let said = |slot: &Slot, cx: &mut Context<Self>| self.said_line_in(slot, false, t, cx);
+        let keys = place == AnswersIn::Card { keys: true };
+        let done = |terminal: TerminalStream, cx: &mut Context<Self>| {
+            (place == AnswersIn::Panel).then(|| self.done_block(terminal, t, cx))
+        };
         match (item.kind, row, card) {
             (ItemKind::Menu, Some(row), _) => div()
                 .flex()
                 .flex_col()
                 .gap(px(8.))
-                .child(self.menu_answers(item, row, t, cx))
-                .child(self.done_block(row.terminal, t, cx))
+                .child(self.menu_answers(item, row, keys, t, cx))
+                .children(done(row.terminal, cx))
                 .into_any_element(),
             (ItemKind::Reply, Some(row), _) => {
                 let terminal = row.terminal;
@@ -1511,22 +1620,8 @@ impl Desk {
                             t,
                         )
                         .debug_selector(move || format!("reply-ready-{terminal}-{n}"))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .px(px(8.))
-                        .py(px(5.))
-                        .rounded(px(8.))
-                        .map(|d| ui::paint(d, t.rest()))
-                        .hover(|s| ui::paint(s, t.pressed()))
-                        .text_size(px(12.5))
-                        .child(
-                            div()
-                                .w(px(14.))
-                                .flex_none()
-                                .text_color(c(t.t2))
-                                .child((n + 1).to_string()),
-                        )
+                        .map(|d| answer_row(d, t))
+                        .child(ui::digit_key(Some(n as u8 + 1), t))
                         .child(*words)
                         .on_click(cx.listener(
                             move |this, _, window, cx| {
@@ -1537,26 +1632,32 @@ impl Desk {
                     .child(match own_open {
                         Some(own) => div().id("own-answer").child(own.field.clone()),
                         None => div().id("own-answer").child(
-                            ui::pill(("reply-open", u64::from(terminal)), "Reply", t)
-                                .self_start()
-                                .debug_selector(move || format!("reply-open-{terminal}"))
-                                .child(if self.drafts.contains_key(&item.slot) {
-                                    "Reply in your own words (your draft is kept)"
+                            extra_button(
+                                ("reply-open", u64::from(terminal)),
+                                if self.drafts.contains_key(&item.slot) {
+                                    "Write my own (your draft is kept)"
                                 } else {
-                                    "Reply in your own words"
-                                })
-                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    "Write my own"
+                                },
+                                Some(("w", keys)),
+                                t,
+                            )
+                            .debug_selector(move || format!("reply-open-{terminal}"))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
                                     this.open_own(terminal, None, window, cx)
-                                })),
+                                },
+                            )),
                         ),
                     })
-                    .child(self.done_block(terminal, t, cx))
+                    .children(done(terminal, cx))
                     .when_some(said(&item.slot, cx), |d, line| d.child(line))
                     .into_any_element()
             }
             (ItemKind::Dialog, Some(row), _) => self.open_only(
                 row,
                 "It shows a dialog that qoop cannot read here. Open the agent to answer it.",
+                place,
                 t,
                 cx,
             ),
@@ -1571,12 +1672,13 @@ impl Desk {
                         "It asks something on its screen. qoop on {machine} cannot show it \
                          here, so open the agent to answer it."
                     ),
+                    place,
                     t,
                     cx,
                 )
             }
             (ItemKind::Failed, Some(row), _) => {
-                self.open_only(row, "It failed. Open the agent to see why.", t, cx)
+                self.open_only(row, "It failed. Open the agent to see why.", place, t, cx)
             }
             (
                 ItemKind::Agent | ItemKind::Qass | ItemKind::Plan | ItemKind::Dialog,
@@ -1584,7 +1686,17 @@ impl Desk {
                 Some(card),
             ) => {
                 let hand = item.hand_to_qass && self.model.qass_off().is_none();
-                self.card_body(index, card, true, hand, t, cx)
+                let body = self.card_body(index, card, true, hand, t, cx);
+                match place {
+                    AnswersIn::Card { .. } => body,
+                    AnswersIn::Panel => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .child(body)
+                        .child(self.put_away_link(index, &card.card, t, cx))
+                        .into_any_element(),
+                }
             }
             _ => self
                 .note_line("This one has gone from the list.".into(), t)
@@ -1605,6 +1717,7 @@ impl Desk {
         &self,
         row: &AgentRow,
         words: &str,
+        place: AnswersIn,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1623,13 +1736,16 @@ impl Desk {
                         this.open(Page::Session(terminal), window, cx)
                     })),
             )
-            .child(self.done_block(terminal, t, cx))
+            .when(place == AnswersIn::Panel, |d| {
+                d.child(self.done_block(terminal, t, cx))
+            })
             .into_any_element()
     }
 
-    /// Done on an agent's item, and why it did not take when it did not: the person lets the
-    /// wait, the dialog or the failure be, and the item leaves every Inbox until the agent acts
-    /// again (a turn end, a new dialog or failure, an open question).
+    /// Done on an agent's item in the agent page's panel, and why it did not take when it did
+    /// not: the person lets the wait, the dialog or the failure be, and the item leaves every
+    /// Inbox until the agent acts again (a turn end, a new dialog or failure, an open question).
+    /// A card has Not now in its head instead.
     fn done_block(&self, terminal: TerminalStream, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
         div()
             .flex()
@@ -1646,25 +1762,84 @@ impl Desk {
                 .child("Done")
                 .on_click(cx.listener(move |this, _, _, cx| this.done_waiting(terminal, cx))),
             )
-            .when_some(self.done_said.get(&terminal).cloned(), |d, why| {
-                d.child(
-                    div()
-                        .id(("done-said", u64::from(terminal)))
-                        .role(Role::Status)
-                        .text_size(px(12.5))
-                        .text_color(c(t.t2))
-                        .whitespace_normal()
-                        .child(why),
-                )
-            })
+            .children(self.done_note(terminal, t))
     }
 
-    /// An agent's own menu: its question and what it is about, its answers with their digits
-    /// (Hand to qass only where the daemon takes it), the field for words of one's own.
+    /// Why Not now or Done did not take for `terminal`, while it says so.
+    fn done_note(&self, terminal: TerminalStream, t: &Theme) -> Option<AnyElement> {
+        let why = self.done_said.get(&terminal)?.clone();
+        Some(
+            div()
+                .id(("done-said", u64::from(terminal)))
+                .role(Role::Status)
+                .text_size(px(12.5))
+                .text_color(c(t.t2))
+                .whitespace_normal()
+                .child(why)
+                .into_any_element(),
+        )
+    }
+
+    /// One answer sent today: its time, its words, and whom it went to.
+    pub(crate) fn answered_row(
+        &self,
+        (place, n): (&'static str, u64),
+        a: &qoop_tui::inbox::Answered,
+        t: &Theme,
+    ) -> AnyElement {
+        div()
+            .id((place, n))
+            .debug_selector(move || format!("{place}-{n}"))
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .px(px(6.))
+            .py(px(4.))
+            .text_size(px(13.))
+            .child(
+                div()
+                    .flex_none()
+                    .font_family(MONO_FONT)
+                    .text_size(px(12.))
+                    .text_color(c(t.t2))
+                    .child(state::clock(a.at, self.zone)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .whitespace_normal()
+                    .child(div().font_weight(FontWeight::MEDIUM).child(a.label.clone()))
+                    .child(div().text_color(c(t.t2)).child(format!("to {}", a.to))),
+            )
+            .into_any_element()
+    }
+
+    /// Put away under a card in the agent page's panel and its own page.
+    fn put_away_link(
+        &self,
+        index: usize,
+        card: &str,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let card = card.to_string();
+        ui::link_button(("card-dismiss", index as u64), "Put away", t).on_click(cx.listener(
+            move |this, _, window, cx| {
+                this.put_away(&card, window, cx);
+            },
+        ))
+    }
+
+    /// An agent's own menu: its question and what it is about, its answers with the agent's own
+    /// digits, then qoop's own offers with their letters (`keys`: on the card the keys answer):
+    /// Hand to qass (only where the hand rule allows it), Explain this in more detail and Write
+    /// my own (only where the menu takes words).
     fn menu_answers(
         &self,
         item: &Item,
         row: &AgentRow,
+        keys: bool,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1672,15 +1847,25 @@ impl Desk {
         let Some(menu) = row.menu.as_ref() else {
             return div().into_any_element();
         };
-        let offers: Vec<state::Offer> = state::offers(menu)
+        let (own_offers, ours): (Vec<state::Offer>, Vec<state::Offer>) = state::offers(menu)
             .into_iter()
-            .filter(|o| o.pick != Pick::Qass || item.hand_to_qass)
-            .collect();
+            .partition(|o| matches!(o.pick, Pick::Key(_)));
         let words = state::text_key(menu).is_some() && self.takes_words(row);
+        let hand = ours
+            .iter()
+            .find(|o| o.pick == Pick::Qass)
+            .filter(|_| item.hand_to_qass && self.qass_reason(row).is_none())
+            .cloned();
+        let explain = ours
+            .iter()
+            .find(|o| matches!(o.pick, Pick::Text { .. }))
+            .filter(|_| words)
+            .cloned();
         let own_open = self
             .own
             .as_ref()
             .filter(|o| o.terminal == terminal && o.card.is_none());
+        let letter = |l: &'static str| Some((l, keys));
         div()
             .flex()
             .flex_col()
@@ -1695,22 +1880,9 @@ impl Desk {
                 )
             })
             .when(!menu.context.is_empty(), |d| {
-                d.child(
-                    div()
-                        .p(px(8.))
-                        .rounded(px(8.))
-                        .bg(c(crate::theme::TERMINAL_BG))
-                        .font_family(MONO_FONT)
-                        .text_size(px(11.5))
-                        .text_color(c(crate::theme::DARK.t1))
-                        .children(
-                            menu.context
-                                .iter()
-                                .map(|l| div().whitespace_normal().min_h(px(14.)).child(l.clone())),
-                        ),
-                )
+                d.child(screen_box(&menu.context))
             })
-            .when(offers.is_empty(), |d| {
+            .when(own_offers.is_empty(), |d| {
                 d.child(self.note_line(
                     "Several boxes to tick: open the agent and answer it there.".into(),
                     t,
@@ -1724,24 +1896,78 @@ impl Desk {
                 )
             })
             .children(
-                offers
+                own_offers
                     .iter()
                     .enumerate()
                     .map(|(n, o)| self.offer_button(terminal, o, ("inbox", n), t, cx)),
             )
-            .when(words && !offers.is_empty(), |d| match own_open {
-                Some(own) => d.child(
+            .when(!own_offers.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(4.))
+                        .when_some(hand, |d, offer| {
+                            d.child(
+                                extra_button(
+                                    ("inbox-qass", u64::from(terminal)),
+                                    "Hand to qass",
+                                    letter("q"),
+                                    t,
+                                )
+                                .debug_selector(move || format!("inbox-qass-{terminal}"))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.pick(terminal, &offer, window, cx)
+                                    },
+                                )),
+                            )
+                        })
+                        .when_some(explain, |d, offer| {
+                            d.child(
+                                extra_button(
+                                    ("inbox-explain", u64::from(terminal)),
+                                    "Explain this in more detail",
+                                    letter("e"),
+                                    t,
+                                )
+                                .debug_selector(move || format!("inbox-explain-{terminal}"))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.pick(terminal, &offer, window, cx)
+                                    },
+                                )),
+                            )
+                        })
+                        .when(words && own_open.is_none(), |d| {
+                            d.child(
+                                extra_button(
+                                    ("own-open", u64::from(terminal)),
+                                    if self.drafts.contains_key(&item.slot) {
+                                        "Write my own (your draft is kept)"
+                                    } else {
+                                        "Write my own"
+                                    },
+                                    letter("w"),
+                                    t,
+                                )
+                                .debug_selector(move || format!("own-open-{terminal}"))
+                                .on_click(cx.listener(
+                                    move |this, _, window, cx| {
+                                        this.open_own(terminal, None, window, cx)
+                                    },
+                                )),
+                            )
+                        }),
+                )
+            })
+            .when_some(own_open.filter(|_| words), |d, own| {
+                d.child(
                     div()
                         .id("own-answer")
                         .debug_selector(|| "own-field".to_string())
                         .child(own.field.clone()),
-                ),
-                None => d.child(
-                    ui::link_button("own-open", "Something else? Type your own answer", t)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_own(terminal, None, window, cx)
-                        })),
-                ),
+                )
             })
             .when_some(self.said_line_in(&item.slot, false, t, cx), |d, line| {
                 d.child(line)
@@ -1901,37 +2127,13 @@ impl Desk {
             })
             .when(!list.answered.is_empty(), |d| {
                 d.child(head("Answered today", list.answered.len()))
-                    .children(list.answered.iter().take(cap).enumerate().map(|(i, a)| {
-                        div()
-                            .id(("answered", i as u64))
-                            .debug_selector(move || format!("answered-{i}"))
-                            .flex()
-                            .items_start()
-                            .gap(px(10.))
-                            .px(px(6.))
-                            .py(px(4.))
-                            .text_size(px(13.))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .font_family(MONO_FONT)
-                                    .text_size(px(12.))
-                                    .text_color(c(t.t2))
-                                    .child(state::clock(a.at, self.zone)),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_normal()
-                                    .child(
-                                        div()
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(a.label.clone()),
-                                    )
-                                    .child(div().text_color(c(t.t2)).child(format!("to {}", a.to))),
-                            )
-                    }))
+                    .children(
+                        list.answered
+                            .iter()
+                            .take(cap)
+                            .enumerate()
+                            .map(|(i, a)| self.answered_row(("answered", i as u64), a, t)),
+                    )
             })
             .when(long, |d| {
                 d.child(
@@ -1982,7 +2184,6 @@ impl Desk {
             .filter(|o| o.card.as_deref() == Some(id.as_str()))
             .map(|o| o.field.clone());
         let terminal = card.terminal.unwrap_or_default();
-        let put_away = id.clone();
         div()
             .flex()
             .flex_col()
@@ -2100,13 +2301,6 @@ impl Desk {
                         .child(p),
                 )
             })
-            .child(
-                ui::link_button(("card-dismiss", index as u64), "Put away", t).on_click(
-                    cx.listener(move |this, _, window, cx| {
-                        this.put_away(&put_away, window, cx);
-                    }),
-                ),
-            )
             .into_any_element()
     }
 
@@ -2145,8 +2339,70 @@ impl Desk {
                     .child(div().text_color(c(t.t2)).child(by)),
             )
             .child(self.card_body(index, card, true, hand, t, cx))
+            .child(self.put_away_link(index, &card.card, t, cx))
             .into_any_element()
     }
+}
+
+/// Where a card's answers are drawn: on a card (the Inbox's reader, Home), whose head has Not
+/// now, `keys` on the one the keys answer; or in the agent page's panel, with Done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum AnswersIn {
+    Card { keys: bool },
+    Panel,
+}
+
+/// A row of an answer: whole width, its words wrapping, a hairline round it.
+pub(crate) fn answer_row<E: Styled>(d: E, t: &Theme) -> E {
+    d.flex()
+        .items_start()
+        .gap(px(8.))
+        .min_h(px(34.))
+        .px(px(8.))
+        .py(px(7.))
+        .rounded(px(8.))
+        .border_color(ca(t.line))
+        .text_size(px(13.))
+        .text_color(c(t.ink))
+}
+
+/// One of qoop's own offers under the agent's answers: its words, quiet, and its letter in a
+/// key cap, laid out on every card and seen on the one the keys answer.
+pub(crate) fn extra_button(
+    id: impl Into<gpui::ElementId>,
+    label: &'static str,
+    key: Option<(&'static str, bool)>,
+    t: &Theme,
+) -> ui::Control {
+    ui::control(id, Role::Button, label, t)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .min_h(px(28.))
+        .px(px(8.))
+        .rounded(px(7.))
+        .text_size(px(13.))
+        .text_color(c(t.t1))
+        .hover(|s| ui::paint(s, t.hover()))
+        .children(key.map(|(k, shown)| ui::kbd(k, t).when(!shown, |d| d.invisible())))
+        .child(label)
+}
+
+/// A screen's rows as the agent drew them, light on the terminal's dark: a question's context,
+/// a failed agent's last rows. Every row whole, wrapping.
+pub(crate) fn screen_box(lines: &[String]) -> gpui::Div {
+    div()
+        .p(px(10.))
+        .rounded(px(8.))
+        .bg(c(crate::theme::TERMINAL_BG))
+        .font_family(MONO_FONT)
+        .text_size(px(12.))
+        .text_color(c(crate::theme::DARK.t1))
+        .children(
+            lines
+                .iter()
+                .map(|l| div().whitespace_normal().min_h(px(15.)).child(l.clone())),
+        )
 }
 
 /// A card's name for its debug selector.
