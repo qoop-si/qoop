@@ -473,6 +473,17 @@ pub fn kbd(keys: &str, t: &Theme) -> Div {
     kbd_in(keys, t.key())
 }
 
+/// An answer's number in its key cap, one width with or without one (a standing permission has
+/// none), so the answers' words line up.
+pub fn digit_key(digit: Option<u8>, t: &Theme) -> Div {
+    div()
+        .flex_none()
+        .w(px(22.))
+        .flex()
+        .justify_center()
+        .children(digit.map(|d| kbd(&d.to_string(), t)))
+}
+
 /// A key cap in its own pair: `Theme::key_on` inside a control that is on (Start).
 pub fn kbd_in(keys: &str, pair: Pair) -> Div {
     paint(div(), pair)

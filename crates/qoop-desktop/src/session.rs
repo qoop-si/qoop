@@ -1653,11 +1653,15 @@ impl Desk {
                 )
             })
             .when(open, |d| {
-                d.child(
-                    div()
-                        .px(px(4.))
-                        .child(self.card_answers(item, row, card, 0, t, cx)),
-                )
+                d.child(div().px(px(4.)).child(self.card_answers(
+                    item,
+                    row,
+                    card,
+                    0,
+                    crate::inbox::AnswersIn::Panel,
+                    t,
+                    cx,
+                )))
             })
             .into_any_element()
     }

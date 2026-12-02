@@ -42,10 +42,10 @@ pub const TOP_BAND: f32 = 50.;
 /// Where the band's first line starts and how tall it is: its centre is the buttons'.
 const BAND_TOP: f32 = 12.;
 const BAND_LINE: f32 = 26.;
-/// The band's right end (Next waiting and the gear), one width whatever the count:
-/// that of its widest state, "Next waiting 99+" with its key. So the Inbox's count can never
-/// move where the title wraps, and with it the terminal's size.
-pub const BAND_RIGHT: f32 = 228.;
+/// The band's right end (Next that needs you and the gear), one width whatever the count:
+/// that of its widest state, "Next that needs you 99+" with its key. So the Inbox's count can
+/// never move where the title wraps, and with it the terminal's size.
+pub const BAND_RIGHT: f32 = 276.;
 /// The room the window buttons take at the left of the band, before the fold toggle.
 const BUTTONS: f32 = 78.;
 /// One arrow key on a focused divider, and with shift.
@@ -419,8 +419,8 @@ impl Desk {
     }
 
     /// The top band, every page's first row: the page's title on the left, its first line on
-    /// the window buttons' centre and wrapping downward; Next waiting, the gear and the pet at
-    /// a right end of one fixed width. A press on it moves the window, two zoom it. With the
+    /// the window buttons' centre and wrapping downward; Next that needs you, the gear and the pet
+    /// at a right end of one fixed width. A press on it moves the window, two zoom it. With the
     /// column folded, the buttons' room and the fold toggle open it.
     pub(crate) fn top_band(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let (label, lead) = self.band_title(inbox, t);
@@ -597,8 +597,8 @@ impl Desk {
         }
     }
 
-    /// The band's right end, one width on every page: Next waiting with how many other things
-    /// wait and its key (or why it cannot go), and the gear for Settings.
+    /// The band's right end, one width on every page: Next that needs you with how many other
+    /// things need the person and its key (or why it cannot go), and the gear for Settings.
     fn band_right(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         // On an agent's page, what waits other than this agent.
         let count = match self.page {
@@ -617,30 +617,26 @@ impl Desk {
             };
             ui::pill(
                 "next-waiting",
-                &format!("Next waiting, {}, Command J", state::count(count, "item")),
+                &format!(
+                    "Next that needs you, {}, Command J",
+                    state::count(count, "item")
+                ),
                 t,
             )
-            .child("Next waiting")
+            .child("Next that needs you")
             .child(
                 div()
                     .debug_selector(|| "next-waiting-count".to_string())
-                    .min_w(px(18.))
-                    .h(px(18.))
-                    .px(px(5.))
-                    .rounded_full()
-                    .bg(c(t.needs))
-                    .text_color(c(t.badge_fg))
-                    .text_size(px(11.))
+                    .text_color(c(t.needs_text))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .flex()
-                    .justify_center()
                     .child(shown),
             )
             .child(ui::kbd("\u{2318}J", t))
             .pr(px(6.))
             .on_click(cx.listener(|this, _, window, cx| this.next_waiting(window, cx)))
         } else {
-            ui::pill_off("next-waiting", "Nothing else waits", t).child("Nothing else waits")
+            ui::pill_off("next-waiting", "Nothing else needs you", t)
+                .child("Nothing else needs you")
         };
         div()
             .id("band-right")

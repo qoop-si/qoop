@@ -1,18 +1,39 @@
-//! Home, where the window opens: what waits on the person (the first Inbox items, answerable in
-//! place), the agents working now, the computers, and the schedules coming up. Each part opens
-//! its own page; nothing here is kept but what the other pages keep.
+//! Home, where the window opens: on the left what needs the person (the first Inbox items,
+//! answerable in place, the oldest with the keys); on the right what failed (its last rows and
+//! Try again), what was answered today, the agents working now, the computers, and the
+//! schedules coming up. Each part opens its own page; nothing here is kept but what the other
+//! pages keep. No word on Home is ever cut: every line wraps whole.
 
 use gpui::{AnyElement, Context, FontWeight, Role, div, prelude::*, px};
 use qoop_domain::status::Status;
-use qoop_tui::inbox::Inbox;
+use qoop_runtime::control::{ControlRequest, TerminalStream};
+use qoop_tui::inbox::{Inbox, Item, ItemKind};
 
 use crate::app::{Desk, Page};
-use crate::state::{self, Kind};
+use crate::link::Up;
+use crate::question::Said;
+use crate::state::{self, Kind, Slot};
 use crate::theme::{Theme, c, ca};
-use crate::ui;
+use crate::ui::{self, Icon};
 
-/// How many waiting items Home shows whole; the rest are a link to the Inbox.
+/// How many cards Home shows whole under Needs you; the rest are a link to the Inbox.
 const WAITING_SHOWN: usize = 3;
+
+/// How many of a failed agent's last rows its card shows.
+const FAILED_ROWS: usize = 6;
+
+/// The id of a failed agent's `Scrollback`, followed by the terminal.
+const FAILED: &str = "failed-rows-";
+
+/// The cards Home shows under Needs you, oldest first: what waits on the person, the failures
+/// aside (they have their own part on the right).
+pub(crate) fn needs(list: &Inbox) -> Vec<&Item> {
+    list.items
+        .iter()
+        .filter(|i| i.kind != ItemKind::Failed)
+        .take(WAITING_SHOWN)
+        .collect()
+}
 
 impl Desk {
     pub(crate) fn home_page(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -21,7 +42,7 @@ impl Desk {
             .debug_selector(|| "home".to_string())
             .size_full()
             .flex()
-            .gap(px(16.))
+            .gap(px(24.))
             .child(ui::scroll(
                 div()
                     .id("home-waiting")
@@ -37,13 +58,16 @@ impl Desk {
             .child(ui::scroll(
                 div()
                     .id("home-side")
+                    .debug_selector(|| "home-side".to_string())
                     .flex_none()
                     .w(px(340.))
                     .h_full()
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .gap(px(14.))
+                    .gap(px(18.))
+                    .children(self.home_failed(inbox, t, cx))
+                    .children(self.home_today(inbox, t))
                     .child(self.home_working(t, cx))
                     .child(self.home_computers(t, cx))
                     .child(self.home_coming(t, cx)),
@@ -51,17 +75,25 @@ impl Desk {
             .into_any_element()
     }
 
-    /// The first items waiting, each its whole card with its answers; then the rest by count.
+    /// Needs you: the first cards whole, each with its answers, the one the keys answer ringed;
+    /// then the rest by count.
     fn home_waiting(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let items: Vec<_> = inbox.items.iter().take(WAITING_SHOWN).collect();
-        let more = inbox.items.len().saturating_sub(WAITING_SHOWN);
+        let items = needs(inbox);
+        let all = inbox
+            .items
+            .iter()
+            .filter(|i| i.kind != ItemKind::Failed)
+            .count();
+        let more = all.saturating_sub(items.len());
+        let keyed = self.keyed_item(inbox).map(|i| i.slot);
         div()
             .flex()
             .flex_col()
             .gap(px(10.))
             .child(head(
-                "Waiting on you",
-                Some(inbox.items.len().to_string()),
+                Some(Kind::Status(Status::Blocked)),
+                "Needs you",
+                Some(all.to_string()),
                 t,
             ))
             .when(!self.listed, |d| {
@@ -75,22 +107,19 @@ impl Desk {
                         .py(px(8.))
                         .text_size(px(13.5))
                         .text_color(c(t.t2))
-                        .child("Nothing waits on you."),
+                        .child("Nothing needs you."),
                 )
             })
-            .children(
-                items
-                    .iter()
-                    .enumerate()
-                    .map(|(n, item)| self.item_card(item, n, false, t, cx)),
-            )
+            .children(items.iter().enumerate().map(|(n, item)| {
+                self.item_card(item, n, keyed.as_ref() == Some(&item.slot), t, cx)
+            }))
             .when(more > 0 || !items.is_empty(), |d| {
                 d.child(
                     ui::link_button(
                         "home-inbox",
                         &match more {
                             0 => "Open the Inbox".to_string(),
-                            n => format!("{} more in the Inbox", n),
+                            n => format!("{n} more in the Inbox"),
                         },
                         t,
                     )
@@ -103,7 +132,145 @@ impl Desk {
             .into_any_element()
     }
 
-    /// The agents whose turn runs now, newest first; each opens its page.
+    /// Failed: each failed agent's card with its last rows, Try again and Open. None when
+    /// nothing failed.
+    fn home_failed(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let failed: Vec<&Item> = inbox
+            .items
+            .iter()
+            .filter(|i| i.kind == ItemKind::Failed)
+            .collect();
+        if failed.is_empty() {
+            return None;
+        }
+        let kind = Kind::Status(Status::Failed);
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(head(
+                    Some(kind),
+                    "Failed",
+                    Some(failed.len().to_string()),
+                    t,
+                ))
+                .children(failed.into_iter().map(|item| self.failed_card(item, t, cx)))
+                .into_any_element(),
+        )
+    }
+
+    fn failed_card(&self, item: &Item, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some(terminal) = item.terminal else {
+            return div().into_any_element();
+        };
+        let row = self.model.row(terminal);
+        let rows = self
+            .failed_rows
+            .get(&terminal)
+            .map(|(_, rows)| rows.clone())
+            .filter(|rows| !rows.is_empty());
+        let reached = row.is_some_and(|r| self.as_of(r.workspace).is_none());
+        div()
+            .id(("home-failed", u64::from(terminal)))
+            .debug_selector(move || format!("home-failed-{terminal}"))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(c(t.card))
+            .border_1()
+            .border_color(ca(t.hair))
+            .child(self.card_meta(item, row, t))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .whitespace_normal()
+                    .child(row.map_or_else(|| format!("tab {terminal}"), state::title_of)),
+            )
+            .when_some(rows, |d, rows| {
+                d.child(
+                    crate::inbox::screen_box(&rows)
+                        .debug_selector(move || format!("home-failed-rows-{terminal}")),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(reached, |d| {
+                        d.child(
+                            ui::pill(
+                                ("home-again", u64::from(terminal)),
+                                "Try again: type continue and Enter",
+                                t,
+                            )
+                            .debug_selector(move || format!("home-again-{terminal}"))
+                            .h(px(30.))
+                            .child("Try again")
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.try_again(terminal);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                    })
+                    .child(
+                        crate::inbox::extra_button(
+                            ("home-failed-open", u64::from(terminal)),
+                            "Open",
+                            None,
+                            t,
+                        )
+                        .debug_selector(move || format!("home-failed-open-{terminal}"))
+                        .on_click(cx.listener(
+                            move |this, _, window, cx| {
+                                this.open(Page::Session(terminal), window, cx)
+                            },
+                        )),
+                    ),
+            )
+            .when_some(self.said_line_in(&item.slot, true, t, cx), |d, line| {
+                d.child(line)
+            })
+            .into_any_element()
+    }
+
+    /// Answered today: what this window sent and the cards closed today, newest first. None
+    /// when nothing was.
+    fn home_today(&self, inbox: &Inbox, t: &Theme) -> Option<AnyElement> {
+        if inbox.answered.is_empty() {
+            return None;
+        }
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(head(
+                    None,
+                    "Answered today",
+                    Some(inbox.answered.len().to_string()),
+                    t,
+                ))
+                .children(
+                    inbox
+                        .answered
+                        .iter()
+                        .enumerate()
+                        .map(|(i, a)| self.answered_row(("home-answered", i as u64), a, t)),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The agents whose turn runs now, newest first: each its mark, its whole title, its space
+    /// and its computer; each opens its page.
     fn home_working(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let working: Vec<_> = self
             .model
@@ -120,10 +287,6 @@ impl Desk {
             let terminal = entry.terminal();
             let kind = self.shown_kind(*entry);
             let space = self.model.space(entry.workspace());
-            let name = match space {
-                Some(w) => format!("{} {}", state::short_space(w), entry.title()),
-                None => entry.title(),
-            };
             let machine = space
                 .filter(|w| state::machine_of(w.id) != 0)
                 .map(state::machine_name);
@@ -134,33 +297,44 @@ impl Desk {
                 t,
             )
             .debug_selector(move || format!("home-agent-{terminal}"))
-            .tooltip(ui::tip_text(name.clone(), *t))
-            .group(ui::AVATAR_ROW)
             .flex()
-            .items_center()
+            .items_start()
             .gap(px(8.))
-            .h(px(32.))
             .px(px(8.))
+            .py(px(5.))
             .rounded(px(9.))
             .hover(|s| ui::paint(s, t.hover()))
-            .child(ui::avatar(entry.program(), kind, 20., true, t))
+            .child(div().pt(px(4.)).child(ui::mark(kind, t, 11.)))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_size(px(13.))
-                    .child(name),
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .debug_selector(move || format!("home-agent-title-{terminal}"))
+                            .text_size(px(13.5))
+                            .whitespace_normal()
+                            .child(entry.title()),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .gap_x(px(6.))
+                            .text_size(px(12.))
+                            .when_some(space, |d, w| {
+                                d.child(
+                                    div()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(t.space(state::space_slot(w)))
+                                        .child(state::short_space(w)),
+                                )
+                            })
+                            .when_some(machine, |d, m| d.child(div().text_color(c(t.t2)).child(m))),
+                    ),
             )
-            .when_some(machine, |d, m| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .text_size(px(11.5))
-                        .text_color(c(t.t2))
-                        .child(m),
-                )
-            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 this.open(Page::Session(terminal), window, cx)
             }))
@@ -169,7 +343,12 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(head("Working now", Some(working.len().to_string()), t))
+            .child(head(
+                None,
+                "Working now",
+                Some(working.len().to_string()),
+                t,
+            ))
             .when(working.is_empty(), |d| {
                 d.child(quiet("No agent is working.", t))
             })
@@ -177,67 +356,108 @@ impl Desk {
             .into_any_element()
     }
 
-    /// Every computer with whether it answers and its agents; each opens its page.
+    /// Every computer with what it holds; one not reached says since when and why, with Retry,
+    /// as its heading in the column does. Each opens its page.
     fn home_computers(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let agents = self.model.agents();
+        let tally = self.tally_of(&agents);
         let machines = state::machines(&self.model.spaces);
-        let online = machines
-            .iter()
-            .filter(|(m, _, _)| self.machine_up(*m))
-            .count();
         div()
             .flex()
             .flex_col()
-            .gap(px(6.))
-            .child(head(
-                "Computers",
-                Some(format!("{online} of {} online", machines.len())),
-                t,
-            ))
-            .child(
+            .gap(px(2.))
+            .child(head(None, "Computers", None, t))
+            .children(machines.into_iter().map(|(m, name, _)| {
+                let (words, below) = self.machine_words(m, &tally);
+                let away = state::unreached(self.machine_state(m));
+                let ink = if away { t.t3 } else { t.t1 };
                 div()
                     .flex()
-                    .flex_wrap()
+                    .items_start()
                     .gap(px(6.))
-                    .children(machines.into_iter().map(|(m, name, _)| {
-                        let up = self.machine_up(m);
-                        let n = agents
-                            .iter()
-                            .filter(|e| state::machine_of(e.workspace()) == m)
-                            .count();
+                    .child(
                         ui::control(
                             ("home-computer", m as u64),
                             Role::Link,
                             format!(
-                                "{name}, {}, {}",
-                                if up { "online" } else { "not answering" },
-                                state::count(n, "agent")
+                                "{name}, {words}{}",
+                                below
+                                    .as_ref()
+                                    .map_or_else(String::new, |line| format!(" {line}"))
                             ),
                             t,
                         )
                         .debug_selector(move || format!("home-computer-{m}"))
+                        .flex_1()
+                        .min_w_0()
                         .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(8.))
-                        .border_1()
-                        .border_color(ca(t.hair))
+                        .items_start()
+                        .gap(px(8.))
+                        .px(px(8.))
+                        .py(px(5.))
+                        .rounded(px(9.))
                         .hover(|s| ui::paint(s, t.hover()))
-                        .text_size(px(12.5))
-                        .child(div().size(px(6.)).rounded_full().bg(c(if up {
-                            t.done
-                        } else {
-                            t.t3
-                        })))
-                        .child(name)
-                        .child(div().text_color(c(t.t2)).child(n.to_string()))
+                        .child(div().pt(px(2.)).child(ui::icon(
+                            Icon::Server,
+                            14.,
+                            c(if away { t.t3 } else { t.t2 }),
+                        )))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_baseline()
+                                        .gap_x(px(6.))
+                                        .child(
+                                            div()
+                                                .text_size(px(13.5))
+                                                .text_color(c(ink))
+                                                .whitespace_normal()
+                                                .child(name.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_size(px(12.))
+                                                .text_color(c(t.t2))
+                                                .child(words),
+                                        ),
+                                )
+                                .when_some(below, |d, line| {
+                                    d.child(
+                                        div()
+                                            .debug_selector(move || format!("home-down-{m}"))
+                                            .text_size(px(12.))
+                                            .text_color(c(t.t2))
+                                            .whitespace_normal()
+                                            .child(line),
+                                    )
+                                }),
+                        )
                         .on_click(cx.listener(
                             move |this, _, window, cx| this.open(Page::Computer(m), window, cx),
-                        ))
-                    })),
-            )
+                        )),
+                    )
+                    .when(self.retry_offered(m), |d| {
+                        d.child(
+                            ui::pill(("home-retry", m as u64), &format!("Retry {name}"), t)
+                                .debug_selector(move || format!("home-retry-{m}"))
+                                .flex_none()
+                                .mt(px(2.))
+                                .h(px(28.))
+                                .child("Retry")
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.retry_machine(m);
+                                    cx.notify();
+                                })),
+                        )
+                    })
+            }))
             .into_any_element()
     }
 
@@ -256,38 +476,47 @@ impl Desk {
             .flex()
             .flex_col()
             .gap(px(2.))
-            .child(head("Coming up", None, t))
+            .child(head(None, "Coming up", None, t))
             .when(next.is_empty(), |d| {
                 d.child(quiet("No schedule runs soon.", t))
             })
             .children(next.into_iter().map(|(at, s)| {
                 let id = s.id;
+                let when = qoop_tui::schedules::moment(at, self.now, self.zone);
                 ui::control(
                     ("home-schedule", id as u64),
                     Role::Link,
-                    format!(
-                        "{}, {}",
-                        s.name,
-                        qoop_tui::schedules::moment(at, self.now, self.zone)
-                    ),
+                    format!("{}, {when}", s.name),
                     t,
                 )
                 .debug_selector(move || format!("home-schedule-{id}"))
                 .flex()
-                .items_center()
+                .items_start()
                 .gap(px(8.))
-                .h(px(30.))
                 .px(px(8.))
+                .py(px(5.))
                 .rounded(px(9.))
                 .hover(|s| ui::paint(s, t.hover()))
-                .text_size(px(13.))
-                .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
+                .child(div().pt(px(2.)).child(ui::icon(Icon::Clock, 14., c(t.t2))))
                 .child(
                     div()
-                        .flex_none()
-                        .text_size(px(12.))
-                        .text_color(c(t.t2))
-                        .child(qoop_tui::schedules::moment(at, self.now, self.zone)),
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(13.5))
+                                .whitespace_normal()
+                                .child(s.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(c(t.t2))
+                                .whitespace_normal()
+                                .child(when),
+                        ),
                 )
                 .on_click(cx.listener(|this, _, window, cx| this.open(Page::Schedules, window, cx)))
             }))
@@ -301,23 +530,93 @@ impl Desk {
             _ => self.machine_state(m) == state::MachineState::Live,
         }
     }
+
+    /// Try again on a failed agent: `continue` and Enter typed into it, as a reply is (no
+    /// restart exists). Nothing on a computer not reached, or with no link.
+    pub(crate) fn try_again(&mut self, terminal: TerminalStream) {
+        let Some(row) = self.model.row(terminal) else {
+            return;
+        };
+        if !self.connected || self.as_of(row.workspace).is_some() {
+            return;
+        }
+        let _ = self.up.send(Up::Paste(terminal, b"continue".to_vec()));
+        let _ = self.up.send(Up::Input(terminal, b"\r".to_vec()));
+        self.said.insert(
+            Slot::Agent(terminal),
+            Said::Sent {
+                label: "continue".into(),
+                at: crate::app::unix_now(),
+            },
+        );
+    }
+
+    /// Ask each failed agent for its last rows, once per thing it did: Home's Failed card shows
+    /// them.
+    pub(crate) fn ask_failed_rows(&mut self) {
+        let wanted: Vec<(TerminalStream, Option<i64>)> = self
+            .model
+            .rows
+            .iter()
+            .filter(|r| Kind::of(r) == Kind::Status(Status::Failed))
+            .filter(|r| {
+                self.failed_rows
+                    .get(&r.terminal)
+                    .is_none_or(|(at, _)| *at != r.last_active_at_unix)
+            })
+            .map(|r| (r.terminal, r.last_active_at_unix))
+            .collect();
+        for (terminal, at) in wanted {
+            // Asked: nothing to show until it answers, and not asked again until it acts.
+            self.failed_rows.insert(terminal, (at, Vec::new()));
+            self.ask(ControlRequest::Scrollback {
+                id: format!("{FAILED}{terminal}"),
+                terminal,
+                up: FAILED_ROWS * 2,
+                rows: FAILED_ROWS * 2,
+            });
+        }
+    }
+
+    /// Take in a failed agent's last rows; false for any other `Scrollback`.
+    pub(crate) fn failed_rows_came(&mut self, id: &str, lines: &[String]) -> bool {
+        let Some(terminal) = id.strip_prefix(FAILED).and_then(|t| t.parse::<u32>().ok()) else {
+            return false;
+        };
+        // The rows under the last one written are the prompt's blank screen, not its words.
+        let end = lines
+            .iter()
+            .rposition(|l| !l.trim().is_empty())
+            .map_or(0, |at| at + 1);
+        let rows = lines[end.saturating_sub(FAILED_ROWS)..end]
+            .iter()
+            .map(|l| l.trim_end().to_string())
+            .collect();
+        if let Some(entry) = self.failed_rows.get_mut(&terminal) {
+            entry.1 = rows;
+        }
+        true
+    }
 }
 
-/// A part's heading and its count.
-fn head(title: &str, count: Option<String>, t: &Theme) -> impl IntoElement {
+/// A part's heading: its state's mark and word in that state's ink, or a plain title; and its
+/// count.
+fn head(kind: Option<Kind>, title: &str, count: Option<String>, t: &Theme) -> impl IntoElement {
     div()
         .flex()
-        .items_baseline()
+        .items_center()
         .gap(px(8.))
         .pt(px(4.))
         .pb(px(2.))
+        .children(kind.map(|k| ui::mark(k, t, 13.)))
         .child(
             div()
-                .text_size(px(13.5))
+                .text_size(px(15.))
                 .font_weight(FontWeight::SEMIBOLD)
+                .text_color(c(kind.map_or(t.t1, |k| ui::word_ink(k, t))))
                 .child(title.to_string()),
         )
-        .children(count.map(|n| div().text_size(px(12.5)).text_color(c(t.t2)).child(n)))
+        .children(count.map(|n| div().text_size(px(13.)).text_color(c(t.t2)).child(n)))
 }
 
 fn quiet(text: &str, t: &Theme) -> impl IntoElement {
