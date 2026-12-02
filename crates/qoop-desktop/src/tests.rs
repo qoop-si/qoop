@@ -10060,6 +10060,7 @@ fn home_keys_answer_the_oldest_card(cx: &mut TestAppContext) {
 /// Not now: `x` puts the card with the keys away, and so does a click on another card's.
 #[gpui::test]
 fn home_not_now_puts_the_card_away(cx: &mut TestAppContext) {
+    use crate::state::Slot;
     let (desk, mut vcx, mut rx) = open(cx);
     vcx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1600.)));
     answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100), (1, 11, 1, 300)]));
@@ -10079,9 +10080,36 @@ fn home_not_now_puts_the_card_away(cx: &mut TestAppContext) {
             .collect()
     };
     vcx.simulate_keystrokes("x");
+    assert_eq!(
+        put(&mut rx),
+        Vec::<u32>::new(),
+        "not before the arming time"
+    );
+    std::thread::sleep(qoop_tui::answers::ARMING);
+    // A pick held on the card is dropped, never sent after it was put away.
+    vcx.simulate_keystrokes("1");
+    assert_eq!(held_slot(&desk, &vcx), Some(Slot::Agent(3)));
+    vcx.simulate_keystrokes("x");
     assert_eq!(put(&mut rx), vec![3], "x on the oldest");
+    assert_eq!(held_slot(&desk, &vcx), None, "its pick dropped");
+    // The daemon took it: the other card moves up and has the keys. A second x at once is
+    // never for it.
+    answer(&desk, &mut vcx, asking(&[(1, 11, 1, 300)]));
+    vcx.simulate_keystrokes("x");
+    assert_eq!(
+        put(&mut rx),
+        Vec::<u32>::new(),
+        "the card that moved up stays"
+    );
+    assert!(
+        !sent(&mut rx).iter().any(|u| matches!(
+            u,
+            Up::Request(r) if matches!(**r, ControlRequest::AnswerMenu { .. })
+        )),
+        "nothing answered"
+    );
     click_on(&mut vcx, "card-x-t1");
-    assert_eq!(put(&mut rx), vec![1], "a click on the other");
+    assert_eq!(put(&mut rx), vec![1], "a click on it");
 }
 
 /// A failed agent is on Home's right, not under Needs you: its last rows are read once and
@@ -10369,4 +10397,203 @@ fn cmd_comma_on_settings_closes_go_to(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(desk.read_with(&vcx, |d, _| d.palette.is_none()), "closed");
     assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Settings);
+}
+
+/// The fixture with agent 2 failed since `at`.
+fn failed_listing(at: i64) -> ControlResponse {
+    let mut rows = fixture().rows;
+    rows[1].status = Some("failed".into());
+    rows[1].state = "failed".into();
+    rows[1].last_active_at_unix = Some(at);
+    ControlResponse::Agents {
+        id: "agents".into(),
+        agents: rows,
+        splits: Vec::new(),
+        qass_checks: None,
+    }
+}
+
+fn typed_continue(ups: &[Up]) -> usize {
+    ups.iter()
+        .filter(|u| matches!(u, Up::Paste(2, b) if b == b"continue"))
+        .count()
+}
+
+/// Try again types only into an agent still failed, over a fresh link, once per failure: before
+/// the rows are fresh it is off and says why; once sent it goes until the agent acts again; an
+/// agent that recovered gets nothing.
+#[gpui::test]
+fn home_try_again_goes_once_and_only_while_it_can(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    answer(&desk, &mut vcx, failed_listing(1900));
+    desk.update(&mut vcx, |d, cx| {
+        d.fresh = false;
+        cx.notify();
+    });
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("home-again-2").is_none(), "not pressable");
+    assert!(vcx.debug_bounds("home-again-off-2").is_some(), "off");
+    assert!(vcx.debug_bounds("home-again-why-2").is_some(), "with why");
+    sent(&mut rx);
+    desk.update(&mut vcx, |d, _| d.try_again(2));
+    assert_eq!(
+        typed_continue(&sent(&mut rx)),
+        0,
+        "nothing over a stale link"
+    );
+    desk.update(&mut vcx, |d, cx| {
+        d.fresh = true;
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    click_on(&mut vcx, "home-again-2");
+    assert_eq!(typed_continue(&sent(&mut rx)), 1, "typed once");
+    assert!(vcx.debug_bounds("home-again-2").is_none(), "gone once sent");
+    desk.update(&mut vcx, |d, _| d.try_again(2));
+    assert_eq!(typed_continue(&sent(&mut rx)), 0, "never twice");
+    // It acted and failed again: Try again is back.
+    let later = crate::app::unix_now() + 5;
+    answer(&desk, &mut vcx, failed_listing(later));
+    assert!(vcx.debug_bounds("home-again-2").is_some(), "a new failure");
+    // It recovered before the click: nothing typed.
+    let mut rows = fixture().rows;
+    rows[1].status = Some("working".into());
+    rows[1].state = "working".into();
+    desk.update(&mut vcx, |d, _| {
+        d.model.rows = rows;
+        d.try_again(2);
+    });
+    assert_eq!(
+        typed_continue(&sent(&mut rx)),
+        0,
+        "not into a recovered agent"
+    );
+}
+
+/// A failed agent's rows asked and never answered are asked again after a new connection; a
+/// refusal is asked again on the next listing; one out is never asked twice.
+#[gpui::test]
+fn home_failed_rows_are_asked_again_when_unanswered(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let asked = |rx: &mut UnboundedReceiver<Up>| -> usize {
+        let rows = |r: &ControlRequest| matches!(r, ControlRequest::Scrollback { terminal: 2, .. });
+        sent(rx)
+            .iter()
+            .filter(|u| matches!(u, Up::Request(r) if rows(r)))
+            .count()
+    };
+    sent(&mut rx);
+    answer(&desk, &mut vcx, failed_listing(1900));
+    assert_eq!(asked(&mut rx), 1);
+    answer(&desk, &mut vcx, failed_listing(1900));
+    assert_eq!(asked(&mut rx), 0, "out: not asked twice");
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.apply(Down::Connected, window, cx)));
+    answer(&desk, &mut vcx, failed_listing(1900));
+    assert_eq!(asked(&mut rx), 1, "the new connection asks again");
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Failed {
+            id: "failed-rows-2".into(),
+            reason: "unavailable".into(),
+        },
+    );
+    answer(&desk, &mut vcx, failed_listing(1900));
+    assert_eq!(asked(&mut rx), 1, "a refusal asks again");
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Scrollback {
+            id: "failed-rows-2".into(),
+            terminal: 2,
+            from: 0,
+            total: 1,
+            lines: vec!["failed".into()],
+        },
+    );
+    answer(&desk, &mut vcx, failed_listing(1900));
+    assert_eq!(asked(&mut rx), 0, "read: not asked again until it acts");
+}
+
+/// The failed card on Home has Not now, as the Inbox's card for a failure does.
+#[gpui::test]
+fn home_failed_card_has_not_now(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    answer(&desk, &mut vcx, failed_listing(1900));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
+    vcx.run_until_parked();
+    sent(&mut rx);
+    click_on(&mut vcx, "card-x-t2");
+    assert!(
+        sent(&mut rx).iter().any(|u| matches!(
+            u,
+            Up::Request(r) if matches!(**r, ControlRequest::PutAway { terminal: 2, .. })
+        )),
+        "Not now puts it away"
+    );
+}
+
+/// `w` on a card whose field is open keeps its words and only gives it the keys; opening the
+/// field of another keeps the first one's words as its draft.
+#[gpui::test]
+fn writing_my_own_never_loses_the_words_in_an_open_field(cx: &mut TestAppContext) {
+    use crate::state::Slot;
+    let (desk, mut vcx, _rx) = open(cx);
+    answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100), (1, 11, 1, 300)]));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
+    vcx.run_until_parked();
+    std::thread::sleep(qoop_tui::answers::ARMING);
+    vcx.simulate_keystrokes("w");
+    vcx.simulate_input("half an answer");
+    let words = |vcx: &mut VisualTestContext| {
+        desk.update(vcx, |d, cx| {
+            d.own
+                .as_ref()
+                .map(|o| (o.terminal, o.field.read(cx).text.clone()))
+        })
+    };
+    assert_eq!(words(&mut vcx), Some((3, "half an answer".to_string())));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open_own(3, None, window, cx)));
+    assert_eq!(
+        words(&mut vcx),
+        Some((3, "half an answer".to_string())),
+        "the same field, its words kept"
+    );
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open_own(1, None, window, cx)));
+    assert_eq!(words(&mut vcx), Some((1, String::new())));
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.drafts.get(&Slot::Agent(3)).cloned()),
+        Some("half an answer".to_string()),
+        "the first one's words wait as its draft"
+    );
+}
+
+/// A key on Home acts on the card with the keys, and that card is scrolled into view.
+#[gpui::test]
+fn a_key_on_home_brings_its_card_into_view(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
+    answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100), (1, 11, 1, 300)]));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
+    vcx.run_until_parked();
+    let list = vcx.debug_bounds("home-waiting").expect("Needs you");
+    vcx.simulate_event(gpui::ScrollEvent {
+        position: list.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        ..Default::default()
+    });
+    vcx.run_until_parked();
+    let card = |vcx: &mut VisualTestContext| vcx.debug_bounds("inbox-card-t3").expect("its card");
+    assert!(card(&mut vcx).origin.y < list.origin.y, "scrolled away");
+    std::thread::sleep(qoop_tui::answers::ARMING);
+    vcx.simulate_keystrokes("1");
+    vcx.run_until_parked();
+    vcx.run_until_parked();
+    let top = card(&mut vcx).origin.y;
+    assert!(
+        top >= list.origin.y - gpui::px(16.) && top < list.origin.y + list.size.height,
+        "back in view: {top:?} under {:?}",
+        list.origin.y
+    );
 }

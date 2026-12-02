@@ -210,6 +210,11 @@ pub struct Desk {
     /// A failed agent's last rows (read with `Scrollback`), under when it last did something:
     /// Home's Failed card shows them.
     pub(crate) failed_rows: HashMap<u32, (Option<i64>, Vec<String>)>,
+    /// The failed agents whose rows are asked and not answered yet, under when they last did
+    /// something.
+    pub(crate) failed_asked: HashMap<u32, Option<i64>>,
+    /// The card a key acts on and since when it has had the keys: `x` waits the arming time.
+    pub(crate) keyed_at: Option<(state::Slot, Instant)>,
     /// Why Done did not put a wait away (an older daemon), said on that card.
     pub(crate) done_said: HashMap<u32, String>,
     /// Finished and Answered today listed in full, not their first lines.
@@ -488,6 +493,8 @@ impl Desk {
             drafts: HashMap::new(),
             last_words: HashMap::new(),
             failed_rows: HashMap::new(),
+            failed_asked: HashMap::new(),
+            keyed_at: None,
             done_said: HashMap::new(),
             quiet_all: false,
             card_focus: Default::default(),
@@ -606,6 +613,7 @@ impl Desk {
                 self.lost_at = None;
                 self.qoop_said = None;
                 self.reach.forget_links();
+                self.failed_rows_forget();
                 // A New work asked for before the connection dropped: asked again, under its id.
                 self.ask_pending();
                 // A new connection, maybe a new daemon: say the size again. A `Scrollback` out
@@ -675,6 +683,7 @@ impl Desk {
             || self.remote_setting_came(&answer)
             || self.board_answered(&answer, cx)
             || self.words_came(&answer, cx)
+            || self.failed_rows_came(&answer)
         {
             return;
         }
@@ -776,11 +785,7 @@ impl Desk {
                 total,
                 lines,
                 ..
-            } => {
-                if !self.failed_rows_came(&id, &lines) {
-                    self.scrolled_back(&id, from, total, lines)
-                }
-            }
+            } => self.scrolled_back(&id, from, total, lines),
             ControlResponse::Workspaces { workspaces, .. } => {
                 self.link_reasons = state::link_reasons(&workspaces);
                 let back = self.reach.note(&workspaces, self.now);
@@ -1941,6 +1946,7 @@ impl Render for Desk {
         self.win_h = f32::from(window.viewport_size().height);
         let inbox = self.inbox();
         self.follow_card_focus(&inbox, window, cx);
+        self.note_keyed(&inbox);
         self.update_hold(&inbox, window, cx);
         self.update_inbox_hold(&inbox, window, cx);
         self.follow_reader(&inbox, window, cx);

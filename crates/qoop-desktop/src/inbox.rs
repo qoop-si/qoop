@@ -434,19 +434,19 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> bool {
         let list = self.inbox();
-        // On an agent's page, its Answer panel's: the agent's own menu.
-        let item = match self.page {
-            Page::Session(_) => self
-                .card_offers()
-                .and_then(|(terminal, ..)| self.model.row(terminal))
-                .map(|row| self.page_item(&list, row)),
-            _ => self.keyed_item(&list),
-        };
-        let Some(item) = item else {
+        let Some(item) = self.key_item(&list) else {
             return false;
         };
+        // A key acts on the card in sight: Home scrolls it into view.
+        if self.page == Page::Home {
+            *self.reveal.borrow_mut() = Some(item.slot.clone());
+        }
         if key == "x" {
-            self.not_now(&item.slot, window, cx);
+            // Gated as a digit is, and on the card having had the keys a moment: a second `x`
+            // never puts away the card that has just moved up unseen.
+            if self.x_armed(&item) {
+                self.not_now(&item.slot, window, cx);
+            }
             return true;
         }
         if item.lost {
@@ -541,9 +541,54 @@ impl Desk {
     /// leaves every Inbox until the agent acts again.
     pub(crate) fn not_now(&mut self, slot: &Slot, window: &mut Window, cx: &mut Context<Self>) {
         match slot {
+            // Its put away takes the place of any pick held on it.
             Slot::Card(id) => self.put_away(id, window, cx),
-            Slot::Agent(terminal) => self.done_waiting(*terminal, cx),
+            // A pick held on it is dropped first: never sent after the card was put away.
+            Slot::Agent(terminal) => {
+                self.undo(Some(slot), cx);
+                self.done_waiting(*terminal, cx)
+            }
         }
+    }
+
+    /// The card a key on this page acts on: on an agent's page its Answer panel's (the agent's
+    /// own menu), else the card the keys answer ([`Self::keyed_item`]).
+    fn key_item(&self, list: &Inbox) -> Option<Item> {
+        match self.page {
+            Page::Session(_) => self
+                .card_offers()
+                .and_then(|(terminal, ..)| self.model.row(terminal))
+                .map(|row| self.page_item(list, row)),
+            _ => self.keyed_item(list),
+        }
+    }
+
+    /// Before each frame: since when the card a key acts on has had the keys.
+    pub(crate) fn note_keyed(&mut self, list: &Inbox) {
+        let slot = self.key_item(list).map(|i| i.slot);
+        if self.keyed_at.as_ref().map(|(s, _)| s) != slot.as_ref() {
+            self.keyed_at = slot.map(|s| (s, std::time::Instant::now()));
+        }
+    }
+
+    /// Whether `x` may put `item` away: it has had the keys for the arming time, and a menu's
+    /// question is armed as for a digit.
+    fn x_armed(&self, item: &Item) -> bool {
+        let now = std::time::Instant::now();
+        let held = self.keyed_at.as_ref().is_some_and(|(slot, at)| {
+            *slot == item.slot && now.duration_since(*at) >= qoop_tui::answers::ARMING
+        });
+        let menu = match &item.slot {
+            Slot::Agent(terminal) if item.kind == ItemKind::Menu => {
+                self.model.row(*terminal).and_then(|r| {
+                    r.menu
+                        .as_ref()
+                        .map(|m| self.holds.armed(*terminal, m.seal, r.menu_seal, now))
+                })
+            }
+            _ => None,
+        };
+        held && menu.unwrap_or(true)
     }
 
     /// The agent or card a pick is for, as the hold bar names it.
@@ -1387,7 +1432,7 @@ impl Desk {
     /// the computer, "via qass" for a card qass passed on; Not now at its right (`x` on the card
     /// with the keys), which takes it off the Inbox as the owner asked (2026-12-01): a qass card
     /// is put away, an agent's wait until the agent acts again.
-    fn card_head(
+    pub(crate) fn card_head(
         &self,
         item: &Item,
         row: Option<&AgentRow>,
@@ -1775,7 +1820,7 @@ impl Desk {
     }
 
     /// Why Not now or Done did not take for `terminal`, while it says so.
-    fn done_note(&self, terminal: TerminalStream, t: &Theme) -> Option<AnyElement> {
+    pub(crate) fn done_note(&self, terminal: TerminalStream, t: &Theme) -> Option<AnyElement> {
         let why = self.done_said.get(&terminal)?.clone();
         Some(
             div()

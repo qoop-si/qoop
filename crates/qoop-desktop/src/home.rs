@@ -6,7 +6,7 @@
 
 use gpui::{AnyElement, Context, FontWeight, Role, div, prelude::*, px};
 use qoop_domain::status::Status;
-use qoop_runtime::control::{ControlRequest, TerminalStream};
+use qoop_runtime::control::{ControlRequest, ControlResponse, TerminalStream};
 use qoop_tui::inbox::{Inbox, Item, ItemKind};
 
 use crate::app::{Desk, Page};
@@ -46,6 +46,7 @@ impl Desk {
             .child(ui::scroll(
                 div()
                     .id("home-waiting")
+                    .debug_selector(|| "home-waiting".to_string())
                     .flex_1()
                     .min_w_0()
                     .h_full()
@@ -170,7 +171,7 @@ impl Desk {
             .get(&terminal)
             .map(|(_, rows)| rows.clone())
             .filter(|rows| !rows.is_empty());
-        let reached = row.is_some_and(|r| self.as_of(r.workspace).is_none());
+        let again = self.again(terminal);
         div()
             .id(("home-failed", u64::from(terminal)))
             .debug_selector(move || format!("home-failed-{terminal}"))
@@ -182,7 +183,8 @@ impl Desk {
             .bg(c(t.card))
             .border_1()
             .border_color(ca(t.hair))
-            .child(self.card_meta(item, row, t))
+            // Not now, as the Inbox's card for a failure has: off every Inbox until it acts again.
+            .child(self.card_head(item, row, terminal as usize, false, t, cx))
             .child(
                 div()
                     .text_size(px(14.))
@@ -202,8 +204,9 @@ impl Desk {
                     .flex_wrap()
                     .items_center()
                     .gap(px(4.))
-                    .when(reached, |d| {
-                        d.child(
+                    // Sent for this failure: its Sent line says so, and there is no second.
+                    .map(|d| match &again {
+                        Again::Ready => d.child(
                             ui::pill(
                                 ("home-again", u64::from(terminal)),
                                 "Try again: type continue and Enter",
@@ -218,7 +221,18 @@ impl Desk {
                                     cx.notify();
                                 },
                             )),
-                        )
+                        ),
+                        Again::Off(why) => d.child(
+                            ui::pill_off(
+                                ("home-again", u64::from(terminal)),
+                                &format!("Try again, unavailable: {why}"),
+                                t,
+                            )
+                            .debug_selector(move || format!("home-again-off-{terminal}"))
+                            .h(px(30.))
+                            .child("Try again"),
+                        ),
+                        Again::Sent => d,
                     })
                     .child(
                         crate::inbox::extra_button(
@@ -235,9 +249,26 @@ impl Desk {
                         )),
                     ),
             )
+            .when_some(
+                match again {
+                    Again::Off(why) => Some(why),
+                    _ => None,
+                },
+                |d, why| {
+                    d.child(
+                        div()
+                            .debug_selector(move || format!("home-again-why-{terminal}"))
+                            .text_size(px(12.5))
+                            .text_color(c(t.t2))
+                            .whitespace_normal()
+                            .child(why),
+                    )
+                },
+            )
             .when_some(self.said_line_in(&item.slot, true, t, cx), |d, line| {
                 d.child(line)
             })
+            .children(self.done_note(terminal, t))
             .into_any_element()
     }
 
@@ -531,28 +562,56 @@ impl Desk {
         }
     }
 
-    /// Try again on a failed agent: `continue` and Enter typed into it, as a reply is (no
-    /// restart exists). Nothing on a computer not reached, or with no link.
-    pub(crate) fn try_again(&mut self, terminal: TerminalStream) {
+    /// Whether Try again can type into `terminal` now, as a held reply is typed: only into an
+    /// agent still failed, over a fresh link to a computer reached, and once per failure.
+    pub(crate) fn again(&self, terminal: TerminalStream) -> Again {
         let Some(row) = self.model.row(terminal) else {
-            return;
+            return Again::Off("It has gone.".into());
         };
-        if !self.connected || self.as_of(row.workspace).is_some() {
+        if Kind::of(row) != Kind::Status(Status::Failed) {
+            return Again::Off("It is no longer failed.".into());
+        }
+        if !self.connected || !self.fresh {
+            return Again::Off("qoop is connecting again, so nothing can be typed now.".into());
+        }
+        if self.as_of(row.workspace).is_some() {
+            let machine = self
+                .model
+                .space(row.workspace)
+                .map_or_else(|| "Its computer".to_string(), state::machine_name);
+            return Again::Off(format!(
+                "{machine} is not reached, so nothing can be typed."
+            ));
+        }
+        // Sent for this failure: it has not acted since.
+        let sent = matches!(
+            self.said.get(&Slot::Agent(terminal)),
+            Some(Said::Sent { label, at })
+                if label == AGAIN && row.last_active_at_unix.is_none_or(|acted| acted <= *at)
+        );
+        if sent { Again::Sent } else { Again::Ready }
+    }
+
+    /// Try again on a failed agent: `continue` and Enter typed into it, as a reply is (no
+    /// restart exists). Nothing unless [`Self::again`] says it is ready.
+    pub(crate) fn try_again(&mut self, terminal: TerminalStream) {
+        if self.again(terminal) != Again::Ready {
             return;
         }
-        let _ = self.up.send(Up::Paste(terminal, b"continue".to_vec()));
+        let _ = self.up.send(Up::Paste(terminal, AGAIN.as_bytes().to_vec()));
         let _ = self.up.send(Up::Input(terminal, b"\r".to_vec()));
         self.said.insert(
             Slot::Agent(terminal),
             Said::Sent {
-                label: "continue".into(),
+                label: AGAIN.into(),
                 at: crate::app::unix_now(),
             },
         );
     }
 
     /// Ask each failed agent for its last rows, once per thing it did: Home's Failed card shows
-    /// them.
+    /// them. One asked and not answered is not asked again until a new connection or a refusal
+    /// forgets it ([`Self::failed_rows_forget`], [`Self::failed_rows_came`]).
     pub(crate) fn ask_failed_rows(&mut self) {
         let wanted: Vec<(TerminalStream, Option<i64>)> = self
             .model
@@ -560,15 +619,14 @@ impl Desk {
             .iter()
             .filter(|r| Kind::of(r) == Kind::Status(Status::Failed))
             .filter(|r| {
-                self.failed_rows
-                    .get(&r.terminal)
-                    .is_none_or(|(at, _)| *at != r.last_active_at_unix)
+                let asked = self.failed_asked.get(&r.terminal);
+                let read = self.failed_rows.get(&r.terminal).map(|(at, _)| at);
+                asked != Some(&r.last_active_at_unix) && read != Some(&r.last_active_at_unix)
             })
             .map(|r| (r.terminal, r.last_active_at_unix))
             .collect();
         for (terminal, at) in wanted {
-            // Asked: nothing to show until it answers, and not asked again until it acts.
-            self.failed_rows.insert(terminal, (at, Vec::new()));
+            self.failed_asked.insert(terminal, at);
             self.ask(ControlRequest::Scrollback {
                 id: format!("{FAILED}{terminal}"),
                 terminal,
@@ -578,10 +636,25 @@ impl Desk {
         }
     }
 
-    /// Take in a failed agent's last rows; false for any other `Scrollback`.
-    pub(crate) fn failed_rows_came(&mut self, id: &str, lines: &[String]) -> bool {
-        let Some(terminal) = id.strip_prefix(FAILED).and_then(|t| t.parse::<u32>().ok()) else {
+    /// A new connection: a `Scrollback` out went with the old one and is never answered, so
+    /// what was asked is asked again.
+    pub(crate) fn failed_rows_forget(&mut self) {
+        self.failed_asked.clear();
+    }
+
+    /// Take in a failed agent's last rows, or its refusal (asked again on the next listing);
+    /// false for any other answer.
+    pub(crate) fn failed_rows_came(&mut self, answer: &ControlResponse) -> bool {
+        let Some(terminal) = answer
+            .request_id()
+            .strip_prefix(FAILED)
+            .and_then(|t| t.parse::<u32>().ok())
+        else {
             return false;
+        };
+        let asked = self.failed_asked.remove(&terminal);
+        let ControlResponse::Scrollback { lines, .. } = answer else {
+            return true;
         };
         // The rows under the last one written are the prompt's blank screen, not its words.
         let end = lines
@@ -592,11 +665,24 @@ impl Desk {
             .iter()
             .map(|l| l.trim_end().to_string())
             .collect();
-        if let Some(entry) = self.failed_rows.get_mut(&terminal) {
-            entry.1 = rows;
+        if let Some(at) = asked {
+            self.failed_rows.insert(terminal, (at, rows));
         }
         true
     }
+}
+
+/// What Try again types into a failed agent.
+const AGAIN: &str = "continue";
+
+/// Whether Try again can go now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Again {
+    Ready,
+    /// Sent for this failure: the card's Sent line says so, and it is not sent twice.
+    Sent,
+    /// Not now, and why.
+    Off(String),
 }
 
 /// A part's heading: its state's mark and word in that state's ink, or a plain title; and its
