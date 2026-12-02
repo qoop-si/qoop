@@ -80,6 +80,8 @@ impl Desk {
     /// Open New agent, in `space` or the space of the page on screen. A task closed unstarted
     /// comes back as it was left (STATE-41), in `space` when one is asked for.
     pub fn new_work(&mut self, space: Option<i64>, window: &mut Window, cx: &mut Context<Self>) {
+        // Go to closes first, so the sheet gives the focus back to what had it before.
+        self.close_palette(window, cx);
         if let Some(sheet) = self.sheet.as_ref() {
             // Already open: never built again over what is typed in it.
             window.focus(&sheet.stops[0], cx);

@@ -704,6 +704,21 @@ impl Desk {
         true
     }
 
+    /// New rows the hold keeps back: counted at the foot, not drawn. Only what will show once
+    /// let go: not the rows of a space that stays folded.
+    pub(crate) fn held_back(&self, drawn: &Drawn, inbox: &Inbox) -> usize {
+        if self.held.is_none() {
+            return 0;
+        }
+        self.live_column(inbox)
+            .blocks
+            .iter()
+            .filter(|b| b.open)
+            .flat_map(|b| b.rows.iter())
+            .filter(|t| !drawn.has_row(**t))
+            .count()
+    }
+
     /// The Agents strip, the filter, the new-space field, the list and its foot.
     pub(crate) fn agent_list(
         &self,
@@ -717,19 +732,7 @@ impl Desk {
             agents.iter().map(|e| (e.terminal(), *e)).collect();
         let tab = self.side_filter;
         let shown = agents.iter().filter(|e| state::in_filter(e, tab)).count();
-        // New rows the hold keeps back: counted, not drawn.
-        // Only what will show once let go: not the rows of a space that stays folded.
-        let fresh = if self.held.is_some() {
-            let live = self.live_column(inbox);
-            live.blocks
-                .iter()
-                .filter(|b| b.open)
-                .flat_map(|b| b.rows.iter())
-                .filter(|t| !drawn.has_row(**t))
-                .count()
-        } else {
-            0
-        };
+        let fresh = self.held_back(drawn, inbox);
         let nothing = self.listed && agents.is_empty();
         div()
             .flex()

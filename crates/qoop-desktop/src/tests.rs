@@ -1645,7 +1645,12 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
     vcx.run_until_parked();
     press(&mut vcx, 3, "Go to");
-    assert!(desk.read_with(&vcx, |d, _| d.palette_open), "Go to asked");
+    assert!(
+        desk.read_with(&vcx, |d, _| d.palette.is_some()),
+        "Go to opens"
+    );
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
     // Further down, the order switch, the filter and each heading's controls are Tab stops:
     // Tab reaches acme-web's `...`, and Space opens its menu.
     let more = desk
@@ -6978,6 +6983,19 @@ fn the_qass_block_opens_qass_and_says_when_it_asks(cx: &mut TestAppContext) {
         desk.read_with(&vcx, |d, _| d.nav_on(Page::Qass)),
         "selected"
     );
+    // "asks you 1" is its own button: the Inbox, on qass's cards.
+    click_on(&mut vcx, "qass-asks");
+    desk.read_with(&vcx, |d, _| {
+        assert_eq!(d.page, Page::Inbox, "asks you N opens the Inbox");
+        assert_eq!(
+            d.inbox_filter,
+            crate::inbox::Filter::FromQass,
+            "on From qass"
+        );
+    });
+    // The rest of the block still opens qass's page.
+    click_on(&mut vcx, "nav-qass");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(9));
 }
 
 /// The four tabs open their pages, and the one on screen is the selected one; the Inbox's
@@ -7016,14 +7034,196 @@ fn cmd_k_and_the_go_to_field_ask_for_the_palette(cx: &mut TestAppContext) {
     sent(&mut rx);
     vcx.simulate_keystrokes("cmd-k");
     vcx.run_until_parked();
-    assert!(desk.read_with(&vcx, |d, _| d.palette_open), "Cmd-K");
+    assert!(desk.read_with(&vcx, |d, _| d.palette.is_some()), "Cmd-K");
     assert!(
         !sent(&mut rx).iter().any(|u| matches!(u, Up::Input(..))),
         "the terminal never hears it"
     );
-    desk.update(&mut vcx, |d, _| d.palette_open = false);
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
     click_on(&mut vcx, "goto");
-    assert!(desk.read_with(&vcx, |d, _| d.palette_open), "the field");
+    assert!(
+        desk.read_with(&vcx, |d, _| d.palette.is_some()),
+        "the field"
+    );
+}
+
+/// The window on agent 1's page, with agent 2 (waiting on the person) named as D7's shop tax
+/// agent.
+fn on_the_tax_desk(
+    cx: &mut TestAppContext,
+) -> (Entity<Desk>, VisualTestContext, UnboundedReceiver<Up>) {
+    let (desk, mut vcx, rx) = open(cx);
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            for r in d.model.rows.iter_mut().filter(|r| r.terminal == 2) {
+                r.agent_title = Some("Fix checkout tax rounding for EU orders".into());
+            }
+            for w in d.model.spaces.iter_mut().filter(|w| w.id == 1) {
+                w.name = "shop".into();
+            }
+            d.open(Page::Session(1), window, cx);
+        })
+    });
+    vcx.run_until_parked();
+    (desk, vcx, rx)
+}
+
+fn palette_field_focused(desk: &Entity<Desk>, vcx: &mut VisualTestContext) -> bool {
+    vcx.update(|window, cx| {
+        desk.read(cx)
+            .palette
+            .as_ref()
+            .is_some_and(|p| p.field.read(cx).focus.is_focused(window))
+    })
+}
+
+/// Cmd-K opens Go to with the focus in its field and every group drawn; "tax" keeps the shop
+/// tax agent and its Needs-you row and drops the rest; Enter opens that agent's page and
+/// closes it.
+#[gpui::test]
+fn go_to_filters_by_the_typed_words_and_enter_opens_the_agent(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = on_the_tax_desk(cx);
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    assert!(
+        palette_field_focused(&desk, &mut vcx),
+        "the focus is in its field"
+    );
+    for row in [
+        "palette-need-t:2",
+        "palette-agent-1",
+        "palette-agent-2",
+        "palette-space-1",
+        "palette-page-home",
+        "palette-action-new",
+    ] {
+        assert!(vcx.debug_bounds(row).is_some(), "{row} before typing");
+    }
+    vcx.simulate_input("TAX");
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("palette-need-t:2").is_some(),
+        "its Needs-you row"
+    );
+    assert!(vcx.debug_bounds("palette-agent-2").is_some(), "the agent");
+    for gone in [
+        "palette-agent-1",
+        "palette-space-1",
+        "palette-page-home",
+        "palette-action-new",
+    ] {
+        assert!(vcx.debug_bounds(gone).is_none(), "{gone} is dropped");
+    }
+    // Words in any order: "shop tax" still keeps it.
+    vcx.simulate_keystrokes("cmd-backspace");
+    vcx.simulate_input("rounding shop");
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("palette-agent-2").is_some(), "any order");
+    vcx.simulate_keystrokes("down enter");
+    vcx.run_until_parked();
+    desk.read_with(&vcx, |d, _| {
+        assert_eq!(d.page, Page::Session(2), "the agent's page");
+        assert!(d.palette.is_none(), "closed");
+    });
+}
+
+/// Escape closes Go to and gives the focus back to the terminal it was opened from; words
+/// nothing holds say so.
+#[gpui::test]
+fn escape_closes_go_to_and_the_focus_goes_back(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = on_the_tax_desk(cx);
+    let on_term = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| desk.read(cx).term_focus.is_focused(window))
+    };
+    assert!(on_term(&mut vcx), "the terminal has the keys");
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    vcx.simulate_input("zzqx");
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("palette-none").is_some(),
+        "Nothing matches"
+    );
+    vcx.simulate_keystrokes("escape");
+    vcx.run_until_parked();
+    assert!(desk.read_with(&vcx, |d, _| d.palette.is_none()), "closed");
+    assert!(on_term(&mut vcx), "the focus is back on the terminal");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(1));
+    // Cmd-K twice: open, then closed.
+    vcx.simulate_keystrokes("cmd-k cmd-k");
+    vcx.run_until_parked();
+    assert!(
+        desk.read_with(&vcx, |d, _| d.palette.is_none()),
+        "Cmd-K closes it"
+    );
+    assert!(on_term(&mut vcx));
+}
+
+/// Over the page, Go to's scrim takes every click: nothing under it is picked, and a click on
+/// it closes Go to.
+#[gpui::test]
+fn a_click_on_go_to_never_reaches_the_answer_under_it(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let mut rows = fixture().rows;
+    rows[1].menu = Some(crate::state::tests::edit_menu(5));
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        },
+    );
+    let at = vcx
+        .debug_bounds("inbox-2-1")
+        .expect("the card's answer 1")
+        .center();
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert!(
+        desk.read_with(&vcx, |d, _| d.holds.held.is_empty()),
+        "the scrim took the click"
+    );
+    if desk.read_with(&vcx, |d, _| d.palette.is_some()) {
+        // The answer lay under the panel: a click on the bare scrim closes it.
+        vcx.simulate_click(
+            gpui::point(gpui::px(20.), gpui::px(880.)),
+            gpui::Modifiers::none(),
+        );
+        vcx.run_until_parked();
+    }
+    assert!(
+        desk.read_with(&vcx, |d, _| d.palette.is_none()),
+        "a click on the scrim closes it"
+    );
+    assert!(desk.read_with(&vcx, |d, _| d.holds.held.is_empty()));
+}
+
+/// Nothing typed into Go to reaches the terminal: letters, digits, `u`, the arrows, Tab and
+/// Backspace are its own.
+#[gpui::test]
+fn keys_in_go_to_never_reach_the_terminal(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = on_the_tax_desk(cx);
+    sent(&mut rx);
+    vcx.simulate_keystrokes("cmd-k");
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("l s 1 u x left right up down tab backspace");
+    vcx.simulate_input("echo hi");
+    vcx.run_until_parked();
+    assert!(
+        !sent(&mut rx).iter().any(|u| matches!(u, Up::Input(..))),
+        "the terminal heard nothing"
+    );
+    let typed = desk.read_with(&vcx, |d, cx| {
+        d.palette.as_ref().map(|p| p.field.read(cx).text.clone())
+    });
+    assert_eq!(typed.as_deref(), Some("ls1uecho hi"), "the field has them");
+    assert!(palette_field_focused(&desk, &mut vcx));
 }
 
 // The desktop redesign, P2: the agent list.
@@ -7545,7 +7745,50 @@ fn the_list_holds_while_hovered_or_focused(cx: &mut TestAppContext) {
         2,
         "the tab counts it"
     );
+    // A new agent in acme-web, which is open: held back, and counted at the foot.
+    let mut rows = fixture().rows;
+    for r in &mut rows {
+        match r.terminal {
+            5 => r.last_active_at_unix = Some(1990),
+            4 => {
+                r.status = Some("blocked".into());
+                r.state = "waiting".into();
+            }
+            _ => {}
+        }
+    }
+    rows.push(crate::state::tests::row(
+        6,
+        1,
+        "working",
+        "claude",
+        "a new one",
+    ));
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        },
+    );
+    assert!(vcx.debug_bounds("tree-row-6").is_none(), "held back");
+    assert!(
+        vcx.debug_bounds("side-new").is_some(),
+        "the new row is counted"
+    );
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d
+            .held
+            .as_ref()
+            .map(|h| d.held_back(h, &d.inbox()))),
+        Some(1),
+        "1 new"
+    );
     pointer_away(&mut vcx);
+    assert!(vcx.debug_bounds("side-new").is_none(), "let go: shown");
     let after = drawn_blocks(&desk, &vcx);
     assert_eq!(after[0], (Some(2), true), "settled once: api first, open");
     // A row leaving the filter stays, dimmed, while held.
