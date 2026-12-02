@@ -1741,12 +1741,17 @@ fn the_question_card_holds_a_digit_and_sends_it(cx: &mut TestAppContext) {
     );
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
     vcx.run_until_parked();
-    // Claude's own digits; its 3 is the "always" option, which takes none.
-    for digit in [1, 2, 4, 5, 6] {
+    // Claude's own digits; its 3 is the "always" option, which takes none. qoop's own offers
+    // have letters, no number.
+    for digit in [1, 2, 4] {
         let at = format!("card-2-{digit}");
         let at: &'static str = Box::leak(at.into_boxed_str());
         assert!(vcx.debug_bounds(at).is_some(), "{at} is drawn");
     }
+    assert!(vcx.debug_bounds("card-2-5").is_none() && vcx.debug_bounds("card-2-6").is_none());
+    assert!(
+        vcx.debug_bounds("inbox-explain-2").is_some() && vcx.debug_bounds("own-open-2").is_some()
+    );
     assert!(
         vcx.debug_bounds("card-2-0").is_some(),
         "the always option, no digit"
@@ -1954,7 +1959,7 @@ fn a_stale_question_card_is_neutral_and_closed(cx: &mut TestAppContext) {
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("question-card").is_some());
-    assert!(vcx.debug_bounds("own-open-off").is_none(), "answerable");
+    assert!(vcx.debug_bounds("own-open-2").is_some(), "answerable");
     // As `wire` does after each batch: the news applied, then the window drawn again.
     vcx.update(|window, cx| {
         desk.update(cx, |d, cx| {
@@ -1973,8 +1978,8 @@ fn a_stale_question_card_is_neutral_and_closed(cx: &mut TestAppContext) {
     );
     assert!(vcx.debug_bounds("question-card-when").is_some());
     assert!(
-        vcx.debug_bounds("own-open-off").is_some(),
-        "the answer field is closed"
+        vcx.debug_bounds("own-open-2").is_none(),
+        "no answer field to open"
     );
     // The pane header and the tab chip above the card go neutral with it.
     let (kind, word) = desk.read_with(&vcx, |d, _| {
@@ -2623,7 +2628,7 @@ fn an_ended_hand_leaves_no_sent_line(cx: &mut TestAppContext) {
                 },
             );
             let t = d.theme();
-            d.said_line(&slot, &t, cx).is_some()
+            d.said_line_in(&slot, true, &t, cx).is_some()
         })
     });
     assert!(!shown, "the row is not with qass any more");
@@ -5067,7 +5072,7 @@ fn ctrl_a_tab_and_next_waiting_open_the_agent_that_waits(cx: &mut TestAppContext
     assert!(vcx.debug_bounds("next-waiting-count").is_some());
 }
 
-/// The agent page keeps the question under the terminal with what is asked wrapped whole, the
+/// The agent page keeps its Answer panel under the terminal, which shows the question, the
 /// panel that used to sit beside it is gone, and the task strip is a drawer that opens and
 /// closes.
 #[gpui::test]
@@ -5091,17 +5096,18 @@ fn the_agent_page_has_the_card_under_the_terminal_and_drawers_closed(cx: &mut Te
     );
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
     vcx.run_until_parked();
-    let context = vcx.debug_bounds("question-context").expect("what is asked");
-    assert!(
-        context.size.height > gpui::px(30.),
-        "one long line wraps to more than one: {:?}",
-        context.size
-    );
+    // The terminal shows the question: the Answer panel says so and does not repeat it.
+    let line = vcx
+        .debug_bounds("question-card-line")
+        .expect("the Answer line");
     let card = vcx.debug_bounds("question-card").expect("the card");
+    assert!(card.contains(&line.origin), "inside the panel");
     assert!(
-        card.contains(&context.origin),
-        "the context is inside the card, not in a panel beside it"
+        vcx.debug_bounds("question-context").is_none(),
+        "not repeated"
     );
+    let term = vcx.debug_bounds("pane-2").expect("the terminal");
+    assert!(card.top() >= term.bottom(), "under the terminal");
     // A tall card scrolls inside its own room: it never runs past the window.
     vcx.simulate_resize(gpui::size(gpui::px(1280.), gpui::px(700.)));
     vcx.run_until_parked();
@@ -6241,6 +6247,25 @@ fn bash_menu(seal: u64, lines: usize, wide: usize) -> qoop_runtime::control::Age
     .expect("menu")
 }
 
+/// A menu of `n` answers (at most 9), each `wide` words long past its number: the agent page's
+/// Answer panel grows with its answers, not with what the terminal shows.
+fn options_menu(seal: u64, n: usize, wide: usize) -> qoop_runtime::control::AgentMenu {
+    let options: Vec<serde_json::Value> = (1..=n)
+        .map(|i| {
+            serde_json::json!({
+                "key": i.to_string(),
+                "label": format!("Run step {i} {}", "word ".repeat(wide).trim_end()),
+            })
+        })
+        .collect();
+    serde_json::from_value(serde_json::json!({
+        "question": "Which step?",
+        "seal": seal,
+        "options": options,
+    }))
+    .expect("menu")
+}
+
 /// Agents 2 and 3 ask `menus` (agent 3 is blocked for it); the others as the fixture has them.
 fn ask(
     desk: &Entity<Desk>,
@@ -6289,21 +6314,21 @@ fn the_hold_line_takes_its_own_room_on_the_agent_page(cx: &mut TestAppContext) {
         let (desk, mut vcx, mut rx) = open(cx);
         vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
         vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
-        // The most context that leaves the card whole in its room, and the most there is: 12
-        // rows that wrap, taller than the room before any pick.
-        let fits = (0..=12)
+        // The most answers that leave the card whole in its room, and the most there are: 9
+        // long answers that wrap, taller than the room before any pick.
+        let fits = (1..=9)
             .rev()
             .find(|&n| {
                 ask(
                     &desk,
                     &mut vcx,
-                    [Some(bash_menu(100 + n as u64, n, 0)), None],
+                    [Some(options_menu(100 + n as u64, n, 0)), None],
                 );
                 let below = vcx.debug_bounds("agent-below").expect("the room");
                 whole_in(below, vcx.debug_bounds("question-card").expect("the card"))
             })
             .expect("a card that fits");
-        ask(&desk, &mut vcx, [Some(bash_menu(150, 12, 170)), None]);
+        ask(&desk, &mut vcx, [Some(options_menu(150, 9, 60)), None]);
         assert!(
             !whole_in(
                 vcx.debug_bounds("agent-below").expect("the room"),
@@ -6311,11 +6336,11 @@ fn the_hold_line_takes_its_own_room_on_the_agent_page(cx: &mut TestAppContext) {
             ),
             "the tall card is taller than its room at {w}x{h}"
         );
-        for (n, wide) in [(fits, 0), (12, 170)] {
+        for (n, wide) in [(fits, 0), (9, 60)] {
             ask(
                 &desk,
                 &mut vcx,
-                [Some(bash_menu(200 + n as u64, n, wide)), None],
+                [Some(options_menu(200 + n as u64, n, wide)), None],
             );
             std::thread::sleep(qoop_tui::answers::ARMING);
             vcx.simulate_keystrokes("1");
@@ -9604,7 +9629,7 @@ fn the_panel_lists_only_other_agents_items(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(
         vcx.debug_bounds("others-none").is_some(),
-        "Nothing else waits."
+        "Nothing else needs you"
     );
     assert!(vcx.debug_bounds("others-head").is_some(), "the head stays");
 }
@@ -10162,4 +10187,186 @@ fn home_working_now_names_are_whole(cx: &mut TestAppContext) {
         title.origin.x + title.size.width <= side.origin.x + side.size.width,
         "inside its column"
     );
+}
+
+/// D2: the agent page's Answer panel says the terminal shows the question and offers the
+/// agent's own digits only. A digit, with the terminal's keys, is held with the hold bar (Undo,
+/// Send now) and Enter sends it now. `q`, `e` and `w` act on this agent once the terminal does
+/// not have the keys, never while it has them, and a field keeps its keys.
+#[gpui::test]
+fn the_answer_panel_holds_sends_now_and_takes_letters_off_the_terminal(cx: &mut TestAppContext) {
+    use crate::state::{Pick, Slot};
+    let (desk, mut vcx, mut rx) = open(cx);
+    answer(&desk, &mut vcx, asking(&[(2, 22, 1, 100)]));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
+    vcx.run_until_parked();
+    assert!(
+        vcx.debug_bounds("question-card-line").is_some(),
+        "the Answer line"
+    );
+    for at in ["card-2-1", "card-2-2", "card-2-4", "card-2-0"] {
+        assert!(vcx.debug_bounds(at).is_some(), "{at}: the agent's own");
+    }
+    assert!(
+        vcx.debug_bounds("card-2-5").is_none(),
+        "Explain has a letter"
+    );
+    std::thread::sleep(qoop_tui::answers::ARMING);
+    // The terminal has the keys: a letter is the terminal's.
+    assert!(term_has_keys(&desk, &mut vcx));
+    vcx.simulate_keystrokes("q");
+    assert_eq!(held_slot(&desk, &vcx), None, "q went to the terminal");
+    sent(&mut rx);
+    vcx.simulate_keystrokes("2");
+    assert_eq!(held_pick(&desk, &vcx), Some(Pick::Key("2".into())));
+    for at in ["held-line", "held-undo", "held-undo-key", "held-send"] {
+        assert!(inside(&mut vcx, at, "question-card"), "{at} in the panel");
+    }
+    vcx.simulate_keystrokes("enter");
+    assert_eq!(held_slot(&desk, &vcx), None, "sent now");
+    let asked = request_of(&sent(&mut rx), |r| {
+        matches!(r, ControlRequest::AnswerMenu { terminal: 2, .. })
+    })
+    .expect("sent at once");
+    let ControlRequest::AnswerMenu { key, .. } = asked else {
+        unreachable!()
+    };
+    assert_eq!(key, "2");
+    // The next question: off the terminal, the letters are this agent's.
+    answer(&desk, &mut vcx, asking(&[(2, 23, 2, 100)]));
+    std::thread::sleep(qoop_tui::answers::ARMING);
+    vcx.simulate_keystrokes("ctrl-a a");
+    assert!(!term_has_keys(&desk, &mut vcx));
+    // The digits stay the agent's with the page's keys too.
+    vcx.simulate_keystrokes("1");
+    assert_eq!(held_pick(&desk, &vcx), Some(Pick::Key("1".into())));
+    vcx.simulate_keystrokes("u ctrl-a a");
+    vcx.simulate_keystrokes("e");
+    assert!(
+        matches!(held_pick(&desk, &vcx), Some(Pick::Text { .. })),
+        "e explains"
+    );
+    assert_eq!(held_slot(&desk, &vcx), Some(Slot::Agent(2)));
+    vcx.simulate_keystrokes("u");
+    vcx.simulate_keystrokes("ctrl-a a");
+    vcx.simulate_keystrokes("q");
+    assert_eq!(
+        held_pick(&desk, &vcx),
+        Some(Pick::Qass),
+        "q hands it to qass"
+    );
+    vcx.simulate_keystrokes("u");
+    vcx.simulate_keystrokes("ctrl-a a");
+    vcx.simulate_keystrokes("w");
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.own.as_ref().map(|o| o.terminal)),
+        Some(2),
+        "w opens the field"
+    );
+    vcx.simulate_keystrokes("q");
+    assert_eq!(
+        held_slot(&desk, &vcx),
+        None,
+        "typed into the field, not picked"
+    );
+}
+
+/// After an answer goes, the agent's column row says "Sent 15:30" (and its name says it), on
+/// through the move the answer made, until its state moves again.
+#[gpui::test]
+fn the_column_row_says_sent_until_the_state_moves_again(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    answer(&desk, &mut vcx, asking(&[(2, 22, 1, 100)]));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
+    vcx.run_until_parked();
+    std::thread::sleep(qoop_tui::answers::ARMING);
+    sent(&mut rx);
+    vcx.simulate_keystrokes("1 enter");
+    let asked = request_of(&sent(&mut rx), |r| {
+        matches!(r, ControlRequest::AnswerMenu { terminal: 2, .. })
+    })
+    .expect("sent");
+    let ControlRequest::AnswerMenu { id, .. } = asked else {
+        unreachable!()
+    };
+    assert!(
+        vcx.debug_bounds("tree-sent-2").is_none(),
+        "not before it went"
+    );
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::MenuAnswered { id, answers: true },
+    );
+    vcx.run_until_parked();
+    let word = desk.read_with(&vcx, |d, _| d.sent_word(2)).expect("Sent");
+    let clock = word.strip_prefix("Sent ").expect("Sent HH:MM");
+    assert!(
+        clock.len() == 5 && clock.as_bytes()[2] == b':',
+        "a local clock: {word}"
+    );
+    assert!(vcx.debug_bounds("tree-sent-2").is_some(), "on the row");
+    let name = |desk: &Entity<Desk>, vcx: &VisualTestContext| {
+        desk.read_with(vcx, |d, _| {
+            let inbox = d.inbox();
+            let row = d.model.row(2).expect("the row");
+            d.row_name(crate::state::Entry::Live(row), &inbox)
+        })
+    };
+    assert!(
+        name(&desk, &vcx).ends_with(&format!(", {word}")),
+        "and in its name"
+    );
+    let moved = |status: &str| {
+        let ControlResponse::Agents {
+            mut agents,
+            splits,
+            qass_checks,
+            ..
+        } = asking(&[])
+        else {
+            unreachable!()
+        };
+        agents[1].status = Some(status.into());
+        agents[1].state = status.into();
+        agents[1].menu = None;
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents,
+            splits,
+            qass_checks,
+        }
+    };
+    // The move the answer made: still said.
+    answer(&desk, &mut vcx, moved("working"));
+    assert!(
+        vcx.debug_bounds("tree-sent-2").is_some(),
+        "while it works on it"
+    );
+    answer(&desk, &mut vcx, moved("working"));
+    assert!(vcx.debug_bounds("tree-sent-2").is_some(), "the same state");
+    // The next move: gone, from its name too.
+    answer(&desk, &mut vcx, moved("done"));
+    assert!(
+        vcx.debug_bounds("tree-sent-2").is_none(),
+        "the state moved again"
+    );
+    assert!(!name(&desk, &vcx).contains("Sent"));
+}
+
+/// Cmd-, on Settings with Go to open closes Go to and stays on Settings.
+#[gpui::test]
+fn cmd_comma_on_settings_closes_go_to(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Settings, window, cx)));
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("cmd-k");
+    assert!(
+        desk.read_with(&vcx, |d, _| d.palette.is_some()),
+        "Go to is open"
+    );
+    vcx.simulate_keystrokes("cmd-,");
+    vcx.run_until_parked();
+    assert!(desk.read_with(&vcx, |d, _| d.palette.is_none()), "closed");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Settings);
 }

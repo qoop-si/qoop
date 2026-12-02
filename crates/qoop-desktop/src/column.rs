@@ -1692,6 +1692,12 @@ impl Desk {
                             .child(word),
                     )
                     .children(age.map(|age| div().text_color(c(t.t3)).child(age)))
+                    .children(self.sent_word(terminal).filter(|_| !stale).map(|sent| {
+                        div()
+                            .debug_selector(move || format!("tree-sent-{terminal}"))
+                            .text_color(c(t.t2))
+                            .child(sent)
+                    }))
                     .when(handed || cards > 0, |d| {
                         d.child(
                             div()

@@ -253,6 +253,9 @@ pub struct Desk {
     /// Picks waiting out their 3 s, and what became of each sent one, per agent.
     pub holds: state::Holds,
     pub said: HashMap<state::Slot, Said>,
+    /// An agent whose answer went: when, and the state it took after (once it left Needs
+    /// you). Its column row says "Sent 15:30" until that state moves again.
+    pub(crate) sent_rows: HashMap<u32, (i64, Option<state::Kind>)>,
     /// The pick just held: where it is drawn, the list or room around it scrolls it into view,
     /// once (`Desk::reveal_once`).
     pub(crate) reveal: std::cell::RefCell<Option<state::Slot>>,
@@ -511,6 +514,7 @@ impl Desk {
             review_focus: cx.focus_handle(),
             holds: state::Holds::default(),
             said: HashMap::new(),
+            sent_rows: HashMap::new(),
             reveal: Default::default(),
             too_old: BTreeSet::new(),
             own: None,
@@ -693,7 +697,9 @@ impl Desk {
                     if !matches!(self.said.get(&slot), Some(Said::Sending { .. })) {
                         self.said.remove(&slot);
                     }
+                    self.sent_rows.remove(&terminal);
                 }
+                self.sent_moved();
                 self.note_hand();
                 self.listed = true;
                 self.answered_elsewhere(&before);
@@ -1048,6 +1054,9 @@ impl Desk {
                 "," => {
                     if free && self.page != Page::Settings {
                         self.open(Page::Settings, window, cx);
+                    } else if free {
+                        // Already there: Go to closes, as it does on its way to a page.
+                        self.close_palette(window, cx);
                     }
                     cx.stop_propagation();
                     return;
@@ -1199,9 +1208,62 @@ impl Desk {
         cx.notify();
     }
 
+    /// "Sent 15:30" for an agent whose answer went, while its row says so.
+    pub(crate) fn sent_word(&self, terminal: u32) -> Option<String> {
+        let (at, _) = self.sent_rows.get(&terminal)?;
+        Some(format!("Sent {}", state::clock(*at, self.zone)))
+    }
+
+    /// After a new agent list: "Sent 15:30" stays on a row through the move its answer made
+    /// (off Needs you) and goes at the next one, or with the row.
+    fn sent_moved(&mut self) {
+        let rows = &self.model.rows;
+        self.sent_rows.retain(|terminal, (_, after)| {
+            let Some(row) = rows.iter().find(|r| r.terminal == *terminal) else {
+                return false;
+            };
+            let now = state::Kind::of(row);
+            match after {
+                None if now.needs_you() => true,
+                None => {
+                    *after = Some(now);
+                    true
+                }
+                Some(kind) => *kind == now,
+            }
+        });
+    }
+
+    /// On an agent's page, the newest pick held for that agent while the menu it was made on is
+    /// still up (a card's: while the card is open): what `u` undoes and Enter sends there.
+    fn held_here(&self) -> Option<state::Slot> {
+        let Page::Session(terminal) = self.page else {
+            return None;
+        };
+        let menu_seal = self
+            .model
+            .row(terminal)
+            .and_then(|r| r.menu.as_ref())
+            .map(|m| m.seal);
+        self.holds
+            .held
+            .iter()
+            .rev()
+            .find(|h| match &h.slot {
+                state::Slot::Agent(t) => *t == terminal && h.seal != 0 && menu_seal == Some(h.seal),
+                state::Slot::Card(id) => self
+                    .asks
+                    .iter()
+                    .any(|a| a.card == *id && a.terminal == Some(terminal) && a.status == "open"),
+            })
+            .map(|h| h.slot.clone())
+    }
+
     /// While a question card is on screen, the Inbox or Home is: a digit picks its answer, `q`,
     /// `e`, `w` and `x` are the card's own offers and Not now there, `u` undoes the pick, Enter in
-    /// the own-answer field holds those words. Other keys go on as before.
+    /// the own-answer field holds those words. On an agent's page that waits, its Answer panel
+    /// takes the same keys for that agent (digits while the terminal has the keys, `q`, `e` and
+    /// `w` while it does not) and Enter sends a held pick now. Other keys go on as before.
     fn answer_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
         if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
@@ -1230,28 +1292,8 @@ impl Desk {
                     .filter(|slot| self.holds.of(slot).is_some())
                     .map(Some)
                     .or_else(|| (!self.holds.held.is_empty()).then_some(None))
-            } else if let Page::Session(terminal) = self.page {
-                let asks = &self.asks;
-                let menu_seal = self
-                    .model
-                    .row(terminal)
-                    .and_then(|r| r.menu.as_ref())
-                    .map(|m| m.seal);
-                self.holds
-                    .held
-                    .iter()
-                    .rev()
-                    .find(|h| match &h.slot {
-                        state::Slot::Agent(t) => {
-                            *t == terminal && h.seal != 0 && menu_seal == Some(h.seal)
-                        }
-                        state::Slot::Card(id) => asks.iter().any(|a| {
-                            a.card == *id && a.terminal == Some(terminal) && a.status == "open"
-                        }),
-                    })
-                    .map(|h| Some(h.slot.clone()))
             } else {
-                None
+                self.held_here().map(Some)
             };
             if let Some(slot) = slot {
                 self.undo(slot.as_ref(), cx);
@@ -1266,17 +1308,43 @@ impl Desk {
             _ => None,
         };
         let letter = matches!(keys::typed(k), "q" | "e" | "w" | "x");
+        let term_keys = self.term_focus.is_focused(window);
+        // On an agent's page that waits: its Answer panel's keys.
+        let asking = matches!(self.page, Page::Session(_)) && self.card_offers().is_some();
+        // Enter sends this agent's held pick now, where `u` would undo it (the terminal or the
+        // page has the keys; a control keeps its own Enter).
+        if asking
+            && k.key == "enter"
+            && !keys::newline(k)
+            && (term_keys || self.focus.is_focused(window))
+            && let Some(slot) = self.held_here()
+        {
+            self.send_now(Some(&slot), cx);
+            cx.stop_propagation();
+            return;
+        }
         let taken = match digit {
             _ if on_cards && (digit.is_some() || letter) => {
                 self.card_key(keys::typed(k), window, cx)
             }
-            // Digits only while the keys are the terminal's: a control keeps its own.
-            Some(d)
-                if self.own.is_none()
-                    && self.card_offers().is_some()
-                    && self.term_focus.is_focused(window) =>
+            // Digits only while the keys are the terminal's or the page's (`ctrl-a a`): a
+            // control keeps its own.
+            Some(_)
+                if asking && self.own.is_none() && (term_keys || self.focus.is_focused(window)) =>
             {
-                self.digit(d, window, cx)
+                self.card_key(keys::typed(k), window, cx);
+                true
+            }
+            // qoop's own offers by their letters, only while the terminal does not have the
+            // keys, nor the drawer beside it (another agent's block, the changes).
+            None if asking
+                && matches!(keys::typed(k), "q" | "e" | "w")
+                && !term_keys
+                && !self.panel_focus.contains_focused(window, cx)
+                && !self.review_focus.contains_focused(window, cx) =>
+            {
+                self.card_key(keys::typed(k), window, cx);
+                true
             }
             _ => false,
         };

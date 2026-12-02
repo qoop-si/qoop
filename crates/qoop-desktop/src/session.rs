@@ -738,7 +738,7 @@ impl Desk {
                                         .flex_col()
                                         .gap(px(10.))
                                         .when_some(asking, |d, row| {
-                                            d.child(self.question_card(row, t, cx))
+                                            d.child(self.question_card(row, inbox, t, cx))
                                         })
                                         .when_some(
                                             self.closed_card.as_ref().filter(|(on, _, _)| {
@@ -1473,7 +1473,7 @@ impl Desk {
                             .px(px(4.))
                             .text_size(px(13.))
                             .text_color(c(t.t2))
-                            .child("Nothing else waits."),
+                            .child("Nothing else needs you"),
                     )
                 })
                 .children(drawn.iter().map(|(slot, who)| {
