@@ -480,6 +480,8 @@ pub fn light() -> bool {
 thread_local! {
     /// A test's own palette, on its own thread: the switch above is the whole process's.
     pub(crate) static TEST_LIGHT: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    /// A test's own fit, on its own thread, for the same reason.
+    static TEST_FITTED: std::cell::Cell<Option<Fitted>> = const { std::cell::Cell::new(None) };
 }
 
 /// The background colour the terminal answered with, packed with a presence bit: zero is
@@ -503,14 +505,17 @@ pub fn set_ground(rgb: Option<[u8; 3]>) {
 /// The dark table is measured on black. On a lighter dark page (Ghostty's default
 /// `#282c34`) the same entries lose their contrast: the selected row 236 is 1.06 to 1 there
 /// and the faint text 3.1. So each grey is lifted until it reads on the page as it reads on
-/// black, and the raised rows are picked again on that page. Hues stay: they hold on any
-/// dark page a person would choose.
+/// black, and the raised rows are picked again on that page. The bright hues hold on any
+/// dark page a person would choose; the two calm steps that are read (a calm space's title,
+/// the calm brand) take their family's brighter step when the page would wash them out.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Fitted {
     /// The entry each grey of the ramp, 232 to 255, is painted as.
     ramp: [u8; 24],
     selected: u8,
     status: u8,
+    space_calm: [u8; 6],
+    brand_calm: u8,
 }
 
 impl Fitted {
@@ -527,7 +532,18 @@ impl Fitted {
         },
         selected: SELECTED_BG,
         status: STATUS_BG,
+        space_calm: SPACE_CALM_INKS,
+        brand_calm: dark_ink(Role::BrandCalm),
     };
+
+    /// The entry a role of the dark table is painted in on this page.
+    fn dark(&self, role: Role) -> u8 {
+        match role {
+            Role::SpaceCalm(n) => self.space_calm[n % SPACE_CALM_INKS.len()],
+            Role::BrandCalm => self.brand_calm,
+            _ => self.grey(dark_ink(role)),
+        }
+    }
 
     /// The entry a dark ink is painted as: a grey of the ramp is lifted, anything else kept.
     fn grey(&self, entry: u8) -> u8 {
@@ -543,6 +559,10 @@ impl Fitted {
 static FITTED: std::sync::RwLock<Fitted> = std::sync::RwLock::new(Fitted::TODAY);
 
 fn fitted() -> Fitted {
+    #[cfg(test)]
+    if let Some(fitted) = TEST_FITTED.with(std::cell::Cell::get) {
+        return fitted;
+    }
     *FITTED
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -599,9 +619,22 @@ fn fit(ground: [u8; 3]) -> Fitted {
     };
     let selected = raise(SELECTED_BG, None);
     let status = raise(STATUS_BG, Some(selected));
+    // A calm step reads as it does on black, up to the 4.5 a title needs, or it is drawn in
+    // its family's brighter step: the space's own ink, the light table's calm brand.
+    let keeps = |calm: u8| on_page(calm) >= on_black(calm).min(4.5);
+    let space_calm = std::array::from_fn(|n| {
+        let calm = SPACE_CALM_INKS[n];
+        if keeps(calm) { calm } else { SPACE_INKS[n] }
+    });
+    let brand_calm = match dark_ink(Role::BrandCalm) {
+        calm if keeps(calm) => calm,
+        _ => light_ink(Role::BrandCalm),
+    };
     Fitted {
         selected,
         status,
+        space_calm,
+        brand_calm,
         ..lifted
     }
 }
@@ -672,7 +705,7 @@ fn ink(role: Role) -> u8 {
     if light() {
         light_ink(role)
     } else {
-        fitted().grey(dark_ink(role))
+        fitted().dark(role)
     }
 }
 
@@ -1176,11 +1209,13 @@ mod tests {
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
     }
 
-    /// On the pages dark terminals ship with (Ghostty's `#282c34`, Tomorrow Night's
-    /// `#1d1f21`, Nord's `#2e3440`, a near black, a flat grey), the fitted greys keep every
-    /// text role at 4.5 to 1 on the page and on both raised rows, each grey keeps the contrast
-    /// it has on black, and the selected row and the status bar stand off the page and from
-    /// each other. On black, on a light page and with no answer, it is today's table.
+    /// On the pages dark terminals ship with (Ghostty's `#282c34`, Tomorrow Night, Nord,
+    /// Dracula, Solarized, Gruvbox, Catppuccin, Tokyo Night, VS Code, a near black, a flat
+    /// grey), the fitted greys keep every text role at 4.5 to 1 on the page and on both raised
+    /// rows, each grey keeps the contrast it has on black, a space's title reads at 4.5 in
+    /// either step, the calm brand holds what it has on black, and the selected row and the
+    /// status bar stand off the page and from each other. On black, on a light page and with
+    /// no answer, it is today's table.
     #[test]
     fn the_dark_greys_fit_the_page_the_terminal_has() {
         let contrast = super::contrast;
@@ -1191,6 +1226,12 @@ mod tests {
             [0x28, 0x2c, 0x34],
             [0x1d, 0x1f, 0x21],
             [0x2e, 0x34, 0x40],
+            [0x28, 0x2a, 0x36],
+            [0x00, 0x2b, 0x36],
+            [0x28, 0x28, 0x28],
+            [0x1e, 0x1e, 0x2e],
+            [0x1a, 0x1b, 0x26],
+            [0x1e, 0x1e, 0x1e],
             [8, 3, 0],
             [0x30, 0x30, 0x30],
         ] {
@@ -1233,7 +1274,70 @@ mod tests {
                 fitted.status
             );
             assert_ne!(fitted.selected, fitted.status, "{page:?}");
+            for n in 0..SPACE_INKS.len() {
+                for role in [Role::Space(n), Role::SpaceCalm(n)] {
+                    let ratio = contrast(entry_rgb(fitted.dark(role)), page);
+                    assert!(ratio >= 4.5, "{role:?} is {ratio:.2}:1 on {page:?}");
+                }
+            }
+            let calm = dark_ink(Role::BrandCalm);
+            let (now, before) = (
+                contrast(entry_rgb(fitted.dark(Role::BrandCalm)), page),
+                contrast(entry_rgb(calm), [0; 3]),
+            );
+            assert!(
+                now >= before.min(4.5),
+                "calm brand is {now:.2}:1 on {page:?}"
+            );
         }
+    }
+
+    /// What is painted follows the fit in effect: on Ghostty's page the selected row, the
+    /// status bar, a grey and a calm space's title come out in their fitted entries, and with
+    /// no answer in today's.
+    #[test]
+    fn the_escapes_paint_the_fit_in_effect() {
+        let level = crate::colorlevel::Level::Palette;
+        let today = (
+            selected_for(level),
+            status_for(level),
+            fg_for(Role::Faint, level),
+        );
+        let ghostty = fit([0x28, 0x2c, 0x34]);
+        TEST_FITTED.with(|cell| cell.set(Some(ghostty)));
+        assert_eq!(
+            selected_for(level),
+            format!(
+                "\x1b[0;48;5;{};38;5;{}m",
+                ghostty.selected,
+                ghostty.grey(245)
+            )
+        );
+        assert_eq!(
+            status_for(level),
+            format!("\x1b[0;48;5;{};38;5;{}m", ghostty.status, ghostty.grey(245))
+        );
+        assert_eq!(
+            fg_for(Role::Faint, level),
+            format!("\x1b[0;38;5;{}m", ghostty.grey(243))
+        );
+        assert_eq!(raised_bg(), ghostty.selected);
+        assert_eq!(indexed(Role::SpaceCalm(4)), ghostty.space_calm[4]);
+        assert_ne!(selected_for(level), today.0, "the selected row moved");
+        assert_ne!(fg_for(Role::Faint, level), today.2, "the faint grey lifted");
+        TEST_FITTED.with(|cell| cell.set(None));
+        assert_eq!(
+            (
+                selected_for(level),
+                status_for(level),
+                fg_for(Role::Faint, level)
+            ),
+            today
+        );
+        assert_eq!(
+            today.0, "\x1b[0;48;5;236;38;5;245m",
+            "no answer paints today's row"
+        );
     }
 
     /// The text roles are read, so each holds 4.5 to 1 on every ground it is painted on: the
