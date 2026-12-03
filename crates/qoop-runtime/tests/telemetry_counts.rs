@@ -148,6 +148,7 @@ async fn each_thing_counts_where_it_happens_and_once() {
             skip_until: None,
             done_at: None,
             deferred: None,
+            trigger: Default::default(),
         })
         .expect("a schedule");
     // The slot the row holds now: the daemon's own look may have claimed one meanwhile.
@@ -174,6 +175,7 @@ async fn each_thing_counts_where_it_happens_and_once() {
                     terminal: None,
                     seen: None,
                     run: None,
+                    prompted_at: None,
                 }),
             },
         )

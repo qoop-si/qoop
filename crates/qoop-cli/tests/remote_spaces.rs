@@ -776,6 +776,9 @@ async fn via_reaches_the_named_machine(tui: &mut Tui, space: i64, local_socket: 
                 cwd: "/tmp".into(),
                 space: None,
                 prompt: "echo via".into(),
+                to: None,
+                every: None,
+                quiet: None,
             }),
         },
     ))

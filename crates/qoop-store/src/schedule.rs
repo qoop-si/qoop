@@ -252,6 +252,24 @@ pub enum ScheduleError {
     NameTaken(String),
 }
 
+/// Where a schedule's runs go and how often a watch looks: kept in `schedule_trigger`, so an
+/// older binary reads the row as before (a watch every 5 minutes, each run a fresh agent).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Trigger {
+    /// The name of the tab whose agent gets every run, woken or started when it has to be.
+    pub target: Option<String>,
+    /// A watch's interval in seconds; none is the default.
+    pub every: Option<i64>,
+    /// `HH:MM-HH:MM` in local time: a watch is not checked inside it.
+    pub quiet: Option<String>,
+}
+
+impl Trigger {
+    fn is_empty(&self) -> bool {
+        self == &Self::default()
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScheduleRow {
     pub id: i64,
@@ -285,14 +303,16 @@ pub struct ScheduleRow {
     /// A due slot was put off because the Mac could not stay awake for it: the first such
     /// slot, and why. Kept in `schedule_defer` until the claim that runs it.
     pub deferred: Option<(i64, String)>,
+    pub trigger: Trigger,
 }
 
 const COLUMNS: &str = "s.id, s.name, s.cron, s.at, s.agent, s.cwd, s.space, s.prompt, s.paused, \
                        s.created_at, s.last_slot, s.last_at, s.last_result, s.last_terminal, w.command, \
-                       m.skip_until, m.done_at, d.slot, d.why";
+                       m.skip_until, m.done_at, d.slot, d.why, t.target, t.every, t.quiet";
 
 const FROM: &str = "schedule s LEFT JOIN schedule_watch w ON w.schedule = s.id \
                     LEFT JOIN schedule_mark m ON m.schedule = s.id \
+                    LEFT JOIN schedule_trigger t ON t.schedule = s.id \
                     LEFT JOIN schedule_defer d ON d.schedule = s.id \
                     AND (s.last_slot IS NULL OR d.slot > s.last_slot)";
 
@@ -319,7 +339,30 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
             (Some(since), Some(why)) => Some((since, why)),
             _ => None,
         },
+        trigger: Trigger {
+            target: r.get(19)?,
+            every: r.get(20)?,
+            quiet: r.get(21)?,
+        },
     })
+}
+
+/// Write `trigger` as schedule `id`'s, or drop its row when it says nothing.
+fn set_trigger(tx: &Connection, id: i64, trigger: &Trigger) -> rusqlite::Result<()> {
+    if trigger.is_empty() {
+        tx.execute(
+            "DELETE FROM schedule_trigger WHERE schedule = ?1",
+            params![id],
+        )?;
+        return Ok(());
+    }
+    tx.execute(
+        "INSERT INTO schedule_trigger (schedule, target, every, quiet) VALUES (?1, ?2, ?3, ?4) \
+         ON CONFLICT(schedule) DO UPDATE SET target = excluded.target, every = excluded.every, \
+         quiet = excluded.quiet",
+        params![id, trigger.target, trigger.every, trigger.quiet],
+    )?;
+    Ok(())
 }
 
 /// Whether `name` is one a schedule may have.
@@ -372,6 +415,7 @@ impl Store {
                 params![id, command],
             )?;
         }
+        set_trigger(&tx, id, &row.trigger)?;
         tx.commit()?;
         Ok(id)
     }
@@ -780,6 +824,7 @@ impl Store {
                 params![row.id],
             )?,
         };
+        set_trigger(&tx, row.id, &row.trigger)?;
         tx.commit()?;
         Ok(true)
     }
@@ -805,7 +850,10 @@ impl Store {
     /// `run` is the run's own row, written whatever slot the schedule holds now; the newest run
     /// also counts as holding it, so an edit that moved the slot during a run keeps its report.
     /// A watch's run that started an agent has no row yet (the check decided it): it is made
-    /// here, in the same transaction.
+    /// here, in the same transaction. `prompted_at` is when a run sent to an agent already
+    /// open was typed into it: the run starts then, so an earlier turn end of that agent never
+    /// ends it.
+    #[allow(clippy::too_many_arguments)]
     pub fn report_schedule(
         &self,
         id: i64,
@@ -814,6 +862,7 @@ impl Store {
         terminal: Option<i64>,
         seen: Option<&str>,
         run: Option<i64>,
+        prompted_at: Option<i64>,
     ) -> Result<bool, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let at = unix_now();
@@ -823,9 +872,10 @@ impl Store {
                 let (ended_at, outcome) = ending(result, at);
                 tx.execute(
                     "UPDATE schedule_run SET result = ?3, terminal = COALESCE(?4, terminal), \
-                     ended_at = COALESCE(ended_at, ?5), outcome = COALESCE(outcome, ?6) \
+                     ended_at = COALESCE(ended_at, ?5), outcome = COALESCE(outcome, ?6), \
+                     started_at = COALESCE(?7, started_at) \
                      WHERE id = ?1 AND schedule = ?2",
-                    params![run, id, result, terminal, ended_at, outcome],
+                    params![run, id, result, terminal, ended_at, outcome, prompted_at],
                 )? > 0
             }
             None if result == "started" => {
@@ -838,7 +888,7 @@ impl Store {
                     .optional()?
                     .is_some();
                 if watch {
-                    insert_run(&tx, id, slot, at, result, terminal)?;
+                    insert_run(&tx, id, slot, prompted_at.unwrap_or(at), result, terminal)?;
                 }
                 watch
             }
@@ -946,6 +996,7 @@ mod tests {
             skip_until: None,
             done_at: None,
             deferred: None,
+            trigger: Default::default(),
         }
     }
 
@@ -1171,14 +1222,14 @@ mod tests {
                 .unwrap()
         );
         assert!(
-            s.report_schedule(id, 500, "started", Some(7), None, None)
+            s.report_schedule(id, 500, "started", Some(7), None, None, None)
                 .unwrap()
         );
         let held = s.schedule(id).unwrap().unwrap();
         assert_eq!(held.last_result.as_deref(), Some("started"));
         assert_eq!(held.last_terminal, Some(7));
         assert!(
-            !s.report_schedule(id, 440, "failed: late", None, None, None)
+            !s.report_schedule(id, 440, "failed: late", None, None, None, None)
                 .unwrap(),
             "a report for an older slot is dropped"
         );
@@ -1189,7 +1240,7 @@ mod tests {
         // A row that never fired holds slot 0: what a run by hand reports against.
         let fresh = s.add_schedule(&made("b")).unwrap();
         assert!(
-            s.report_schedule(fresh, 0, "started", Some(9), None, None)
+            s.report_schedule(fresh, 0, "started", Some(9), None, None, None)
                 .unwrap()
         );
     }
@@ -1203,7 +1254,7 @@ mod tests {
             .unwrap();
         s.claim_schedule(b, None, 500, 501, Some("claimed"))
             .unwrap();
-        s.report_schedule(b, 500, "started", Some(3), None, None)
+        s.report_schedule(b, 500, "started", Some(3), None, None, None)
             .unwrap();
         assert_eq!(s.fail_stale_claims().unwrap(), 1);
         assert_eq!(
@@ -1263,7 +1314,7 @@ mod tests {
             "once per slot"
         );
         assert!(
-            s.report_schedule(id, 500, "started", Some(4), Some("#1 a"), None)
+            s.report_schedule(id, 500, "started", Some(4), Some("#1 a"), None, None)
                 .unwrap()
         );
         assert!(s.claim_schedule(id, Some(500), 800, 800, None).unwrap());
@@ -1279,7 +1330,7 @@ mod tests {
         let shown_at = held.last_at;
         // A check that started nothing writes its baseline and nothing else.
         assert!(
-            s.report_schedule(id, 800, "checked", None, Some("#1 a\n#2 b"), None)
+            s.report_schedule(id, 800, "checked", None, Some("#1 a\n#2 b"), None, None)
                 .unwrap()
         );
         let held = s.schedule(id).unwrap().unwrap();
@@ -1294,7 +1345,7 @@ mod tests {
         assert_eq!(s.watch_seen(id).unwrap().as_deref(), Some("#1 a\n#2 b"));
         // A late report of an older slot writes no baseline.
         assert!(
-            !s.report_schedule(id, 500, "checked", None, Some("x"), None)
+            !s.report_schedule(id, 500, "checked", None, Some("x"), None, None)
                 .unwrap()
         );
         assert_eq!(s.watch_seen(id).unwrap().as_deref(), Some("#1 a\n#2 b"));
@@ -1319,7 +1370,7 @@ mod tests {
         let id = s.add_schedule(&made("a")).unwrap();
         let first = s.claim_run(id, None, 500, 501, "claimed").unwrap().unwrap();
         assert!(
-            s.report_schedule(id, 500, "started", Some(7), None, Some(first))
+            s.report_schedule(id, 500, "started", Some(7), None, Some(first), None)
                 .unwrap()
         );
         // The next slot is skipped while the first works: a newer row, already ended.
@@ -1357,7 +1408,7 @@ mod tests {
             panic!("the first slot starts");
         };
         // It started and now waits on a question: open, not ended.
-        s.report_schedule(id, 500, "started", Some(7), None, Some(first))
+        s.report_schedule(id, 500, "started", Some(7), None, Some(first), None)
             .unwrap();
         let skipped = s.claim_fire(id, Some(500), 600, 601, &[]).unwrap();
         assert!(matches!(skipped, Some(Fired::Skipped(_))), "{skipped:?}");
@@ -1396,7 +1447,7 @@ mod tests {
         );
         // That check found something and started an agent, still open in tab 4.
         assert!(
-            s.report_schedule(id, 500, "started", Some(4), Some("#1 a"), None)
+            s.report_schedule(id, 500, "started", Some(4), Some("#1 a"), None, None)
                 .unwrap()
         );
         assert_eq!(
@@ -1453,13 +1504,13 @@ mod tests {
             "the second caller lost and made no row"
         );
         assert!(
-            s.report_schedule(id, 500, "started", Some(7), None, Some(first))
+            s.report_schedule(id, 500, "started", Some(7), None, Some(first), None)
                 .unwrap()
         );
         let now = s.start_run(id, 500, 600).unwrap().unwrap();
         assert!(s.start_run(77, 0, 600).unwrap().is_none());
         assert!(
-            s.report_schedule(id, 500, "started", Some(8), None, Some(now))
+            s.report_schedule(id, 500, "started", Some(8), None, Some(now), None)
                 .unwrap()
         );
         let listed = runs(&s, id);
@@ -1529,7 +1580,7 @@ mod tests {
         // The run of the old slot reports after the edit: its row, and the schedule's last run,
         // since nothing started after it.
         assert!(
-            s.report_schedule(id, 500, "started", Some(7), None, Some(run))
+            s.report_schedule(id, 500, "started", Some(7), None, Some(run), None)
                 .unwrap()
         );
         assert_eq!(runs(&s, id).len(), 1);
@@ -1563,7 +1614,7 @@ mod tests {
             ..edited.clone()
         };
         assert!(s.change_schedule(&watched, Some(800)).unwrap());
-        s.report_schedule(id, 800, "checked", None, Some("#1"), None)
+        s.report_schedule(id, 800, "checked", None, Some("#1"), None, None)
             .unwrap();
         assert!(s.change_schedule(&watched, None).unwrap());
         assert_eq!(s.watch_seen(id).unwrap().as_deref(), Some("#1"));
@@ -1603,7 +1654,7 @@ mod tests {
         );
         // A run that reported is not failed after.
         let started = s.start_run(b, 0, 700).unwrap().unwrap();
-        s.report_schedule(b, 0, "started", Some(3), None, Some(started))
+        s.report_schedule(b, 0, "started", Some(3), None, Some(started), None)
             .unwrap();
         assert!(!s.fail_run(started, "x").unwrap());
         assert_eq!(runs(&s, b)[0].result, "started");
@@ -1619,12 +1670,12 @@ mod tests {
         };
         let id = s.add_schedule(&row).unwrap();
         assert!(s.claim_schedule(id, None, 500, 500, None).unwrap());
-        s.report_schedule(id, 500, "checked", None, Some("#1"), None)
+        s.report_schedule(id, 500, "checked", None, Some("#1"), None, None)
             .unwrap();
         assert!(runs(&s, id).is_empty(), "a check is no run");
         assert!(s.claim_schedule(id, Some(500), 800, 800, None).unwrap());
         assert!(
-            s.report_schedule(id, 800, "started", Some(4), Some("#1\n#2"), None)
+            s.report_schedule(id, 800, "started", Some(4), Some("#1\n#2"), None, None)
                 .unwrap()
         );
         let listed = runs(&s, id);
@@ -1639,9 +1690,121 @@ mod tests {
         );
         // A schedule that is not a watch makes no row from a report without one.
         let plain = s.add_schedule(&made("plain")).unwrap();
-        s.report_schedule(plain, 0, "started", Some(5), None, None)
+        s.report_schedule(plain, 0, "started", Some(5), None, None, None)
             .unwrap();
         assert!(runs(&s, plain).is_empty());
+    }
+
+    /// A trigger is kept with its schedule, an edit replaces or clears it, a remove takes it,
+    /// and a schedule without one has no row for it.
+    #[test]
+    fn a_trigger_is_kept_changed_cleared_and_goes_with_its_schedule() {
+        let s = Store::in_memory().expect("open");
+        let trigger = Trigger {
+            target: Some("triage".into()),
+            every: Some(60),
+            quiet: Some("23:00-08:00".into()),
+        };
+        let row = ScheduleRow {
+            cron: None,
+            watch: Some("tail -5 events.log".into()),
+            trigger: trigger.clone(),
+            ..made("events")
+        };
+        let id = s.add_schedule(&row).unwrap();
+        assert_eq!(s.schedule(id).unwrap().unwrap().trigger, trigger);
+        let plain = s.add_schedule(&made("plain")).unwrap();
+        assert_eq!(
+            s.schedule(plain).unwrap().unwrap().trigger,
+            Trigger::default()
+        );
+        let count = |s: &Store| -> i64 {
+            s.conn
+                .query_row("SELECT COUNT(*) FROM schedule_trigger", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(count(&s), 1);
+        let only_target = Trigger {
+            target: Some("support".into()),
+            ..Trigger::default()
+        };
+        let edited = ScheduleRow {
+            id,
+            trigger: only_target.clone(),
+            ..s.schedule(id).unwrap().unwrap()
+        };
+        assert!(s.change_schedule(&edited, None).unwrap());
+        assert_eq!(s.schedule(id).unwrap().unwrap().trigger, only_target);
+        let cleared = ScheduleRow {
+            trigger: Trigger::default(),
+            ..edited
+        };
+        assert!(s.change_schedule(&cleared, None).unwrap());
+        assert_eq!(s.schedule(id).unwrap().unwrap().trigger, Trigger::default());
+        assert_eq!(count(&s), 0, "an empty trigger keeps no row");
+        let again = ScheduleRow { trigger, ..cleared };
+        assert!(s.change_schedule(&again, None).unwrap());
+        assert!(s.remove_schedule(id).unwrap());
+        assert_eq!(count(&s), 0, "removed with its schedule");
+    }
+
+    /// A run typed into an agent already open starts when it was typed, so the agent's earlier
+    /// turn end never ends it: for a watch's run made by its report and a run with a row.
+    /// A busy target's `skipped` keeps the lines and makes no run.
+    #[test]
+    fn a_routed_run_starts_when_it_was_typed_and_a_busy_one_keeps_its_lines() {
+        let s = Store::in_memory().expect("open");
+        let row = ScheduleRow {
+            cron: None,
+            watch: Some("tail -5 events.log".into()),
+            ..made("events")
+        };
+        let id = s.add_schedule(&row).unwrap();
+        assert!(s.claim_schedule(id, None, 500, 500, None).unwrap());
+        s.report_schedule(id, 500, "checked", None, Some("evt-0"), None, None)
+            .unwrap();
+        assert!(s.claim_schedule(id, Some(500), 800, 800, None).unwrap());
+        assert!(
+            s.report_schedule(
+                id,
+                800,
+                "skipped: triage is busy",
+                Some(4),
+                None,
+                None,
+                None
+            )
+            .unwrap()
+        );
+        assert!(runs(&s, id).is_empty(), "a busy target makes no run");
+        assert_eq!(s.watch_seen(id).unwrap().as_deref(), Some("evt-0"));
+        assert_eq!(
+            s.schedule(id).unwrap().unwrap().last_result.as_deref(),
+            Some("skipped: triage is busy")
+        );
+        assert!(s.claim_schedule(id, Some(800), 900, 900, None).unwrap());
+        assert!(
+            s.report_schedule(
+                id,
+                900,
+                "started",
+                Some(4),
+                Some("evt-0\nevt-1"),
+                None,
+                Some(905)
+            )
+            .unwrap()
+        );
+        assert_eq!(runs(&s, id)[0].started_at, 905);
+        // A run with its own row (Run now): its start moves to the prompt too.
+        let plain = s.add_schedule(&made("plain")).unwrap();
+        let run = match s.run_now(plain, 0, 1000, &[]).unwrap() {
+            RunNow::Started(run) => run,
+            other => panic!("{other:?}"),
+        };
+        s.report_schedule(plain, 0, "started", Some(5), None, Some(run), Some(1010))
+            .unwrap();
+        assert_eq!(runs(&s, plain)[0].started_at, 1010);
     }
 
     #[test]
@@ -1650,7 +1813,7 @@ mod tests {
         let id = s.add_schedule(&made("a")).unwrap();
         let run = s.claim_run(id, None, 500, 501, "claimed").unwrap().unwrap();
         assert!(s.open_runs().unwrap().is_empty(), "not started yet");
-        s.report_schedule(id, 500, "started", Some(7), None, Some(run))
+        s.report_schedule(id, 500, "started", Some(7), None, Some(run), None)
             .unwrap();
         let task_at = |opened: i64, closed: Option<i64>| {
             s.conn

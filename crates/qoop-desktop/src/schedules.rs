@@ -734,6 +734,9 @@ impl Desk {
                     cwd: changed(folder, Some(&was.cwd)),
                     space: None,
                     prompt: changed(prompt, Some(&was.prompt)),
+                    to: None,
+                    every: None,
+                    quiet: None,
                 };
                 if edit
                     == (ScheduleOp::Change {
@@ -746,6 +749,9 @@ impl Desk {
                         cwd: None,
                         space: None,
                         prompt: None,
+                        to: None,
+                        every: None,
+                        quiet: None,
                     })
                 {
                     // Nothing changed: nothing to send.
@@ -763,6 +769,9 @@ impl Desk {
                 cwd: folder,
                 space,
                 prompt,
+                to: None,
+                every: None,
+                quiet: None,
             },
         };
         let id = self.write_schedule(action);

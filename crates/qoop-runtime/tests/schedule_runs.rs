@@ -48,6 +48,7 @@ fn row(name: &str) -> ScheduleRow {
         skip_until: None,
         done_at: None,
         deferred: None,
+        trigger: Default::default(),
     }
 }
 
@@ -68,6 +69,7 @@ fn report(schedule: i64, slot: i64, terminal: Option<i64>, run: Option<i64>) -> 
         terminal,
         seen: None,
         run,
+        prompted_at: None,
     }
 }
 
@@ -248,6 +250,9 @@ async fn an_edit_during_a_run_keeps_the_id_the_runs_and_that_runs_report() {
             cwd: dir.path().display().to_string(),
             space: None,
             prompt: "run the tests".into(),
+            to: None,
+            every: None,
+            quiet: None,
         },
     )
     .await;
@@ -266,6 +271,9 @@ async fn an_edit_during_a_run_keeps_the_id_the_runs_and_that_runs_report() {
         cwd: None,
         space: None,
         prompt: Some("run every test".into()),
+        to: None,
+        every: None,
+        quiet: None,
     };
     assert_eq!(
         written(&mut c, "edit", change("30 10 * * *")).await,
@@ -303,6 +311,9 @@ async fn an_edit_during_a_run_keeps_the_id_the_runs_and_that_runs_report() {
         cwd: None,
         space: None,
         prompt: None,
+        to: None,
+        every: None,
+        quiet: None,
     };
     assert!(matches!(
         ask(&mut c, write("missing", missing)).await,

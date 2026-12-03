@@ -915,6 +915,16 @@ pub enum ScheduleOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         space: Option<String>,
         prompt: String,
+        /// The tab whose agent gets every run, woken or started when it has to be (see
+        /// `schedule.rs`); an older daemon drops it, which the CLI reads back and refuses.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        /// A watch's interval in seconds; none is every 5 minutes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every: Option<i64>,
+        /// A watch's quiet hours, `HH:MM-HH:MM` local time: no check inside them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quiet: Option<String>,
     },
     Pause {
         schedule: i64,
@@ -945,6 +955,10 @@ pub enum ScheduleOp {
         seen: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         run: Option<i64>,
+        /// When a run sent to an agent already open was typed into it, unix seconds: the run
+        /// starts then, so it ends at that prompt's turn end and not at an earlier one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        prompted_at: Option<i64>,
     },
     /// Edit a schedule in place: what is given replaces what it has, checked as `Add` checks
     /// it, and the id and the runs stay. A new timing (any of `cron`, `at`, `watch`, which then
@@ -968,6 +982,15 @@ pub enum ScheduleOp {
         space: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         prompt: Option<String>,
+        /// As `Add`'s; an empty `to` or `quiet` clears it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        to: Option<String>,
+        /// A watch's interval in seconds; none is every 5 minutes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every: Option<i64>,
+        /// A watch's quiet hours, `HH:MM-HH:MM` local time: no check inside them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        quiet: Option<String>,
     },
     /// Cancel the one run due at `slot`, refused with `stale_slot` unless it is the schedule's
     /// `next_at`: the next run is then the one after it (`ScheduleInfo.skip_until` says so),
@@ -1062,6 +1085,15 @@ pub struct ScheduleInfo {
     /// an older daemon never sends it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub skip_until: Option<i64>,
+    /// The tab whose agent gets every run; an older daemon never sends it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<String>,
+    /// A watch's own interval in seconds; none is the default 5 minutes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every: Option<i64>,
+    /// A watch's quiet hours, `HH:MM-HH:MM`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<String>,
     /// The daemon's words for the timing, the same on every client: `every day 09:00`,
     /// `weekdays 09:00`, `mondays 08:30`, `every 2h`, `every 15m`, `once oct 24 17:00`,
     /// `on change, every 5m`, else the cron text.

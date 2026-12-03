@@ -15,20 +15,24 @@ use qoop_runtime::schedule::{Cron, Zone, parse_at, system_zone};
 use qoop_tui::config;
 
 use crate::qass::{first_message_args, not_typed, own_server, program_of};
+use crate::route::Sent;
 use crate::supervise::{NewOpts, open_terminal};
 use crate::usage;
 
 const USAGE: &str = "usage:
   qoop schedule add <name> (--cron \"<m h dom mon dow>\" | --at <HH:MM|YYYY-MM-DD HH:MM|+30s|+10m|+2h>
-                    | --watch \"<command>\") [--agent NAME] [--cwd DIR] [--space NAME] [--json] -- <prompt>
+                    | --watch \"<command>\" [--every 1m..24h] [--quiet HH:MM-HH:MM]) [--to TAB]
+                    [--agent NAME] [--cwd DIR] [--space NAME] [--json] -- <prompt>
   qoop schedule ls [--json]
-  qoop schedule edit <id|name> [--name NAME] [--cron \"...\" | --at ... | --watch \"...\"] [--agent NAME]
-                    [--cwd DIR] [--space NAME] [-- <prompt>]
+  qoop schedule edit <id|name> [--name NAME] [--cron \"...\" | --at ... | --watch \"...\"] [--every ...]
+                    [--quiet ...] [--to TAB] [--agent NAME] [--cwd DIR] [--space NAME] [-- <prompt>]
   qoop schedule pause|resume|rm|run <id|name>
   an edit keeps the id and the runs; a new timing starts from now
   times are the computer's local time; a bare HH:MM that has passed today means tomorrow
-  a watch runs its command in the folder every 5 minutes; lines its last check did not see
-  start the agent, with them under the prompt; the first check only notes what is there";
+  a watch runs its command in the folder every 5 minutes (--every); lines its last check did not
+  see start the agent, with them under the prompt; the first check only notes what is there
+  --to sends every run to the agent of the tab with that name, woken or started when it has to
+  be; an empty --to or --quiet in an edit clears it";
 
 /// How long the daemon has to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -124,6 +128,7 @@ pub(crate) fn agent_ok(agent: &str, launchers: &[config::Launcher]) -> Result<()
 fn add(args: &[String]) -> std::io::Result<()> {
     let (mut name, mut cron, mut at, mut watch, mut agent, mut cwd, mut space) =
         (None, None, None, None, None, None, None);
+    let (mut to, mut every, mut quiet) = (None, None, None);
     let mut json = false;
     let mut prompt = Vec::new();
     let mut words = args.iter();
@@ -136,6 +141,9 @@ fn add(args: &[String]) -> std::io::Result<()> {
             "--agent" => agent = Some(value()?),
             "--cwd" => cwd = Some(value()?),
             "--space" => space = Some(value()?),
+            "--to" => to = Some(value()?),
+            "--every" => every = Some(parse_every(&value()?)?),
+            "--quiet" => quiet = Some(value()?),
             "--json" => json = true,
             "--" => {
                 prompt = words.by_ref().cloned().collect();
@@ -168,7 +176,13 @@ fn add(args: &[String]) -> std::io::Result<()> {
         (None, None, Some(_)) => (None, None),
         _ => return Err(usage(USAGE)),
     };
+    if to.as_deref().is_some_and(|t| t.trim().is_empty()) {
+        return Err(usage(USAGE));
+    }
     let read = config::read();
+    if let Some(to) = &to {
+        to_ok(to, &read.agents)?;
+    }
     let agent = agent.unwrap_or(read.qass_agent);
     agent_ok(&agent, &read.agents).map_err(std::io::Error::other)?;
     let cwd = match cwd {
@@ -182,10 +196,21 @@ fn add(args: &[String]) -> std::io::Result<()> {
         watch,
         agent: Some(agent),
         cwd: cwd.to_string_lossy().into_owned(),
-        space,
+        space: space.clone(),
         prompt,
+        to: to.clone(),
+        every,
+        quiet: quiet.clone(),
     })?;
     let made = written(schedule)?;
+    // An older daemon drops what it does not know: a watch that would start a fresh agent each
+    // time is not what was asked, so it goes again.
+    if dropped(&made, &to, every, &quiet) {
+        write(ScheduleOp::Remove { schedule })?;
+        return Err(std::io::Error::other(
+            "the running qoop daemon is older; run `qoop restart`",
+        ));
+    }
     if json {
         println!(
             "{}",
@@ -193,6 +218,9 @@ fn add(args: &[String]) -> std::io::Result<()> {
         );
     } else {
         println!("{}", said("added", &made));
+        if let Some(to) = &made.to {
+            println!("{}", crate::route::describe(to, made.space.as_deref())?);
+        }
     }
     Ok(())
 }
@@ -222,6 +250,7 @@ fn said(verb: &str, made: &ScheduleInfo) -> String {
 fn edit(args: &[String]) -> std::io::Result<()> {
     let (mut wanted, mut name, mut cron, mut at, mut watch) = (None, None, None, None, None);
     let (mut agent, mut cwd, mut space, mut prompt) = (None, None, None, None);
+    let (mut to, mut every, mut quiet) = (None, None, None);
     let mut words = args.iter();
     while let Some(word) = words.next() {
         let mut value = || words_next(&mut words);
@@ -233,6 +262,9 @@ fn edit(args: &[String]) -> std::io::Result<()> {
             "--agent" => agent = Some(value()?),
             "--cwd" => cwd = Some(value()?),
             "--space" => space = Some(value()?),
+            "--to" => to = Some(value()?),
+            "--every" => every = Some(parse_every(&value()?)?),
+            "--quiet" => quiet = Some(value()?),
             "--" => {
                 let rest: Vec<String> = words.by_ref().cloned().collect();
                 prompt = Some(crate::task::text(&rest)?.trim().to_string());
@@ -255,6 +287,9 @@ fn edit(args: &[String]) -> std::io::Result<()> {
         cwd.is_some(),
         space.is_some(),
         prompt.is_some(),
+        to.is_some(),
+        every.is_some(),
+        quiet.is_some(),
     ];
     // One timing at most, something to change, and a prompt given is not empty.
     if timings.iter().filter(|given| **given).count() > 1
@@ -273,8 +308,12 @@ fn edit(args: &[String]) -> std::io::Result<()> {
         ),
         None => None,
     };
+    let launchers = config::read().agents;
     if let Some(agent) = &agent {
-        agent_ok(agent, &config::read().agents).map_err(std::io::Error::other)?;
+        agent_ok(agent, &launchers).map_err(std::io::Error::other)?;
+    }
+    if let Some(to) = to.as_deref().filter(|t| !t.trim().is_empty()) {
+        to_ok(to, &launchers)?;
     }
     let cwd = match cwd {
         Some(dir) => Some(std::path::absolute(dir)?.to_string_lossy().into_owned()),
@@ -290,10 +329,66 @@ fn edit(args: &[String]) -> std::io::Result<()> {
         cwd,
         space,
         prompt,
+        to: to.clone(),
+        every,
+        quiet: quiet.clone(),
     };
     let made = written(write(change)?)?;
+    if dropped(&made, &to, every, &quiet) {
+        return Err(std::io::Error::other(
+            "the running qoop daemon is older: the other changes were made, --to, --every and \
+             --quiet were not; run `qoop restart` and edit again",
+        ));
+    }
     println!("{}", said("changed", &made));
+    if let Some(to) = &made.to {
+        println!("{}", crate::route::describe(to, made.space.as_deref())?);
+    }
     Ok(())
+}
+
+/// An interval as typed: `90s`, `5m`, `2h`, or bare seconds.
+fn parse_every(text: &str) -> std::io::Result<i64> {
+    let text = text.trim();
+    let (number, unit) = match text.char_indices().last() {
+        Some((i, 's')) => (&text[..i], 1),
+        Some((i, 'm')) => (&text[..i], 60),
+        Some((i, 'h')) => (&text[..i], 3600),
+        _ => (text, 1),
+    };
+    number
+        .parse::<i64>()
+        .ok()
+        .filter(|n| *n > 0)
+        .map(|n| n * unit)
+        .ok_or_else(|| {
+            std::io::Error::other(format!("{text:?}: an interval is like 90s, 5m or 2h"))
+        })
+}
+
+/// A `--to` that is one of the person's `[agents]` names: the tab bar shows an unnamed tab
+/// running it by that name, so it would read as a tab that is never matched.
+fn to_ok(to: &str, launchers: &[config::Launcher]) -> std::io::Result<()> {
+    if launchers.iter().any(|l| l.name == to) {
+        return Err(std::io::Error::other(format!(
+            "{to:?} is an agent name from [agents], which an unnamed tab shows; name the tab \
+             (`qoop rename`), or pick a new name the first run starts a tab by"
+        )));
+    }
+    Ok(())
+}
+
+/// What an older daemon dropped of the trigger it was given: none when it kept all of it.
+fn dropped(
+    made: &ScheduleInfo,
+    to: &Option<String>,
+    every: Option<i64>,
+    quiet: &Option<String>,
+) -> bool {
+    let given = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.trim().is_empty());
+    (given(to) && made.to.is_none())
+        || (every.is_some() && made.every.is_none())
+        || (given(quiet) && made.quiet.is_none())
 }
 
 fn words_next(words: &mut std::slice::Iter<'_, String>) -> std::io::Result<String> {
@@ -350,7 +445,10 @@ fn list(args: &[String]) -> std::io::Result<()> {
                 Some(t) => format!("  last {r}, tab {t}"),
                 None => format!("  last {r}"),
             });
-        println!("{:>3}  {}  {}  {next}{last}", s.id, s.name, s.when);
+        let to =
+            s.to.as_deref()
+                .map_or_else(String::new, |t| format!("  → {t}"));
+        println!("{:>3}  {}  {}{to}  {next}{last}", s.id, s.name, s.when);
     }
     Ok(())
 }
@@ -484,6 +582,8 @@ fn fire(args: &[String]) -> std::io::Result<()> {
     let (Some(id), Some(slot)) = (id, slot) else {
         return Err(bad());
     };
+    // The daemon kills this at 60 s: a run sent to a tab counts its time from here.
+    let start = std::time::Instant::now();
     // First, before anything can fail: the daemon is writing it and waits for it to be read.
     let seen = if seen {
         let mut text = String::new();
@@ -500,16 +600,21 @@ fn fire(args: &[String]) -> std::io::Result<()> {
     let Some(row) = read_all()?.into_iter().find(|s| s.id == id) else {
         return Ok(());
     };
+    let report_at =
+        |result: String, terminal: Option<i64>, seen: Option<String>, prompted_at: Option<i64>| {
+            write(ScheduleOp::Report {
+                schedule: id,
+                slot,
+                result,
+                terminal,
+                seen,
+                run,
+                prompted_at,
+            })
+            .map(|_| ())
+        };
     let report = |result: String, terminal: Option<i64>, seen: Option<String>| {
-        write(ScheduleOp::Report {
-            schedule: id,
-            slot,
-            result,
-            terminal,
-            seen,
-            run,
-        })
-        .map(|_| ())
+        report_at(result, terminal, seen, None)
     };
     // Claimed again since, or edited to a new timing: this run is not the slot's any more. Its
     // own row, when it has one, says so rather than waiting for ever.
@@ -521,8 +626,8 @@ fn fire(args: &[String]) -> std::io::Result<()> {
     }
     // `--now` is the owner asking, which is not held back by a run that is still going. A
     // watch says nothing: its lines stay new until the run is done, and its row keeps showing
-    // the run that is going.
-    if !now && still_working(&row.name)? {
+    // the run that is going. A run sent to a tab asks that tab instead (see `route.rs`).
+    if !now && row.to.is_none() && still_working(&row.name)? {
         if row.watch.is_some() {
             return Ok(());
         }
@@ -530,6 +635,13 @@ fn fire(args: &[String]) -> std::io::Result<()> {
     }
     let mut prompt = row.prompt.clone();
     let mut baseline = None;
+    if row.watch.is_some() && prompt.trim_start().starts_with(['!', '/']) {
+        return report(
+            "failed: a watch's prompt cannot start with `!` or `/`; edit it".into(),
+            None,
+            None,
+        );
+    }
     if let Some(command) = &row.watch {
         let output = match crate::watch::check(command, &row.cwd) {
             Ok(output) => output,
@@ -554,6 +666,23 @@ fn fire(args: &[String]) -> std::io::Result<()> {
         }
         baseline = Some(crate::watch::baseline(&output, &left));
     }
+    let mut tab = None;
+    if let Some(to) = &row.to {
+        let text = crate::route::text(&row.name, &prompt);
+        match crate::route::send(to, row.space.as_deref(), &row.name, &text, start) {
+            Sent::Typed { terminal, at } => {
+                return report_at("started".into(), Some(terminal.into()), baseline, Some(at));
+            }
+            // Its lines stay new for the next run.
+            Sent::Busy(why, terminal) => {
+                return report(format!("skipped: {why}"), Some(terminal.into()), None);
+            }
+            Sent::Failed(why, terminal) => {
+                return report(format!("failed: {why}"), terminal.map(i64::from), None);
+            }
+            Sent::Start => tab = Some(to.clone()),
+        }
+    }
     let read = config::read();
     let zone = system_zone();
     let due = if now || slot == 0 {
@@ -566,7 +695,7 @@ fn fire(args: &[String]) -> std::io::Result<()> {
         Err(why) => return report(format!("failed: {why}"), None, None),
     };
     let opts = NewOpts {
-        name: Some(tab_name(&row.name, due, zone)),
+        name: Some(tab.unwrap_or_else(|| tab_name(&row.name, due, zone))),
         cwd: Some(row.cwd.clone().into()),
         space: row.space.clone(),
         command,
@@ -642,6 +771,65 @@ mod tests {
         );
         let (_, command) = launch("claude", "x", &[]).unwrap();
         assert_eq!(command, ["claude", "x"]);
+    }
+
+    /// An older daemon drops what it does not know: a given `to`, `every` or `quiet` missing
+    /// from the read-back is caught; one cleared with `""` is not missing.
+    #[test]
+    fn what_an_older_daemon_dropped_is_caught() {
+        let info = |to: Option<&str>, every: Option<i64>, quiet: Option<&str>| {
+            let mut made: ScheduleInfo = serde_json::from_value(serde_json::json!({
+                "id": 1, "name": "events", "when": "on change, every 5m", "agent": "claude",
+                "cwd": "/w", "prompt": "go", "paused": false, "created_at": 0,
+            }))
+            .expect("info");
+            made.to = to.map(String::from);
+            made.every = every;
+            made.quiet = quiet.map(String::from);
+            made
+        };
+        let some = |s: &str| Some(s.to_string());
+        assert!(dropped(
+            &info(None, None, None),
+            &some("triage"),
+            None,
+            &None
+        ));
+        assert!(dropped(&info(None, None, None), &None, Some(60), &None));
+        assert!(dropped(
+            &info(None, None, None),
+            &None,
+            None,
+            &some("23:00-08:00")
+        ));
+        assert!(!dropped(
+            &info(Some("triage"), Some(60), None),
+            &some("triage"),
+            Some(60),
+            &None
+        ));
+        assert!(
+            !dropped(&info(None, None, None), &some(""), None, &some("")),
+            "cleared"
+        );
+    }
+
+    #[test]
+    fn an_interval_is_read_in_seconds_minutes_or_hours() {
+        assert_eq!(parse_every("90s").unwrap(), 90);
+        assert_eq!(parse_every("5m").unwrap(), 300);
+        assert_eq!(parse_every("2h").unwrap(), 7200);
+        assert_eq!(parse_every("120").unwrap(), 120);
+        for bad in ["", "m", "0m", "-5m", "5d", "1.5h"] {
+            assert!(parse_every(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// A `--to` that is an `[agents]` name is refused: an unnamed tab shows that name.
+    #[test]
+    fn a_tab_named_like_an_agent_line_is_refused() {
+        assert!(to_ok("sonnet", &launchers()).is_err());
+        assert!(to_ok("triage", &launchers()).is_ok());
     }
 
     #[test]
