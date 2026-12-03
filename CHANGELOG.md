@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.25.1](https://github.com/qoop-si/qoop/compare/v0.25.0...v0.25.1) (2026-12-03)
+
+
+### Fixed
+
+* **tui:** fit the calm inks and the settings page to the background ([2db3781](https://github.com/qoop-si/qoop/commit/2db3781c66b8844c75bbcc2013bdadc25ccc6901))
+* **tui:** keep the page's fit through a light or dark switch ([30cbce2](https://github.com/qoop-si/qoop/commit/30cbce222a9d81c5d2075ab4781ee62ef8b31b7d))
+
 ## [0.25.0](https://github.com/qoop-si/qoop/compare/v0.24.0...v0.25.0) (2026-12-03)
 
 
