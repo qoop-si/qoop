@@ -486,12 +486,155 @@ thread_local! {
 /// not asked or no answer. Set beside [`set_light`], read by whatever must paint in it.
 static GROUND: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
-/// Keep the terminal's background colour, or forget it.
+/// Keep the terminal's background colour, or forget it, and fit the dark greys to it.
 pub fn set_ground(rgb: Option<[u8; 3]>) {
     let packed = rgb.map_or(0, |[r, g, b]| {
         1 << 24 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b)
     });
     GROUND.store(packed, std::sync::atomic::Ordering::Relaxed);
+    let fitted = rgb.map_or(Fitted::TODAY, fit);
+    *FITTED
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = fitted;
+}
+
+/// The dark palette's greys and raised rows as painted on the page the terminal has.
+///
+/// The dark table is measured on black. On a lighter dark page (Ghostty's default
+/// `#282c34`) the same entries lose their contrast: the selected row 236 is 1.06 to 1 there
+/// and the faint text 3.1. So each grey is lifted until it reads on the page as it reads on
+/// black, and the raised rows are picked again on that page. Hues stay: they hold on any
+/// dark page a person would choose.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Fitted {
+    /// The entry each grey of the ramp, 232 to 255, is painted as.
+    ramp: [u8; 24],
+    selected: u8,
+    status: u8,
+}
+
+impl Fitted {
+    /// Today's entries, kept when the terminal never said its background.
+    const TODAY: Fitted = Fitted {
+        ramp: {
+            let mut ramp = [0u8; 24];
+            let mut i = 0;
+            while i < 24 {
+                ramp[i] = 232 + i as u8;
+                i += 1;
+            }
+            ramp
+        },
+        selected: SELECTED_BG,
+        status: STATUS_BG,
+    };
+
+    /// The entry a dark ink is painted as: a grey of the ramp is lifted, anything else kept.
+    fn grey(&self, entry: u8) -> u8 {
+        if entry >= 232 {
+            self.ramp[usize::from(entry - 232)]
+        } else {
+            entry
+        }
+    }
+}
+
+/// The fit in effect, set with the ground.
+static FITTED: std::sync::RwLock<Fitted> = std::sync::RwLock::new(Fitted::TODAY);
+
+fn fitted() -> Fitted {
+    *FITTED
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// The roles that are read as sentences, so they hold 4.5 to 1 wherever they are painted.
+const TEXT_ROLES: [Role; 5] = [
+    Role::BrandText,
+    Role::WorkingText,
+    Role::FailedText,
+    Role::FaintText,
+    Role::IdleText,
+];
+
+/// Fit the dark greys to a page. Pure, so the rule is tested on real terminal grounds.
+///
+/// A grey becomes the darkest ramp entry at or above it, lighter than the page, that holds
+/// the contrast it has on black. A raised row becomes, among the ramp entries every text role
+/// still reads on, the least visible one that stands off the page as far as it does from
+/// black, or the most visible one when none does; the status bar never takes the selected
+/// row's entry. On black every entry is today's; a light page keeps today's too, since it
+/// is drawn in the light table.
+fn fit(ground: [u8; 3]) -> Fitted {
+    if is_light_background(ground) {
+        return Fitted::TODAY;
+    }
+    let on_black = |entry: u8| contrast(entry_rgb(entry), [0; 3]);
+    let on_page = |entry: u8| contrast(entry_rgb(entry), ground);
+    let page = luminance(ground);
+    let mut ramp = Fitted::TODAY.ramp;
+    for (slot, entry) in ramp.iter_mut().zip(232u8..=255) {
+        *slot = (entry..=255)
+            .find(|&g| luminance(entry_rgb(g)) > page && on_page(g) >= on_black(entry))
+            .unwrap_or(255);
+    }
+    let lifted = Fitted {
+        ramp,
+        ..Fitted::TODAY
+    };
+    let text = TEXT_ROLES.map(|role| entry_rgb(lifted.grey(dark_ink(role))));
+    let raise = |entry: u8, skip: Option<u8>| {
+        let readable: Vec<u8> = (232u8..=255)
+            .filter(|&g| Some(g) != skip)
+            .filter(|&g| text.iter().all(|&t| contrast(t, entry_rgb(g)) >= 4.5))
+            .collect();
+        let by_page = |a: &u8, b: &u8| on_page(*a).total_cmp(&on_page(*b));
+        readable
+            .iter()
+            .copied()
+            .filter(|&g| on_page(g) >= on_black(entry))
+            .min_by(by_page)
+            .or_else(|| readable.iter().copied().max_by(by_page))
+            .unwrap_or(entry)
+    };
+    let selected = raise(SELECTED_BG, None);
+    let status = raise(STATUS_BG, Some(selected));
+    Fitted {
+        selected,
+        status,
+        ..lifted
+    }
+}
+
+/// The colour a 256 palette entry from 16 up is drawn in by a terminal that keeps the
+/// standard cube and ramp, which is every one this targets.
+fn entry_rgb(entry: u8) -> [u8; 3] {
+    if entry >= 232 {
+        let v = 8 + 10 * (entry - 232);
+        return [v, v, v];
+    }
+    const STEPS: [u8; 6] = [0, 95, 135, 175, 215, 255];
+    let i = usize::from(entry.max(16) - 16);
+    [STEPS[i / 36], STEPS[(i / 6) % 6], STEPS[i % 6]]
+}
+
+/// WCAG relative luminance.
+fn luminance(rgb: [u8; 3]) -> f64 {
+    let [r, g, b] = rgb.map(|c| {
+        let c = f64::from(c) / 255.0;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    });
+    0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+/// WCAG contrast between two colours.
+fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
+    let (x, y) = (luminance(a), luminance(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
 }
 
 /// The terminal's own background as a truecolour foreground escape, when it said what that
@@ -529,7 +672,7 @@ fn ink(role: Role) -> u8 {
     if light() {
         light_ink(role)
     } else {
-        dark_ink(role)
+        fitted().grey(dark_ink(role))
     }
 }
 
@@ -548,7 +691,8 @@ fn raised() -> (u8, u8) {
     if light() {
         (LIGHT_SELECTED_BG, LIGHT_STATUS_BG)
     } else {
-        (SELECTED_BG, STATUS_BG)
+        let fitted = fitted();
+        (fitted.selected, fitted.status)
     }
 }
 
@@ -1030,6 +1174,66 @@ mod tests {
         };
         let (x, y) = (luminance(a), luminance(b));
         (x.max(y) + 0.05) / (x.min(y) + 0.05)
+    }
+
+    /// On the pages dark terminals ship with (Ghostty's `#282c34`, Tomorrow Night's
+    /// `#1d1f21`, Nord's `#2e3440`, a near black, a flat grey), the fitted greys keep every
+    /// text role at 4.5 to 1 on the page and on both raised rows, each grey keeps the contrast
+    /// it has on black, and the selected row and the status bar stand off the page and from
+    /// each other. On black, on a light page and with no answer, it is today's table.
+    #[test]
+    fn the_dark_greys_fit_the_page_the_terminal_has() {
+        let contrast = super::contrast;
+        assert_eq!(fit([0; 3]), Fitted::TODAY);
+        assert_eq!(fit([250; 3]), Fitted::TODAY);
+        assert_eq!(fitted(), Fitted::TODAY, "no answer keeps today's");
+        for page in [
+            [0x28, 0x2c, 0x34],
+            [0x1d, 0x1f, 0x21],
+            [0x2e, 0x34, 0x40],
+            [8, 3, 0],
+            [0x30, 0x30, 0x30],
+        ] {
+            let fitted = fit(page);
+            let (selected, status) = (entry_rgb(fitted.selected), entry_rgb(fitted.status));
+            for role in TEXT_ROLES {
+                let text = entry_rgb(fitted.grey(dark_ink(role)));
+                for ground in [page, selected, status] {
+                    let ratio = contrast(text, ground);
+                    assert!(
+                        ratio >= 4.5,
+                        "{role:?} is {ratio:.2}:1 on {ground:?} of {page:?}"
+                    );
+                }
+            }
+            for entry in 232u8..=255 {
+                let lifted = fitted.grey(entry);
+                assert!(lifted >= entry, "{entry} only ever lifts");
+                if lifted < 255 {
+                    let (now, before) = (
+                        contrast(entry_rgb(lifted), page),
+                        contrast(entry_rgb(entry), [0; 3]),
+                    );
+                    assert!(
+                        now >= before,
+                        "{entry} as {lifted} is {now:.2}:1 on {page:?}, {before:.2} on black"
+                    );
+                }
+            }
+            let shown = contrast(selected, page);
+            assert!(
+                shown >= 1.3,
+                "selected row {} is {shown:.2}:1 on {page:?}",
+                fitted.selected
+            );
+            let bar = contrast(status, page);
+            assert!(
+                bar >= 1.1,
+                "status bar {} is {bar:.2}:1 on {page:?}",
+                fitted.status
+            );
+            assert_ne!(fitted.selected, fitted.status, "{page:?}");
+        }
     }
 
     /// The text roles are read, so each holds 4.5 to 1 on every ground it is painted on: the
