@@ -17,6 +17,8 @@
 //! qass_idle_minutes = 30
 //! [daemon]
 //! exit_when_asleep = true
+//! [update]
+//! auto = true         # this machine and the ones it connects to update on their own
 //! [qass]
 //! agent = "claude"    # claude | codex | gemini | opencode, or a name from [agents]
 //! [board]
@@ -31,8 +33,8 @@
 //!
 //! Read by the interface at start and again within two seconds of a change (its modified
 //! time, checked with the ack), so an edit takes effect without a restart; `qoop bridge`
-//! reads `[agents]` the same way whenever a phone asks for the list. `[sleep]` and
-//! `[daemon]` are the daemon's: it reads them itself when it decides, and their rules live
+//! reads `[agents]` the same way whenever a phone asks for the list. `[sleep]`, `[daemon]`
+//! and `[update]` are the daemon's: it reads them itself when it decides, and their rules live
 //! beside it in `qoop_runtime::config`, which this file asks rather than repeating them.
 //!
 //! Read as TOML by the `toml` crate, so dotted keys (`notify.desktop = false`), inline
@@ -240,6 +242,9 @@ pub struct Read {
     pub qass_persona: String,
     /// `[report] send`, one of [`REPORT_SENDS`].
     pub report_send: String,
+    /// `[update] auto` as it is in effect: the `no-auto-update` file beside this file, or a
+    /// file that does not read, is off (`qoop_runtime::config::auto_update_from`).
+    pub update_auto: bool,
     /// `[spaces.<name>]`, by the space's name.
     pub spaces: BTreeMap<String, SpaceSetup>,
     pub problems: Vec<Problem>,
@@ -545,6 +550,10 @@ pub fn read_from(path: &Path) -> Read {
         qass_models,
         qass_persona,
         report_send,
+        update_auto: qoop_runtime::config::auto_update_from(
+            path,
+            &path.with_file_name("no-auto-update"),
+        ) == Ok(true),
         spaces,
         problems,
         path: path.to_path_buf(),
@@ -943,6 +952,22 @@ fn parse_all(text: &str) -> Parsed {
                 "report is a table: [report] then send = \"ask\"".into(),
             ),
             ("sleep" | "daemon", _) => {}
+            // Read where it is used (`qoop_runtime::config::auto_update`): anything but true is off.
+            ("update", toml::Value::Table(table)) => {
+                for (key, value) in table {
+                    match (key.as_str(), value) {
+                        ("auto", toml::Value::Boolean(_)) => {}
+                        ("auto", _) => refuse(
+                            line,
+                            format!(
+                                "update.auto = {value} is not true or false; automatic updates stay off"
+                            ),
+                        ),
+                        _ => refuse(line, format!("there is no setting update.{key}")),
+                    }
+                }
+            }
+            ("update", _) => refuse(line, "update is a table: [update] then auto = true".into()),
             // Usage counts (ADR-023), read by the daemon: anything but true is off.
             ("telemetry", toml::Value::Boolean(_)) => {}
             ("telemetry", _) => refuse(
@@ -1056,7 +1081,7 @@ pub fn prefixes() -> Vec<String> {
 }
 
 /// The keys `set` writes, each as the file spells it.
-pub const KEYS: [&str; 22] = [
+pub const KEYS: [&str; 23] = [
     "prefix",
     "theme",
     "icons",
@@ -1070,6 +1095,7 @@ pub const KEYS: [&str; 22] = [
     "sleep.idle_minutes",
     "sleep.qass_idle_minutes",
     "daemon.exit_when_asleep",
+    "update.auto",
     "qass.agent",
     "qass.persona",
     "qass.models.best",
@@ -1170,6 +1196,7 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<(), String> {
         | "notify.sound"
         | "notch.enabled"
         | "daemon.exit_when_asleep"
+        | "update.auto"
         | "copy_on_select" => match value {
             "true" => toml_edit::value(true),
             "false" => toml_edit::value(false),
@@ -1182,7 +1209,18 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<(), String> {
             ));
         }
     };
-    qoop_runtime::config::edit(path, &[(key, item)])
+    qoop_runtime::config::edit(path, &[(key, item)])?;
+    // Turned on here is on: the opt out file from before the key, beside this file, would
+    // otherwise keep it off while the row says on.
+    if key == "update.auto" && value == "true" {
+        match std::fs::remove_file(path.with_file_name("no-auto-update")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("no-auto-update was not removed: {e}"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// `ctrl-b` is `0x02`, for the letters a prefix may be.
@@ -1264,6 +1302,7 @@ mod tests {
             ("sleep.idle_minutes", "30"),
             ("sleep.qass_idle_minutes", "0"),
             ("daemon.exit_when_asleep", "false"),
+            ("update.auto", "false"),
             ("qass.agent", "codex"),
             ("qass.persona", "captain"),
             ("qass.models.best", "opus"),
@@ -1698,6 +1737,38 @@ mod tests {
         assert!(
             problems[0].what.contains("off, here, everywhere"),
             "{problems:?}"
+        );
+    }
+
+    /// `[update] auto` reads as a true or false, and turning it on removes the opt out file
+    /// from before the key, so the row that says on is on.
+    #[test]
+    fn update_auto_is_a_boolean_and_on_removes_the_old_opt_out() {
+        let (_, problems) = parse("[update]\nauto = false\n");
+        assert!(problems.is_empty(), "{problems:?}");
+        let (_, problems) = parse("[update]\nauto = \"no\"\n");
+        assert!(problems[0].what.contains("stay off"), "{problems:?}");
+        let (_, problems) = parse("update = 1\n");
+        assert!(problems[0].what.contains("[update]"), "{problems:?}");
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (file, opt_out) = (
+            dir.path().join("config.toml"),
+            dir.path().join("no-auto-update"),
+        );
+        std::fs::write(&opt_out, "").expect("opt out");
+        assert!(set(&file, "update.auto", "maybe").is_err());
+        set(&file, "update.auto", "false").unwrap();
+        assert!(opt_out.exists(), "off leaves the old file");
+        assert_eq!(
+            qoop_runtime::config::auto_update_from(&file, &opt_out),
+            Ok(false)
+        );
+        set(&file, "update.auto", "true").unwrap();
+        assert!(!opt_out.exists(), "on keeps no file that says off");
+        assert_eq!(
+            qoop_runtime::config::auto_update_from(&file, &opt_out),
+            Ok(true)
         );
     }
 

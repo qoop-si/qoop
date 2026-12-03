@@ -8,6 +8,9 @@
 //!
 //! [daemon]
 //! exit_when_asleep = true   # leave when nothing is awake and nobody is attached
+//!
+//! [update]
+//! auto = true               # update this machine and the ones it connects to, on their own
 //! ```
 //!
 //! The same file the interface reads, and the rules for these keys live here once: the
@@ -215,6 +218,31 @@ fn strip_value(value: &mut toml_edit::Value) {
         toml_edit::Value::Array(a) => a.iter_mut().for_each(strip_value),
         _ => {}
     }
+}
+
+/// Whether this machine updates itself and the machines it connects to (`[update] auto`):
+/// on when the key is left out, off for any value but `true`, and off while `no-auto-update`
+/// from before the key is there. A file that cannot be read or is not TOML is off until it
+/// is, as for `telemetry`: it is often an editor halfway through a save.
+pub fn auto_update() -> Result<bool, String> {
+    auto_update_from(&path(), &crate::paths::no_auto_update_path())
+}
+
+/// `auto_update` with its two places handed in. `Err` says why the file could not be read.
+pub fn auto_update_from(config: &Path, opt_out: &Path) -> Result<bool, String> {
+    if opt_out.exists() {
+        return Ok(false);
+    }
+    let text = match std::fs::read_to_string(config) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(format!("{}: {error}", config.display())),
+    };
+    let table = text.parse::<toml::Table>().map_err(|_| not_toml(config))?;
+    Ok(match table.get("update").and_then(|u| u.get("auto")) {
+        None => true,
+        Some(value) => value == &toml::Value::Boolean(true),
+    })
 }
 
 /// What the file says about usage counts (ADR-023).
@@ -481,6 +509,35 @@ pub fn mute_in(path: &Path) -> Mute {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On unless something says otherwise: the key left out, or no file, is on; any value
+    /// but `true` is off; the file from before the key wins over a `true`; a file that is
+    /// not TOML is not read as on.
+    #[test]
+    fn auto_update_is_on_unless_the_key_or_the_old_file_says_off() {
+        let dir = tempfile::tempdir().expect("dir");
+        let (config, opt_out) = (
+            dir.path().join("config.toml"),
+            dir.path().join("no-auto-update"),
+        );
+        assert_eq!(auto_update_from(&config, &opt_out), Ok(true));
+        for (text, on) in [
+            ("", true),
+            ("[update]\nauto = true\n", true),
+            ("[sleep]\nidle_minutes = 5\n", true),
+            ("[update]\nauto = false\n", false),
+            ("[update]\nauto = \"no\"\n", false),
+            ("update.auto = 0\n", false),
+        ] {
+            std::fs::write(&config, text).expect("write");
+            assert_eq!(auto_update_from(&config, &opt_out), Ok(on), "{text:?}");
+        }
+        std::fs::write(&config, "[update\nauto = ").expect("write");
+        assert!(auto_update_from(&config, &opt_out).is_err());
+        std::fs::write(&config, "[update]\nauto = true\n").expect("write");
+        std::fs::write(&opt_out, "").expect("opt out");
+        assert_eq!(auto_update_from(&config, &opt_out), Ok(false));
+    }
 
     #[test]
     fn mute_reads_its_three_words_and_anything_else_is_off() {

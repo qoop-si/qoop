@@ -43,11 +43,14 @@ own (step 4), the server is reached directly, with your computer asleep or off.
 ## Updates
 
 A machine whose qoop is older than the one on your computer follows it on its own. When a release of this
-version exists for that machine's platform, the interface puts that release's binary in place
-of the old one over the same ssh, in the background, and the daemon over there moves onto it
+version exists for that machine's platform, your computer puts that release's binary in place
+of the old one over the same ssh, in the background (when a window connects to it, and when
+your computer's own update runs, so with no window open too; the machine needs no internet), and the daemon over there moves onto it
 and its tabs keep running through it where both qoops can hand them over. Otherwise it
 moves at the first moment nothing there is working: a running command, a busy agent or a
 background job holds it, and the interface says once what it is waiting on. Tabs keep their
 numbers and agents come back in their own conversations. A build from main between releases
 is never sent anywhere, and a machine whose qoop is from before this needs one update by hand there (`qoop stop`,
-then the install script or `qoop update`) and follows on its own after that.
+then the install script or `qoop update`) and follows on its own after that. `[update] auto = false`
+on your computer stops these pushes; on the machine itself it keeps that machine as it is until
+`qoop update` is run by hand.

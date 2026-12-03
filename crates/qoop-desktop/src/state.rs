@@ -942,7 +942,7 @@ pub struct Setting {
 }
 
 /// Every key of `qoop_tui::config::KEYS`, as the page shows it.
-pub const SETTINGS: [Setting; 22] = [
+pub const SETTINGS: [Setting; 23] = [
     Setting {
         key: "prefix",
         label: "Prefix key",
@@ -1033,6 +1033,13 @@ pub const SETTINGS: [Setting; 22] = [
         help: "qoop's daemon ends once nothing is awake",
         kind: SettingKind::Switch,
         group: "Sleep",
+    },
+    Setting {
+        key: "update.auto",
+        label: "Update automatically",
+        help: "This Mac and the computers it connects to, a few minutes after qoop starts and every six hours",
+        kind: SettingKind::Switch,
+        group: "Updates",
     },
     Setting {
         key: "qass.agent",
@@ -1135,6 +1142,7 @@ pub fn setting_value(read: &qoop_tui::config::Read, text: &str, key: &str) -> St
             .unwrap_or(c.lifecycle.idle_minutes)
             .to_string(),
         "daemon.exit_when_asleep" => on(c.lifecycle.exit_when_asleep),
+        "update.auto" => on(read.update_auto),
         "qass.agent" => read.qass_agent.clone(),
         "qass.persona" => read.qass_persona.clone(),
         "qass.models.best" => read.qass_models[0].clone(),

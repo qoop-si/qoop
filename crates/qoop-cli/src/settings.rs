@@ -175,6 +175,14 @@ pub(crate) fn rows(lists: &[Row]) -> Vec<Row> {
         "when everything sleeps",
         Kind::Toggle("daemon.exit_when_asleep"),
     ));
+    // What is in effect, the older `no-auto-update` file included; turning it on removes that.
+    out.push(row(
+        "update",
+        "updates itself",
+        on(read.update_auto),
+        "this computer and the ones it connects to, a few minutes after qoop starts and every six hours",
+        Kind::Toggle("update.auto"),
+    ));
     // With nothing qass can start on here, an `[agents]` line of the person's own included,
     // the row says so, where the onboarding shows it too.
     let none_here = crate::onboard::qass_agent(&read, crate::onboard::here_now).is_none();
@@ -347,6 +355,7 @@ fn filtered(all: &[Row], query: &str, chip: usize) -> Vec<Row> {
             "all" => true,
             "look" => matches!(r.group, "look" | "keys"),
             "agents" => matches!(r.group, "agents" | "qass" | "report" | "usage"),
+            "computers" => matches!(r.group, "computers" | "update"),
             chip => r.group == chip,
         })
         .filter(|r| {

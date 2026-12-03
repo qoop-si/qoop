@@ -211,7 +211,7 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
             Ok(())
         }
         Some("attach") => run_attach(),
-        Some("relay") => run_relay(),
+        Some("relay") => run_relay(&args),
         // What `qoop <remote>` asks of the machine before its interface opens: the space
         // that slept last back, or a first tab, as a bare `qoop` does here.
         Some("ensure-awake") => supervise::ensure_awake(),
@@ -1541,6 +1541,10 @@ fn request_id(what: &str) -> String {
     )
 }
 
+/// What `qoop relay --no-start` says with no daemon to relay to; `qoop update` matches it, so
+/// the two are reworded together.
+pub(crate) const NOT_RUNNING: &str = "qoop is not running there";
+
 /// `qoop relay`: the far end of a remote attach.
 ///
 /// Started over ssh, it connects to this machine's daemon socket and copies bytes between
@@ -1550,13 +1554,18 @@ fn request_id(what: &str) -> String {
 ///
 /// It starts the daemon if there is not one, for the same reason `qoop` does: a person
 /// attaching to a machine expects a workspace, not an error telling them to log in and start
-/// something first.
-fn run_relay() -> std::io::Result<()> {
+/// something first. `--no-start` is an update nobody is watching: with no daemon it starts
+/// none (that would wake tabs and resume agents a `qoop stop` ended) and says `NOT_RUNNING`.
+fn run_relay(args: &[String]) -> std::io::Result<()> {
     let dir = paths::runtime_dir().map_err(std::io::Error::other)?;
     let socket = paths::socket_path(&dir);
-    ensure_daemon(&socket)?;
-
-    let stream = std::os::unix::net::UnixStream::connect(&socket)?;
+    let stream = if args.iter().skip(2).any(|a| a == "--no-start") {
+        std::os::unix::net::UnixStream::connect(&socket)
+            .map_err(|_| std::io::Error::other(NOT_RUNNING))?
+    } else {
+        ensure_daemon(&socket)?;
+        std::os::unix::net::UnixStream::connect(&socket)?
+    };
     let mut to_daemon = stream.try_clone()?;
     let mut from_daemon = stream;
 

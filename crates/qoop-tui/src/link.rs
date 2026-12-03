@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use bytes::BytesMut;
 use qoop_remote::SshTransport;
-use qoop_remote::saved::{MARKER_LIMIT, RELAY_MARKER, Remote, remote_command, shell_quote};
+use qoop_remote::saved::{
+    MARKER_LIMIT, RELAY_MARKER, Remote, remote_command, remote_command_words, shell_quote,
+};
 use qoop_runtime::client;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
@@ -67,11 +69,13 @@ pub fn control_path() -> Option<String> {
 /// `batch` is for a connection nobody is watching: it never prompts, and ssh's complaint
 /// is kept for the offline row instead of being written over the interface.
 /// `key` is the link's own, the same on every reconnect, so the far daemon ends the
-/// connection this one replaces.
+/// connection this one replaces. `start` is whether a daemon that is not running there is
+/// started for it, as a window wants; an update nobody asked for does not start one (a qoop
+/// there from before `--no-start` starts it anyway).
 /// The link asks for a render window and row deltas, so it is read through
 /// `Connection::raw().paced().deltas()`, which acknowledges every read and gives back whole
 /// screens.
-pub async fn open(remote: &Remote, batch: bool, key: &str) -> io::Result<Link> {
+pub async fn open(remote: &Remote, batch: bool, key: &str, start: bool) -> io::Result<Link> {
     let mut transport = SshTransport::new(&remote.target);
     if let Some(path) = control_path() {
         transport = transport.with_control_path(path);
@@ -79,7 +83,11 @@ pub async fn open(remote: &Remote, batch: bool, key: &str) -> io::Result<Link> {
     if batch {
         transport = transport.batch();
     }
-    let argv = transport.argv(&remote_command("relay"));
+    let argv = transport.argv(&if start {
+        remote_command("relay")
+    } else {
+        remote_command_words(&["relay", "--no-start"])
+    });
     let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(std::process::Stdio::piped())
@@ -444,6 +452,10 @@ fn no_release(error: String, anonymous: bool) -> io::Result<Update> {
     Err(io::Error::other(error))
 }
 
+/// What an automatic swap says when that machine turned automatic updates off: a choice made
+/// there, which the interface does not show as a failure.
+pub const TURNED_OFF_THERE: &str = "automatic updates are turned off there";
+
 /// The exit status `SWAP` gives when the qoop there is no longer the one asked about.
 const SWAPPED_MEANWHILE: i32 = 6;
 
@@ -466,7 +478,11 @@ const SWAPPED_MEANWHILE: i32 = 6;
 /// service whose program file was replaced, so a macOS machine's bridge would otherwise die
 /// at its next start. That reload is for a swap a person asked for (`$4` is 1): an automatic
 /// one would cut a phone's live stream, so it only leaves a mark (`qoop update --mark-reload`)
-/// for the daemon's own check over there to act on once nothing is connected. The reload gets
+/// for the daemon's own check over there to act on once nothing is connected, written right
+/// after the rename so a push cut off later never loses it. An automatic swap also asks that
+/// machine's own switch first and exits 8 when it is off: its `no-auto-update` file, or a
+/// `config.toml` that is not plainly on (`auto = true` under `[update]`, or no `update` at
+/// all); any other spelling of the key, or a file it cannot read, counts as off. The reload gets
 /// `BRIDGE_WAIT` seconds, kept by a watcher since not
 /// every machine has `timeout`, and a reload that fails or runs out is said like the others.
 /// `qoop update` waits out exit 7 by matching its sentence ("update of qoop is in progress"),
@@ -474,6 +490,21 @@ const SWAPPED_MEANWHILE: i32 = 6;
 const SWAP: &str = r#"set -eu
 trap 'exit 1' HUP INT TERM PIPE
 umask 022
+if [ "$4" != 1 ]; then
+  c=${XDG_CONFIG_HOME:-}
+  case $c in /*) ;; *) c="$HOME/.config" ;; esac
+  c="$c/qoop"
+  off=
+  if [ -e "$c/no-auto-update" ]; then off=1
+  elif [ -e "$c/config.toml" ]; then
+    [ -r "$c/config.toml" ] && awk '{ sub(/#.*/, ""); gsub(/[ \t\r]/, "") }
+/^\[/ { s = $0; if (s != "[update]" && s ~ /update/) off = 1; next }
+s == "" && /^[^=]*update[^=]*=/ { off = 1 }
+s == "[update]" && /=/ && $0 != "auto=true" { off = 1 }
+END { exit off }' "$c/config.toml" || off=1
+  fi
+  [ -z "$off" ] || { echo "TURNED_OFF" >&2; exit 8; }
+fi
 r=
 for q in qoop "$HOME/.local/bin/qoop" "$HOME/.cargo/bin/qoop" qoro "$HOME/.local/bin/qoro" "$HOME/.cargo/bin/qoro"; do
   p=$(command -v "$q") && { r=$(readlink -f "$p") || { echo "cannot resolve $p" >&2; exit 3; }; break; }
@@ -506,14 +537,12 @@ mv -f "$t" "$r"
 t=
 h=
 rm -f "$l" || true
+[ "$4" = 1 ] || "$r" update --mark-reload </dev/null >/dev/null 2>&1 || true
 printf '%s\n' MARKER
 for w in hooks skills icons; do
   "$r" "$w" install </dev/null >/dev/null 2>&1 || echo "the $w there were not refreshed: run qoop $w install on it"
 done
-if [ "$4" != 1 ]; then
-  "$r" update --mark-reload </dev/null >/dev/null 2>&1 || true
-  exit 0
-fi
+[ "$4" = 1 ] || exit 0
 "$r" bridge reload </dev/null >/dev/null 2>&1 &
 b=$!
 ( sleep BRIDGE_WAIT; kill "$b" ) >/dev/null 2>&1 &
@@ -527,11 +556,16 @@ kill "$k" 2>/dev/null || true
 const BRIDGE_WAIT: u32 = if cfg!(test) { 1 } else { 15 };
 
 /// The ssh command for `SWAP`, from the version on disk to `new`, `size` bytes on stdin.
+/// `reload` (`$4`) is both "reload the bridge now" and "a person asked for this"; every
+/// automatic push sends false, so the two are kept as one.
+// ponytail: the switch is read from the ssh shell's `XDG_CONFIG_HOME`, which may differ from
+// the daemon's there; that daemon's own Rust reader still calls off a move a miss lets through.
 fn swap_command(disk: &str, new: &str, size: usize, reload: bool) -> String {
     format!(
         "sh -c {} qoop {} {} {} {}",
         shell_quote(
             &SWAP
+                .replace("TURNED_OFF", TURNED_OFF_THERE)
                 .replace("MARKER", RELAY_MARKER)
                 .replace("BRIDGE_WAIT", &BRIDGE_WAIT.to_string())
         ),
@@ -1059,6 +1093,7 @@ mod tests {
             .arg("-c")
             .arg(swap_command(disk, new, binary.len(), reload))
             .env("HOME", home)
+            .env_remove("XDG_CONFIG_HOME")
             .env("PATH", "/usr/bin:/bin")
             .stdin(std::process::Stdio::piped())
             .stdout(std::process::Stdio::piped())
@@ -1141,7 +1176,59 @@ mod tests {
         assert!(out.status.success());
         assert_eq!(
             std::fs::read_to_string(home.path().join("ran")).expect("ran"),
-            "hooks install\nskills install\nicons install\nupdate --mark-reload\n"
+            "update --mark-reload\nhooks install\nskills install\nicons install\n"
+        );
+    }
+
+    /// An automatic swap asks that machine's own switch first: off, or anything that is not
+    /// plainly on, swaps nothing and says so (exit 8); a swap a person asked for goes ahead.
+    #[test]
+    fn an_automatic_swap_leaves_a_machine_that_turned_updates_off() {
+        let off = |config: Option<&str>, file: bool, reload: bool| {
+            let home = tempfile::tempdir().expect("home");
+            let qoop = installed(home.path(), &says("0.0.1"));
+            let dir = home.path().join(".config/qoop");
+            std::fs::create_dir_all(&dir).expect("config dir");
+            if let Some(text) = config {
+                std::fs::write(dir.join("config.toml"), text).expect("config");
+            }
+            if file {
+                std::fs::write(dir.join("no-auto-update"), "").expect("opt out");
+            }
+            let out = swap_with(home.path(), "0.0.1", "0.0.2", &says("0.0.2"), reload);
+            let kept = std::fs::read(&qoop).expect("qoop") == says("0.0.1");
+            if kept {
+                assert_eq!(out.status.code(), Some(8), "{config:?}");
+                assert!(String::from_utf8_lossy(&out.stderr).contains("turned off there"));
+            }
+            kept
+        };
+        for text in [
+            "[update]\nauto = false\n",
+            "[ update ]\r\nauto=false\r\n",
+            "update.auto = false\n",
+            "update = { auto = false }\n",
+            "[update]\n\"auto\" = false\n",
+            "[update]\nauto = \"no\"\n",
+            "[update]\n'auto' = false\n",
+            "'update'.auto = false\n",
+        ] {
+            assert!(off(Some(text), false, false), "{text:?} read as on");
+        }
+        assert!(off(None, true, false), "the old file read as on");
+        for text in [
+            "",
+            "theme = \"dark\"\n[agents]\nup = \"npm update\"\n",
+            "[update]\nauto = true # yes\n",
+            "[ update ]\r\nauto=true\r\n",
+            "[agents]\nupdate = \"x\"\n",
+        ] {
+            assert!(!off(Some(text), false, false), "{text:?} read as off");
+        }
+        assert!(!off(None, false, false), "no file read as off");
+        assert!(
+            !off(Some("[update]\nauto = false\n"), true, true),
+            "a hand update refused"
         );
     }
 

@@ -14,6 +14,8 @@ sound = false
 idle_minutes = 0    # 0 = never; else a tab idle and unwatched this long sleeps
 [daemon]
 exit_when_asleep = true   # leave when nothing is awake and nobody is attached
+[update]
+auto = true               # update this computer and the ones it connects to on their own
 ```
 
 | Key | Default | What it does |
@@ -24,6 +26,7 @@ exit_when_asleep = true   # leave when nothing is awake and nobody is attached
 | `notify.sound` | `false` | a sound with each notification |
 | `sleep.idle_minutes` | `0` | a tab idle and unwatched this many minutes sleeps by itself; `0` is never. See [Sleep](#sleep) |
 | `daemon.exit_when_asleep` | `true` | the daemon leaves ten seconds after nothing is awake and no interface is attached |
+| `update.auto` | `true` | update this computer and the ones it connects to on their own, a few minutes after qoop starts and every six hours; `false` leaves every update to `qoop update` |
 
 The file is read when the interface starts, and again within two seconds of any change to it,
 so an edit applies without a restart. `qoop settings` (also `ctrl-a m`, then `settings`)

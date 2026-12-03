@@ -6,8 +6,8 @@ line, on the interface's hint row and by `qoop config`; nothing in
 the file ever stops qoop from starting.
 
 The interface reads it when it starts, and again within two seconds of any change to it
-(`qoop settings`, `qoop config set`, an editor). `[sleep]`
-and `[daemon]` are the daemon's, read from the same file: `daemon.exit_when_asleep` each
+(`qoop settings`, `qoop config set`, an editor). `[sleep]`, `[daemon]` and `[update]`
+are the daemon's, read from the same file: `update.auto` at each tick of the update timer, `daemon.exit_when_asleep` each
 time it falls quiet, `sleep.idle_minutes` and `sleep.qass_idle_minutes` at its next idle check, a few
 minutes at most, and from "never" at the next agent activity (no restart either way); a change
 made through the daemon's socket is looked at at once. A daemon on another machine reads that
@@ -35,6 +35,9 @@ qass_idle_minutes = 30
 [daemon]
 exit_when_asleep = true
 
+[update]
+auto = true
+
 [board]
 cards = "full"
 ```
@@ -55,6 +58,7 @@ cards = "full"
 | `board.cards` | `"full"` | the board page's cards: `full` shows each card's key, how long it has been in its lane, its agent and how long that agent has worked, and one word; `quiet` is one line, with a word only on "waits on you" and "qass checks". `v` on the board, or its `[ full · quiet ]` switch, writes it |
 | `board.view` | `"list"` | the board page's first view: `list` groups the items by what they want (Needs you, In progress, Not started, Done); `board` is the three lanes. `b` on the board, or its `[ list · board ]` switch, writes it |
 | `daemon.exit_when_asleep` | `true` | the daemon leaves ten seconds after nothing is awake and no interface is attached, so a machine with everything asleep runs nothing of qoop; the next `qoop` starts it again. `false` keeps it up |
+| `update.auto` | `true` | a release build updates itself a few minutes after its daemon starts and every six hours, and brings the machines it connects to along; a window's push to an older remote follows it too. Any value but `true` is off (as is the older `no-auto-update` file, which turning this on removes); `qoop update` by hand always works. See [update.md](update.md#updating-on-its-own) |
 
 ## Spaces
 
