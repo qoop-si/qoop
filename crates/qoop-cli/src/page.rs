@@ -174,9 +174,9 @@ pub enum Key {
     /// qass's pane (`true`), or anywhere else.
     Dropped(bool),
     /// The terminal's answer to `OSC 11 ?`, or its report of a scheme change (`CSI ? 997 ;
-    /// 2 n`): its background is a light one (`true`) or not.
-    /// [`next_keys`] keeps it for the theme and hands it to no page.
-    Ground(bool),
+    /// 2 n`): its background is a light one (`true`) or not, and its colour when it said
+    /// one. [`next_keys`] keeps it for the theme and hands it to no page.
+    Ground(bool, Option<[u8; 3]>),
 }
 
 /// What the terminal said its background is: 0 nothing yet, 1 dark, 2 light.
@@ -217,7 +217,7 @@ pub fn decode(bytes: &[u8]) -> (Vec<Key>, usize) {
                         b"7701;drop=qass" => Some(Key::Dropped(true)),
                         b"7701;drop=none" => Some(Key::Dropped(false)),
                         [b'1', b'1', b';', rgb @ ..] => qoop_tui::input::parse_rgb(rgb)
-                            .map(|rgb| Key::Ground(theme::is_light_background(rgb))),
+                            .map(|rgb| Key::Ground(theme::is_light_background(rgb), Some(rgb))),
                         _ => None,
                     };
                     out.extend(key);
@@ -254,8 +254,8 @@ pub fn decode(bytes: &[u8]) -> (Vec<Key>, usize) {
                     b'F' => Some(Key::End),
                     // A colour scheme report (`CSI ? 2031 h` asked for them): dark, light.
                     b'n' => match params {
-                        b"?997;1" => Some(Key::Ground(false)),
-                        b"?997;2" => Some(Key::Ground(true)),
+                        b"?997;1" => Some(Key::Ground(false, None)),
+                        b"?997;2" => Some(Key::Ground(true, None)),
                         _ => None,
                     },
                     b'~' => match params {
@@ -340,8 +340,11 @@ pub fn next_keys(typed: &mpsc::Receiver<Vec<u8>>) -> Vec<Key> {
     let mut found = typed_keys(typed);
     // The terminal's background, answered: kept, and the theme drawn for it.
     found.retain(|key| match key {
-        Key::Ground(light) => {
+        Key::Ground(light, rgb) => {
             GROUND.store(1 + u8::from(*light), std::sync::atomic::Ordering::Relaxed);
+            // The colour itself fits the dark greys to it, as the interface does; a scheme
+            // report says no colour, so the last one is forgotten rather than kept stale.
+            theme::set_ground(*rgb);
             crate::settings::apply_theme();
             false
         }
@@ -1020,18 +1023,18 @@ mod tests {
     fn the_terminal_s_background_is_read_as_light_or_dark_never_as_keys() {
         assert_eq!(
             decode(b"\x1b]11;rgb:fafa/fafa/fafa\x1b\\q"),
-            (vec![Key::Ground(true), Key::Char('q')], 26)
+            (vec![Key::Ground(true, Some([0xfa; 3])), Key::Char('q')], 26)
         );
         assert_eq!(
             decode(b"\x1b]11;rgb:1e/1e/1e\x07"),
-            (vec![Key::Ground(false)], 18)
+            (vec![Key::Ground(false, Some([0x1e; 3]))], 18)
         );
         // Cut before its end, it waits for the rest.
         assert_eq!(decode(b"\x1b]11;rgb:fa"), (vec![], 0));
         // A scheme change the terminal reports, as `CSI ? 2031 h` asked.
         assert_eq!(
             decode(b"\x1b[?997;2n\x1b[?997;1n\x1b[?997;3n"),
-            (vec![Key::Ground(true), Key::Ground(false)], 27)
+            (vec![Key::Ground(true, None), Key::Ground(false, None)], 27)
         );
     }
 
