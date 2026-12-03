@@ -2044,6 +2044,65 @@ fn unwatched_card(since: i64, zone: crate::schedule::Zone) -> AskCard {
     }
 }
 
+/// Scheduled runs that ran late: nothing to decide, and what they did is one ask away.
+const LATE_OPTIONS: [Fixed<'static>; 2] = [
+    ("OK", "nothing to do", "OK, noted."),
+    (
+        "Show what they did",
+        "qass reads their runs to you",
+        "Show me what those late scheduled runs did.",
+    ),
+];
+
+/// One scheduled run put off while the Mac could not stay awake: its name, the slot it was due,
+/// and why it waited.
+pub(crate) type Late = (String, i64, String);
+
+/// Tell the owner which scheduled runs were put off and that they ran now, at `at`: one
+/// card, `later` (his phone does not ring for it), one a day, so a second night is not lost
+/// behind a first card he has not read. A card of the day already live: the log says it.
+pub(crate) async fn tell_late(
+    late: Vec<Late>,
+    at: i64,
+    connections: &Arc<ConnectionRegistry>,
+    store: &StoreHandle,
+) {
+    let Some(body) = draft_body(&late_card(&late, at, crate::schedule::system_zone())) else {
+        return;
+    };
+    match store.run(move |s| s.add_notice(&body, at)).await {
+        Ok(Some(card)) => {
+            crate::say!("qoopd: scheduled runs ran late; the owner has card {card}");
+            connections.asks_changed();
+        }
+        Ok(None) => crate::say!("qoopd: scheduled runs ran late; today's card already says so"),
+        Err(e) => crate::say!("qoopd: the card for late runs was not written: {}", why(e)),
+    }
+}
+
+/// "Started late: nightly (due 01:00, started 07:12)", on the wall clock of `zone`.
+fn late_card(late: &[Late], at: i64, zone: crate::schedule::Zone) -> AskCard {
+    let now = (zone.local)(at);
+    let runs: Vec<String> = late
+        .iter()
+        .map(|(name, due, _)| {
+            let due = (zone.local)(*due);
+            format!("{name} (due {}, started {})", due.clock(), now.clock())
+        })
+        .collect();
+    let why = late.first().map_or("", |(_, _, why)| why.as_str());
+    AskCard {
+        handle: format!("schedules-{:02}{:02}", now.month, now.day),
+        urgency: "later".to_string(),
+        asked: None,
+        doing: "your scheduled runs".to_string(),
+        why: format!("{why} when they were due, so they waited for it to wake"),
+        asks: format!("Started late: {}", runs.join("; ")),
+        options: keyed(&LATE_OPTIONS),
+        pick: None,
+    }
+}
+
 /// Whether a switch under [`WATCH_TELL_MAX_AGE`] old is still untold.
 fn untold_recent() -> bool {
     crate::paths::qass_watch_untold()
@@ -3109,6 +3168,37 @@ mod tests {
         assert_eq!(card.problems(), Vec::<String>::new());
         let labels: Vec<_> = card.options.iter().map(|o| o.label.as_str()).collect();
         assert_eq!(labels, ["Start watching again", "Leave it off"]);
+    }
+
+    /// The late runs' card names each run, when it was due and when it ran, under a handle of
+    /// the day, in values the card format takes.
+    #[test]
+    fn the_late_card_says_which_runs_waited_and_when_they_ran() {
+        let utc = crate::schedule::Zone {
+            local: crate::schedule::Naive::from_secs,
+            unix: crate::schedule::Naive::secs,
+        };
+        let morning = 86_400 * 2 + 7 * 3600 + 12 * 60;
+        let why = "the Mac was in a dark wake on battery".to_string();
+        let card = late_card(
+            &[
+                ("x-replies".into(), 86_400 * 2 + 3600, why.clone()),
+                ("nightly".into(), 86_400 * 2 + 5 * 3600, why),
+            ],
+            morning,
+            utc,
+        );
+        assert_eq!(
+            card.asks,
+            "Started late: x-replies (due 01:00, started 07:12); nightly (due 05:00, started 07:12)"
+        );
+        assert_eq!(card.handle, "schedules-0103");
+        assert_eq!(card.urgency, "later");
+        assert!(
+            card.why
+                .starts_with("the Mac was in a dark wake on battery")
+        );
+        assert_eq!(card.problems(), Vec::<String>::new());
     }
 
     use super::*;

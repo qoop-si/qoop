@@ -8785,6 +8785,12 @@ impl Restart {
         self.exe.get().cloned()
     }
 
+    /// Tell a test's bookkeeping which binary a run starts.
+    #[cfg(test)]
+    pub(crate) fn set_exe(&self, exe: PathBuf) {
+        let _ = self.exe.set(exe);
+    }
+
     fn keeps_tabs(&self) -> bool {
         self.keep_tabs.load(std::sync::atomic::Ordering::SeqCst)
     }

@@ -47,6 +47,7 @@ fn row(name: &str) -> ScheduleRow {
         watch: None,
         skip_until: None,
         done_at: None,
+        deferred: None,
     }
 }
 

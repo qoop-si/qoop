@@ -47,6 +47,17 @@ fn hold(on: bool) {
     }
 }
 
+/// Why a run started now would be cut by sleep, or none when the Mac can stay awake for it or
+/// its state could not be read (not macOS, IOKit did not answer), which holds nothing back.
+///
+/// Only a dark wake on battery: the assertion above holds a dark wake on AC power only (#915
+/// measured 14 minutes of it), and on battery the Mac goes back to sleep within about 20
+/// seconds. A full wake is held against idle sleep on either power.
+pub(crate) fn cannot_hold() -> Option<&'static str> {
+    let (dark, battery) = sys::power()?;
+    (dark && battery).then_some("the Mac was in a dark wake on battery")
+}
+
 /// Whether the Mac is wanted awake: an agent working or starting, a run being started, or a run
 /// open (its agent may be blocked on a prompt or not seen yet, and the run is still going).
 fn wanted(agents: &AgentRegistry, schedules: &Schedules) -> bool {
@@ -100,6 +111,23 @@ mod sys {
         fn IOPMAssertionRelease(id: u32) -> i32;
     }
 
+    #[link(name = "IOKit", kind = "framework")]
+    // SAFETY: the signatures are IOKit's own: `IOKitLib.h` (a matching dictionary the lookup
+    // consumes, port 0 being `kIOMainPortDefault`; a registry entry's property, created for the
+    // caller; an object to release) and `IOPowerSources.h`.
+    unsafe extern "C" {
+        fn IOServiceMatching(name: *const c_char) -> *const c_void;
+        fn IOServiceGetMatchingService(port: u32, matching: *const c_void) -> u32;
+        fn IORegistryEntryCreateCFProperty(
+            entry: u32,
+            key: *const c_void,
+            alloc: *const c_void,
+            options: u32,
+        ) -> *const c_void;
+        fn IOObjectRelease(object: u32) -> i32;
+        fn IOPSGetTimeRemainingEstimate() -> f64;
+    }
+
     #[link(name = "CoreFoundation", kind = "framework")]
     // SAFETY: the signatures are CoreFoundation's own (`CFString.h`, `CFBase.h`).
     unsafe extern "C" {
@@ -109,6 +137,53 @@ mod sys {
             encoding: u32,
         ) -> *const c_void;
         fn CFRelease(object: *const c_void);
+        fn CFGetTypeID(object: *const c_void) -> usize;
+        fn CFNumberGetTypeID() -> usize;
+        fn CFNumberGetValue(number: *const c_void, kind: i64, value: *mut c_void) -> u8;
+    }
+
+    /// `kCFNumberSInt64Type`.
+    const SINT64: i64 = 4;
+    /// `kIOPMSystemCapabilityGraphics` (`IOPM.h`): off in a dark wake. `IOPMrootDomain`
+    /// publishes the capabilities as "System Capabilities" on every change.
+    const GRAPHICS: i64 = 0x2;
+    /// `kIOPSTimeRemainingUnlimited`: "connected to an external power source".
+    const UNLIMITED: f64 = -2.0;
+
+    /// Whether the Mac is in a dark wake, and whether it runs on its battery; none when
+    /// `IOPMrootDomain` did not answer.
+    pub fn power() -> Option<(bool, bool)> {
+        // SAFETY: the matching dictionary is consumed by the lookup; the entry it answers is
+        // checked for 0 (none) and released once; the key is made here and released once; the
+        // value the property call creates is released once, after its type was checked.
+        let capabilities = unsafe {
+            let root =
+                IOServiceGetMatchingService(0, IOServiceMatching(c"IOPMrootDomain".as_ptr()));
+            if root == 0 {
+                return None;
+            }
+            let key =
+                CFStringCreateWithCString(std::ptr::null(), c"System Capabilities".as_ptr(), UTF8);
+            let value = if key.is_null() {
+                std::ptr::null()
+            } else {
+                let value = IORegistryEntryCreateCFProperty(root, key, std::ptr::null(), 0);
+                CFRelease(key);
+                value
+            };
+            IOObjectRelease(root);
+            if value.is_null() {
+                return None;
+            }
+            let mut out = 0i64;
+            let read = CFGetTypeID(value) == CFNumberGetTypeID()
+                && CFNumberGetValue(value, SINT64, (&raw mut out).cast()) != 0;
+            CFRelease(value);
+            read.then_some(out)?
+        };
+        // SAFETY: a plain call with no arguments.
+        let battery = unsafe { IOPSGetTimeRemainingEstimate() } != UNLIMITED;
+        Some((capabilities & GRAPHICS == 0, battery))
     }
 
     /// Take the assertion; its id, or none when powerd refused it.
@@ -150,6 +225,10 @@ mod sys {
     }
 
     pub fn release(_id: u32) {}
+
+    pub fn power() -> Option<(bool, bool)> {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -212,5 +291,15 @@ mod tests {
         drop(starting);
         schedules.moved.notified().await;
         assert!(!wanted(&agents, &schedules));
+    }
+
+    /// The IOKit reads go through on a Mac without a crash. What they answer depends on the
+    /// machine (a CI runner is a VM), so the state itself is checked by the real run.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_power_state_reads_on_a_mac() {
+        for _ in 0..100 {
+            let _ = cannot_hold();
+        }
     }
 }

@@ -383,6 +383,7 @@ async fn made(
         last_terminal: None,
         skip_until: None,
         done_at: None,
+        deferred: None,
     })
 }
 
@@ -715,7 +716,7 @@ async fn look(
     agents: &Arc<AgentRegistry>,
 ) -> (Option<Duration>, BTreeSet<u32>) {
     let going = end_runs(books, connections, terminals, agents).await;
-    let wait = claim_due(books, connections, agents).await;
+    let wait = claim_due(books, connections, agents, crate::awake::cannot_hold()).await;
     // A run going is looked at again within a minute, whatever the schedules wait for.
     if going.is_empty() || books.stopping.load(Ordering::SeqCst) {
         return (wait, going);
@@ -805,10 +806,16 @@ fn cut(mut text: String, most: usize) -> String {
 
 /// Claim what is due and start its run. Answers how long to sleep before the next look, or
 /// none to park until a write.
+///
+/// `held_back` is why the Mac cannot stay awake for a run now ([`crate::awake::cannot_hold`]):
+/// then a due run is not started into a sleep that would cut it. Its slot is left unclaimed and
+/// put off with the reason, and the look comes again at the next wake (the timer counts sleep),
+/// where it runs once; a watch's check just waits. A run that ran late is told on a card.
 async fn claim_due(
     books: &Bookkeeping,
     connections: &Arc<ConnectionRegistry>,
     agents: &AgentRegistry,
+    held_back: Option<&str>,
 ) -> Option<Duration> {
     let (at, zone) = (now(), system_zone());
     let rows = match books.store.run(|s| s.schedules()).await {
@@ -823,6 +830,7 @@ async fn claim_due(
     let mut waiting_on_gate = false;
     let mut claimed = false;
     let mut lost = false;
+    let mut late = Vec::new();
     for row in rows {
         let decision = decide(&row, at, zone);
         if decision != Decision::Idle {
@@ -833,6 +841,13 @@ async fn claim_due(
             Decision::Wait(due) => {
                 let span = (due - at).clamp(1, LOOK_EVERY.as_secs() as i64);
                 sleep = Some(sleep.map_or(span, |s| s.min(span)));
+            }
+            Decision::Fire(slot) if let Some(why) = held_back => {
+                let span = LOOK_EVERY.as_secs() as i64;
+                sleep = Some(sleep.map_or(span, |s| s.min(span)));
+                if row.watch.is_none() {
+                    defer(books, &row, slot, why).await;
+                }
             }
             Decision::Fire(slot) => {
                 let starting = Starting::new(&books.schedules);
@@ -867,6 +882,10 @@ async fn claim_due(
                             Fired::Run(r) | Fired::Skipped(r) => r,
                         });
                         claimed = true;
+                        if let Some((due, why)) = row.deferred.clone() {
+                            crate::say!("qoopd: schedule {} runs late: {why}", row.name);
+                            late.push((row.name.clone(), due, why));
+                        }
                         spawn_run(books, connections, row, slot, run, starting, false);
                     }
                     None => lost = true,
@@ -890,6 +909,9 @@ async fn claim_due(
         }
     }
     set_active(books, connections, active);
+    if !late.is_empty() {
+        crate::asks::tell_late(late, at, connections, &books.store).await;
+    }
     if claimed {
         connections.schedules_changed();
         return Some(Duration::ZERO);
@@ -904,6 +926,22 @@ async fn claim_due(
         return Some(RETRY);
     }
     sleep.map(|s| Duration::from_secs(s as u64))
+}
+
+/// Put off `slot` of `row`, unclaimed, for `why`: said once, when it is first put off.
+async fn defer(books: &Bookkeeping, row: &ScheduleRow, slot: i64, reason: &str) {
+    if row.deferred.is_some() {
+        return;
+    }
+    crate::say!("qoopd: schedule {} put off: {reason}", row.name);
+    let (id, reason) = (row.id, reason.to_string());
+    if let Err(e) = books
+        .store
+        .run(move |s| s.defer_schedule(id, slot, &reason))
+        .await
+    {
+        crate::say!("qoopd: schedules: {}", why(e));
+    }
 }
 
 /// Take `slot` of `row` as skipped with `result`, and its run's row. None when somebody else
@@ -1151,5 +1189,170 @@ async fn run_child(
             }
             Err(e) => return Err(format!("the run could not be waited for: {e}")),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const DARK: &str = "the Mac was in a dark wake on battery";
+
+    fn books() -> Bookkeeping {
+        Bookkeeping::new(
+            crate::store::StoreHandle::new(qoop_store::Store::in_memory().expect("store")),
+            Arc::default(),
+        )
+    }
+
+    /// A schedule due every minute, made two minutes ago: due now, on time.
+    fn every_minute(name: &str, watch: Option<&str>) -> ScheduleRow {
+        ScheduleRow {
+            id: 0,
+            name: name.into(),
+            cron: Some("* * * * *".into()),
+            at: None,
+            agent: "claude".into(),
+            cwd: "/tmp".into(),
+            space: None,
+            prompt: "p".into(),
+            paused: false,
+            created_at: now() - 120,
+            last_slot: None,
+            last_at: None,
+            last_result: None,
+            last_terminal: None,
+            watch: watch.map(str::to_string),
+            skip_until: None,
+            done_at: None,
+            deferred: None,
+        }
+    }
+
+    async fn add(books: &Bookkeeping, row: ScheduleRow) -> i64 {
+        books
+            .store
+            .run(move |s| s.add_schedule(&row))
+            .await
+            .unwrap()
+    }
+
+    async fn row(books: &Bookkeeping, id: i64) -> ScheduleRow {
+        books
+            .store
+            .run(move |s| s.schedule(id))
+            .await
+            .unwrap()
+            .unwrap()
+    }
+
+    /// A run due while the Mac cannot stay awake is not started into the sleep: its slot stays
+    /// unclaimed, no run row, nothing in flight, put off with the reason, and the next look
+    /// comes at the next wake. A watch's check just waits, and nothing is written of it.
+    #[tokio::test]
+    async fn a_run_due_when_the_mac_cannot_stay_awake_is_put_off_not_started() {
+        let books = books();
+        let connections = Arc::new(ConnectionRegistry::default());
+        let agents = AgentRegistry::new().expect("registry");
+        let cron = add(&books, every_minute("nightly", None)).await;
+        let watch = add(&books, every_minute("inbox", Some("true"))).await;
+
+        let wait = claim_due(&books, &connections, &agents, Some(DARK)).await;
+        assert!(wait.is_some_and(|w| w <= LOOK_EVERY), "{wait:?}");
+        assert_eq!(books.schedules.in_flight(), 0);
+
+        let nightly = row(&books, cron).await;
+        assert_eq!(nightly.last_slot, None, "not claimed");
+        let (due, why) = nightly.deferred.expect("put off");
+        assert!(
+            due <= now() && due > now() - 120,
+            "the slot that was due: {due}"
+        );
+        assert_eq!(why, DARK);
+        let runs = books
+            .store
+            .run(move |s| s.schedule_runs(cron, None, 10))
+            .await
+            .unwrap();
+        assert!(runs.is_empty(), "{runs:?}");
+
+        let inbox = row(&books, watch).await;
+        assert_eq!((inbox.last_slot, inbox.deferred), (None, None));
+
+        // The next wake still cannot: the first slot and reason stand.
+        claim_due(&books, &connections, &agents, Some("other")).await;
+        assert_eq!(row(&books, cron).await.deferred, Some((due, why)));
+    }
+
+    /// A slot put off is started once the Mac can stay awake, the deferral ends with its claim,
+    /// and the owner's card of the day says it started late; the look after starts nothing.
+    #[tokio::test]
+    async fn a_put_off_slot_starts_once_when_the_mac_can_stay_awake_and_is_told() {
+        let books = books();
+        // The run's child: one that ends at once without reporting, so nothing opens.
+        books.restart.set_exe(PathBuf::from("/usr/bin/false"));
+        let connections = Arc::new(ConnectionRegistry::default());
+        let agents = AgentRegistry::new().expect("registry");
+        let id = add(&books, every_minute("nightly", None)).await;
+        claim_due(&books, &connections, &agents, Some(DARK)).await;
+        assert!(row(&books, id).await.deferred.is_some());
+
+        assert_eq!(
+            claim_due(&books, &connections, &agents, None).await,
+            Some(Duration::ZERO)
+        );
+        let nightly = row(&books, id).await;
+        assert_eq!(nightly.deferred, None, "taken");
+        assert!(nightly.last_slot.is_some());
+        let cards = books.store.run(|s| s.live_asks()).await.unwrap();
+        assert_eq!(cards.len(), 1, "{cards:?}");
+        let card: crate::control::AskCard = serde_json::from_str(&cards[0].body).unwrap();
+        assert!(card.handle.starts_with("schedules-"), "{}", card.handle);
+        assert!(
+            card.asks.starts_with("Started late: nightly (due "),
+            "{}",
+            card.asks
+        );
+
+        // Once: the next look has nothing due and files nothing more.
+        claim_due(&books, &connections, &agents, None).await;
+        let runs = books
+            .store
+            .run(move |s| s.schedule_runs(id, None, 10))
+            .await
+            .unwrap();
+        assert_eq!(runs.len(), 1, "{runs:?}");
+    }
+
+    /// A slot put off whose last run is still open is taken as skipped when the Mac can run it,
+    /// as any slot is, and no card says it ran.
+    #[tokio::test]
+    async fn a_put_off_slot_skipped_for_an_open_run_is_not_told_as_run() {
+        let books = books();
+        let connections = Arc::new(ConnectionRegistry::default());
+        let agents = AgentRegistry::new().expect("registry");
+        let id = add(&books, every_minute("nightly", None)).await;
+        let at = now();
+        books
+            .store
+            .run(move |s| {
+                s.run_now(id, 0, at, &[])?;
+                s.defer_schedule(id, at - 60, DARK)
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(
+            claim_due(&books, &connections, &agents, None).await,
+            Some(Duration::ZERO)
+        );
+        let nightly = row(&books, id).await;
+        assert_eq!(nightly.deferred, None, "taken");
+        assert_eq!(
+            nightly.last_result.as_deref(),
+            Some(qoop_store::schedule::SKIPPED_OPEN)
+        );
+        let cards = books.store.run(|s| s.live_asks()).await.unwrap();
+        assert!(cards.is_empty(), "{cards:?}");
     }
 }
