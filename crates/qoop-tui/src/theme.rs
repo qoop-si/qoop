@@ -620,7 +620,10 @@ fn fit(ground: [u8; 3]) -> Fitted {
     let selected = raise(SELECTED_BG, None);
     let status = raise(STATUS_BG, Some(selected));
     // A calm step reads as it does on black, up to the 4.5 a title needs, or it is drawn in
-    // its family's brighter step: the space's own ink, the light table's calm brand.
+    // its family's brighter step: the space's own ink, the light table's calm brand. On such
+    // a page a calm title then looks like a busy one; the agent's mark still says which. The
+    // in-between steps are spent: violet's are sleeping 140 and failed text 207, sky's 74
+    // sits on working's 39.
     let keeps = |calm: u8| on_page(calm) >= on_black(calm).min(4.5);
     let space_calm = std::array::from_fn(|n| {
         let calm = SPACE_CALM_INKS[n];
@@ -674,12 +677,17 @@ fn contrast(a: [u8; 3], b: [u8; 3]) -> f64 {
 /// is and truecolour reaches it: exact, so a cell painted in it reads as no paint at all.
 /// Anything less exact would show as a patch, so then nothing.
 pub fn ground_fg() -> Option<String> {
-    let packed = GROUND.load(std::sync::atomic::Ordering::Relaxed);
     let exact = crate::colorlevel::level() == crate::colorlevel::Level::True;
-    (packed != 0 && exact).then(|| {
-        let [_, r, g, b] = packed.to_be_bytes();
-        format!("\x1b[38;2;{r};{g};{b}m")
-    })
+    ground()
+        .filter(|_| exact)
+        .map(|[r, g, b]| format!("\x1b[38;2;{r};{g};{b}m"))
+}
+
+/// The background colour the terminal answered with, if it did.
+pub fn ground() -> Option<[u8; 3]> {
+    let packed = GROUND.load(std::sync::atomic::Ordering::Relaxed);
+    let [present, r, g, b] = packed.to_be_bytes();
+    (present != 0).then_some([r, g, b])
 }
 
 pub use qoop_domain::terminal::is_light_background;
@@ -1297,6 +1305,7 @@ mod tests {
     /// no answer in today's.
     #[test]
     fn the_escapes_paint_the_fit_in_effect() {
+        TEST_LIGHT.with(|cell| cell.set(Some(false)));
         let level = crate::colorlevel::Level::Palette;
         let today = (
             selected_for(level),

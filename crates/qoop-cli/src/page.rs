@@ -342,9 +342,22 @@ pub fn next_keys(typed: &mpsc::Receiver<Vec<u8>>) -> Vec<Key> {
     found.retain(|key| match key {
         Key::Ground(light, rgb) => {
             GROUND.store(1 + u8::from(*light), std::sync::atomic::Ordering::Relaxed);
-            // The colour itself fits the dark greys to it, as the interface does; a scheme
-            // report says no colour, so the last one is forgotten rather than kept stale.
-            theme::set_ground(*rgb);
+            // The colour itself fits the dark greys to it, as the interface does. A scheme
+            // report says no colour: the last one is kept while it agrees, and the colour is
+            // asked for again, as the interface does on a switch.
+            match rgb {
+                Some(_) => theme::set_ground(*rgb),
+                None => {
+                    if theme::ground().is_some_and(|was| theme::is_light_background(was) != *light)
+                    {
+                        theme::set_ground(None);
+                    }
+                    if qoop_tui::run::may_ask_terminal() {
+                        print!("\x1b]11;?\x1b\\");
+                        let _ = std::io::stdout().flush();
+                    }
+                }
+            }
             crate::settings::apply_theme();
             false
         }
@@ -1047,9 +1060,16 @@ mod tests {
             .unwrap();
         assert_eq!(next_keys(&rx), []);
         assert_eq!(ground_light(), Some(true));
+        assert_eq!(
+            theme::ground(),
+            Some([255; 3]),
+            "the colour is kept for the fit"
+        );
+        // A switch to dark says no colour, and the light one no longer agrees.
         tx.send(b"\x1b[?997;1n".to_vec()).unwrap();
         assert_eq!(next_keys(&rx), []);
         assert_eq!(ground_light(), Some(false));
+        assert_eq!(theme::ground(), None);
     }
 
     #[test]
