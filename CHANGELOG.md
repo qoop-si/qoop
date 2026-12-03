@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.25.0](https://github.com/qoop-si/qoop/compare/v0.24.0...v0.25.0) (2026-12-03)
+
+
+### New
+
+* **desktop:** agent rows say their whole title, state and age ([1d3c763](https://github.com/qoop-si/qoop/commit/1d3c7631edfc7f77e696a350594632c5282cea06))
+* **desktop:** Cmd-K Go to palette ([037c9cf](https://github.com/qoop-si/qoop/commit/037c9cf9174a21e48e418cafe80b1dad849fb65e))
+* **desktop:** Home with Needs you, Failed and keys on the card ([da4e8bd](https://github.com/qoop-si/qoop/commit/da4e8bda6b0b961ce6d604f713ee039748e21653))
+* **desktop:** qass block, Go to and page tabs at the top of the column ([79b420d](https://github.com/qoop-si/qoop/commit/79b420daa17146165feafe398d0f8d8d78c7e543))
+* **desktop:** the agent page answers in an Answer panel under the terminal ([1d16f82](https://github.com/qoop-si/qoop/commit/1d16f824806d8d2fe166e93dbf50b618a57c3eaa))
+* **schedules:** send a schedule's runs to a named agent's tab ([02111eb](https://github.com/qoop-si/qoop/commit/02111eb6b58c75faecdeb6d537154a9a700ff575))
+* **update:** the update timer brings saved remotes along ([adff1bb](https://github.com/qoop-si/qoop/commit/adff1bb3cc8cbb10e6dc638c0026d88564ef0d49))
+
+
+### Fixed
+
+* **desktop:** a window that cannot reach the daemon says why ([707a42d](https://github.com/qoop-si/qoop/commit/707a42d1cc437418d27d378ba04850608381fbe7))
+* **desktop:** column counts, long computer names and Retry ([47fb0ee](https://github.com/qoop-si/qoop/commit/47fb0ee1b6a04304ad57ff8bdb3aa1cc15e4b0fb))
+* **desktop:** Go to keeps every key and lands on the right card ([f406c58](https://github.com/qoop-si/qoop/commit/f406c58bf070afe93705d890d211b5885fbfc5b6))
+* **desktop:** Home's keys and Try again never act on the wrong thing ([6383d0f](https://github.com/qoop-si/qoop/commit/6383d0f5ce6d5a0997a20fcb42406131a4805f88))
+* **desktop:** sheets block clicks and answers keep the agent's numbers ([be2a099](https://github.com/qoop-si/qoop/commit/be2a099043aff9706c996a7dcf86faff2358fed7))
+* **desktop:** the Answer panel never answers twice or eats the terminal's keys ([fbb0054](https://github.com/qoop-si/qoop/commit/fbb005405afc9b2d22115fc7fafe4a7761beef7b))
+* **schedules:** put off a run due in a dark wake on battery ([0e483bb](https://github.com/qoop-si/qoop/commit/0e483bba187563fe2f0f0b751bba83e53ba8176c))
+* **tui:** fit the dark greys to the terminal's own background ([183d565](https://github.com/qoop-si/qoop/commit/183d56526a20e11564967a33c9e1a533d45c8b14))
+
 ## [0.24.0](https://github.com/qoop-si/qoop/compare/v0.23.2...v0.24.0) (2026-12-01)
 
 
