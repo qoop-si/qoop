@@ -2306,6 +2306,24 @@ fn the_opt_out_file_calls_off_an_unattended_move_already_waiting() {
     assert_eq!(d.starts(), 2, "{}", d.log_text());
 }
 
+/// `[update] auto = false` in `config.toml` calls off a waiting unattended move the same way.
+#[test]
+fn auto_false_in_the_config_calls_off_an_unattended_move_already_waiting() {
+    let d = Daemon::start();
+    let window = d.connect(Presence::Person);
+    assert!(d.arm_unattended().is_some());
+
+    let config = d.dir.path().join("config/qoop/config.toml");
+    std::fs::create_dir_all(config.parent().expect("dir")).expect("config dir");
+    std::fs::write(&config, "[update]\nauto = false\n").expect("off");
+    d.send(1, "true");
+    d.wait_for_log("is called off: automatic updates are turned off here");
+    drop(window);
+    d.send(1, "true");
+    std::thread::sleep(Duration::from_secs(4));
+    assert_eq!(d.starts(), 1, "moved with auto = false: {}", d.log_text());
+}
+
 /// What the foot and the phone ask: whether a newer qoop than this daemon runs is on disk. The
 /// binary is run once per file, however many ask, and again when the file is replaced.
 #[test]

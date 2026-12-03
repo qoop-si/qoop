@@ -7,8 +7,9 @@
 //! The daemon never fetches or installs anything itself (ADR-019), and neither does the
 //! interface. This is a separate short lived process: the person runs it, or, in a release
 //! build, the daemon starts it every few hours as `qoop update --auto` (see `auto_timer`),
-//! which differs in what it will not do: end a tab, close a window, or touch another
-//! machine. By hand it never stops a session either:
+//! unless `[update] auto` is off, which differs in what it will not do: end a tab, close a
+//! window, start a daemon on another machine, or update one whose own switch is off. By hand
+//! it never stops a session either:
 //! after the install it asks every daemon, this machine's and each saved remote's, to
 //! move onto the new binary (at once with the tabs still running when both binaries can
 //! hand tabs over, else at the first moment nothing there is working), and returns
@@ -199,8 +200,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
 }
 
 /// What the daemon's timer runs. Nothing a person is looking at: it installs the newest
-/// release when there is one, and asks this machine's daemon, and only this machine's, to
-/// move onto the newest qoop on disk, in a way that ends no tab and closes no window. Where
+/// release when there is one, asks this machine's daemon to move onto the newest qoop on
+/// disk, and then brings every saved remote to that version, in a way that ends no tab and
+/// closes no window anywhere. Where
 /// that is not possible the daemon waits, and says why (`update.log`, the foot).
 fn run_auto() -> std::io::Result<()> {
     if !release_built() {
@@ -216,11 +218,21 @@ fn run_auto() -> std::io::Result<()> {
     // `<path> (deleted)`, and a reload asked of that path never runs.
     let exe = crate::own_path().ok_or_else(|| std::io::Error::other("cannot find this binary"))?;
     let latest = fetch_latest(asset);
-    let version = auto_version(current, &latest, |latest| install(latest, current, true))?;
+    // A failed install (a download, a checksum) is this run's failure, said at the end; the
+    // daemon here and the remotes are still asked about what is on disk.
+    let (version, failed) =
+        match auto_version(current, &latest, |latest| install(latest, current, true)) {
+            Ok(version) => (version, None),
+            Err(e) => {
+                println!("auto: not installed: {e}");
+                (current.to_string(), Some(e))
+            }
+        };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
-    match runtime.block_on(this_machine(&version, true)) {
+    let this = runtime.block_on(this_machine(&version, true));
+    match &this {
         Ok(line) => {
             println!("this machine: {line}");
             // Whatever the install left for the notch and the bridge is done now if the
@@ -229,15 +241,16 @@ fn run_auto() -> std::io::Result<()> {
             if reload_if_marked(&reload_mark(), alone, || reload_services(&exe)) {
                 println!("the notch and the bridge are on {version}");
             }
-            Ok(())
         }
-        Err(line) => {
-            println!("this machine: {line}");
-            Err(std::io::Error::other(
-                "this machine's daemon was not moved: see above",
-            ))
-        }
+        Err(line) => println!("this machine: {line}"),
     }
+    // The machines this one connects to follow whatever this machine's step came to.
+    runtime.block_on(remotes_along(&version, true));
+    if failed.is_some() {
+        return Err(std::io::Error::other("the install failed: see above"));
+    }
+    this.map(|_| ())
+        .map_err(|_| std::io::Error::other("this machine's daemon was not moved: see above"))
 }
 
 /// The version `--auto` asks this machine's daemon onto, after installing what the release
@@ -285,17 +298,71 @@ async fn bring_along(version: &str) -> bool {
     let ok = this.is_ok();
     let (Ok(line) | Err(line)) = this;
     println!("this machine: {line}");
+    remotes_along(version, false).await;
+    ok
+}
+
+/// Each saved remote brought to `version`, one line each. `auto` is a run nobody asked for
+/// (the daemon's timer): it ends no tab, closes no window, starts no daemon and leaves a
+/// machine that turned updates off alone (see `remote_line`).
+async fn remotes_along(version: &str, auto: bool) {
     let remotes = match saved::load() {
         Ok(remotes) => remotes,
         Err(e) => {
             println!("remotes: not read: {e}");
-            return ok;
+            return;
         }
     };
-    for remote in remotes {
-        println!("{}: {}", remote.name, remote_line(&remote, version).await);
+    each_remote(
+        remotes,
+        auto,
+        REMOTE_LIMIT,
+        |remote| async move { remote_line(&remote, version, auto).await },
+        |name, line| println!("{name}: {line}"),
+    )
+    .await;
+}
+
+/// How long the timer's run gives one remote, inside the run's own `AUTO_LIMIT`: a slow or
+/// hung machine is cut off and the next one is still reached. A cut leaves the qoop there as
+/// it was or swapped whole (the rename is atomic), and the next run looks again.
+const REMOTE_LIMIT: Duration = Duration::from_secs(3 * 60);
+
+/// `remotes_along` with the line of one remote, and where it is said, handed in; each is
+/// said as soon as it is known. A run by hand goes through the list in order with no limit,
+/// as a person watches it; an automatic one starts at a random place in the list, so a slow
+/// machine does not always hold up the same ones behind it, and gives each `limit`.
+async fn each_remote<F, Fut>(
+    mut remotes: Vec<Remote>,
+    auto: bool,
+    limit: Duration,
+    line: F,
+    mut say: impl FnMut(&str, &str),
+) where
+    F: Fn(Remote) -> Fut,
+    Fut: std::future::Future<Output = String>,
+{
+    if auto && !remotes.is_empty() {
+        let at = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), 0u8);
+        let len = remotes.len();
+        remotes.rotate_left((at % len as u64) as usize);
     }
-    ok
+    for remote in remotes {
+        let name = remote.name.clone();
+        let said = if auto {
+            tokio::time::timeout(limit, line(remote))
+                .await
+                .unwrap_or_else(|_| {
+                    format!(
+                        "not updated: no answer within {} minutes; `qoop update` updates it",
+                        limit.as_secs() / 60
+                    )
+                })
+        } else {
+            line(remote).await
+        };
+        say(&name, &said);
+    }
 }
 
 /// This machine's daemon: connected, handshaken as one that only watches (it is not a window,
@@ -608,13 +675,17 @@ async fn this_machine(version: &str, auto: bool) -> Line {
 
 /// What came of putting `version` on one remote and asking its daemon onto it. Everything
 /// a remote said is plain text first: it would reach this terminal as it was printed.
-async fn remote_line(remote: &Remote, version: &str) -> String {
+///
+/// `auto` (the timer's run): the swap only marks the bridge there for reloading and is
+/// refused by a machine whose own switch is off; the link starts no daemon, and none
+/// running is said and nothing else; the ask promises no tab ended and no window closed.
+async fn remote_line(remote: &Remote, version: &str, auto: bool) -> String {
     // Opened as the interface opens one nobody is watching, with a key of its own: a fixed
     // one would make two runs at once end each other's connection.
-    let open = || async { link::open(remote, true, &crate::request_id("update")).await };
+    let open = || async { link::open(remote, true, &crate::request_id("update"), !auto).await };
     remote_line_with(
         version,
-        || put_on(&remote.target, version),
+        || put_on(&remote.target, version, !auto),
         |on_disk| async move {
             match open().await {
                 Ok(link) => {
@@ -624,19 +695,31 @@ async fn remote_line(remote: &Remote, version: &str) -> String {
                         link.leftover,
                         &link.server_version,
                         &on_disk,
-                        false,
+                        auto,
                         again,
                     )
                     .await
                 }
-                Err(e) => Err(format!(
-                    "{on_disk} is on its disk, but its daemon was not asked to move: {}",
-                    plain(&e.to_string())
-                )),
+                Err(e) => not_asked(auto, &e, &on_disk),
             }
         },
     )
     .await
+}
+
+/// What a link to a remote that did not open comes to, with `on_disk` there. The run nobody
+/// asked for starts no daemon, so finding none is all as it should be: the next qoop there
+/// starts the one on its disk. Told by the relay's own sentence (`NOT_RUNNING`).
+fn not_asked(auto: bool, e: &std::io::Error, on_disk: &str) -> Line {
+    if auto && e.to_string().contains(crate::NOT_RUNNING) {
+        return Ok(format!(
+            "{on_disk} is on its disk; no daemon runs there, the next qoop there starts it"
+        ));
+    }
+    Err(format!(
+        "{on_disk} is on its disk, but its daemon was not asked to move: {}",
+        plain(&e.to_string())
+    ))
 }
 
 /// `remote_line` with the two things it does over ssh handed in: putting the release there
@@ -671,9 +754,9 @@ where
 /// `link::update`, waiting out another update that holds the swap lock over there (an open
 /// interface pushing at the same moment): when it finishes, this finds the version on disk.
 /// The lock's refusal is told by its sentence in `link.rs`; reword them together.
-async fn put_on(target: &str, version: &str) -> std::io::Result<Update> {
+async fn put_on(target: &str, version: &str, reload: bool) -> std::io::Result<Update> {
     put_on_with(
-        |target, version| async move { link::update(&target, &version, true).await },
+        |target, version| async move { link::update(&target, &version, reload).await },
         target,
         version,
     )
@@ -1236,12 +1319,6 @@ fn sweep_stale_stages(dir: &Path) {
     }
 }
 
-/// The file whose presence turns the daemon's own checks off. Looked for at every tick, so
-/// it needs no restart and holds for a daemon started from any shell.
-fn opt_out_path() -> PathBuf {
-    paths::no_auto_update_path()
-}
-
 /// Run `exe update --auto` now and then, for as long as this daemon lives: the first time 3
 /// to 10 minutes after it starts (machines that start together do not ask together), then
 /// every six hours. The daemon only schedules; the child does the network, the install and
@@ -1254,7 +1331,7 @@ pub async fn auto_timer(exe: PathBuf) {
     let log = paths::logs_dir().map(|dir| dir.join("update.log"));
     auto_every(
         &exe,
-        &opt_out_path(),
+        (&qoop_runtime::config::path(), &paths::no_auto_update_path()),
         log.as_deref(),
         first,
         AUTO_EVERY,
@@ -1266,7 +1343,7 @@ pub async fn auto_timer(exe: PathBuf) {
 /// `auto_timer` with its places and durations handed in.
 async fn auto_every(
     exe: &Path,
-    opt_out: &Path,
+    switch: (&Path, &Path),
     log: Option<&Path>,
     first: Duration,
     every: Duration,
@@ -1274,16 +1351,19 @@ async fn auto_every(
 ) {
     tokio::time::sleep(first).await;
     loop {
-        auto_once(exe, opt_out, log, limit).await;
+        auto_once(exe, switch, log, limit).await;
         tokio::time::sleep(every).await;
     }
 }
 
-/// One run of `exe update --auto` unless the person turned it off, waited for and reaped,
-/// or killed once `limit` has passed.
-async fn auto_once(exe: &Path, opt_out: &Path, log: Option<&Path>, limit: Duration) {
-    if opt_out.exists() {
-        return;
+/// One run of `exe update --auto` unless the person turned it off (`switch` is the config
+/// file and the old opt out file, read at every tick, so nothing needs a restart), waited for
+/// and reaped, or killed once `limit` has passed.
+async fn auto_once(exe: &Path, switch: (&Path, &Path), log: Option<&Path>, limit: Duration) {
+    match qoop_runtime::config::auto_update_from(switch.0, switch.1) {
+        Ok(true) => {}
+        Ok(false) => return,
+        Err(why) => return note(log, &format!("not run: {why}")),
     }
     note(log, "update --auto");
     let (out, err) = log_stdio(log);
@@ -1668,6 +1748,57 @@ mod tests {
             !asked.load(std::sync::atomic::Ordering::SeqCst),
             "a daemon was asked to move onto something that is not a version"
         );
+    }
+
+    /// A remote with no daemon running is fine for the timer's run, which starts none, and a
+    /// failure for a run by hand, which would have started one; any other failure is one.
+    #[test]
+    fn no_daemon_there_is_said_as_fine_only_for_the_timer() {
+        let none = std::io::Error::other(format!("qoop: {}", crate::NOT_RUNNING));
+        let line = super::not_asked(true, &none, "0.9.0").expect("fine for the timer");
+        assert!(line.contains("next qoop there starts it"), "{line}");
+        assert!(super::not_asked(false, &none, "0.9.0").is_err());
+        let refused = std::io::Error::other("ssh: connect to host a port 22: Connection refused");
+        assert!(super::not_asked(true, &refused, "0.9.0").is_err());
+    }
+
+    /// By hand every remote is tried in list order and none is cut off; the timer's run is
+    /// cut off per remote and a slow one never keeps the rest from their turn.
+    #[tokio::test]
+    async fn the_timer_gives_each_remote_a_limit_and_a_run_by_hand_gives_none() {
+        let remotes: Vec<super::Remote> = ["a", "slow", "c"]
+            .iter()
+            .map(|n| super::Remote {
+                name: n.to_string(),
+                target: n.to_string(),
+            })
+            .collect();
+        let line = |remote: super::Remote| async move {
+            if remote.name == "slow" {
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            }
+            format!("done {}", remote.name)
+        };
+        let limit = std::time::Duration::from_millis(20);
+        let mut by_hand = Vec::new();
+        super::each_remote(remotes.clone(), false, limit, line, |n, l| {
+            by_hand.push((n.to_string(), l.to_string()))
+        })
+        .await;
+        assert_eq!(
+            by_hand,
+            ["a", "slow", "c"].map(|n| (n.to_string(), format!("done {n}")))
+        );
+        let mut auto = Vec::new();
+        super::each_remote(remotes, true, limit, line, |n, l| {
+            auto.push((n.to_string(), l.to_string()))
+        })
+        .await;
+        auto.sort();
+        assert_eq!(auto.len(), 3, "{auto:?}");
+        assert_eq!(auto[0], ("a".into(), "done a".into()));
+        assert_eq!(auto[1], ("c".into(), "done c".into()));
+        assert!(auto[2].1.contains("`qoop update` updates it"), "{auto:?}");
     }
 
     /// One remote's line: what was put there, what its daemon answered, and what the swap
@@ -2190,7 +2321,10 @@ mod tests {
         let log = dir.path().join("logs/update.log");
         auto_once(
             &exe,
-            &dir.path().join("no-auto-update"),
+            (
+                &dir.path().join("config.toml"),
+                &dir.path().join("no-auto-update"),
+            ),
             Some(&log),
             AUTO_LIMIT,
         )
@@ -2210,7 +2344,10 @@ mod tests {
         let started = std::time::Instant::now();
         auto_once(
             &exe,
-            &dir.path().join("no-auto-update"),
+            (
+                &dir.path().join("config.toml"),
+                &dir.path().join("no-auto-update"),
+            ),
             Some(&log),
             std::time::Duration::from_millis(200),
         )
@@ -2223,22 +2360,24 @@ mod tests {
         );
     }
 
-    /// The opt out is a file, looked for at every tick: with it there nothing is started, and
-    /// taking it away turns the checks back on without a restart of anything.
+    /// The switch is read at every tick: with the old opt out file or `[update] auto = false`
+    /// nothing is started, and turning it back on starts the checks without a restart.
     #[tokio::test]
-    async fn the_opt_out_file_stops_the_checks_and_removing_it_starts_them() {
+    async fn the_switch_stops_the_checks_and_turning_it_on_starts_them() {
         let dir = tempfile::tempdir().expect("tempdir");
         let marker = dir.path().join("ran");
         let exe = child(dir.path(), &format!("touch '{}'", marker.display()));
         let opt_out = dir.path().join("no-auto-update");
+        let config = dir.path().join("config.toml");
         std::fs::write(&opt_out, "").expect("opt out");
+        std::fs::write(&config, "[update]\nauto = false\n").expect("config");
         let every = std::time::Duration::from_millis(50);
         let timer = tokio::spawn({
-            let (exe, opt_out) = (exe.clone(), opt_out.clone());
+            let (exe, opt_out, config) = (exe.clone(), opt_out.clone(), config.clone());
             async move {
                 auto_every(
                     &exe,
-                    &opt_out,
+                    (&config, &opt_out),
                     None,
                     std::time::Duration::ZERO,
                     every,
@@ -2250,6 +2389,9 @@ mod tests {
         tokio::time::sleep(std::time::Duration::from_millis(400)).await;
         assert!(!marker.exists(), "the child ran with the opt out in place");
         std::fs::remove_file(&opt_out).expect("remove");
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        assert!(!marker.exists(), "the child ran with auto = false");
+        std::fs::write(&config, "[update]\nauto = true\n").expect("on");
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while !marker.exists() && std::time::Instant::now() < deadline {
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;

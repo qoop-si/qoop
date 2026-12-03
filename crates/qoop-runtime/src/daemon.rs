@@ -8809,11 +8809,11 @@ impl Restart {
     }
 
     /// Whether the arm is one nobody asked for by hand and automatic updates were turned off
-    /// since. The `no-auto-update` file is looked for at every look, as the timer looks at
-    /// every tick.
+    /// since (`[update] auto`, or the older `no-auto-update` file), read at every look as the
+    /// timer reads it at every tick. A file that cannot be read counts as off.
     fn opted_out(&self) -> bool {
         self.quiet.load(std::sync::atomic::Ordering::SeqCst)
-            && crate::paths::no_auto_update_path().exists()
+            && crate::config::auto_update() != Ok(true)
     }
 }
 
@@ -10230,7 +10230,7 @@ async fn restart_when_safe(into: Restore, exe: PathBuf) {
         let looking_for = into.books.restart.wanted.lock().unwrap().0;
         if into.books.restart.opted_out() {
             let asked = into.books.restart.wanted.lock().unwrap().0;
-            let why = "automatic updates are turned off here (no-auto-update)";
+            let why = "automatic updates are turned off here";
             into.books.restart.waiting.send_replace(Some(why.into()));
             if call_off(&into.books.restart, asked) {
                 crate::say!("qoopd: the move onto the new version is called off: {why}");

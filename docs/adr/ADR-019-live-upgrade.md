@@ -114,10 +114,20 @@ file on disk is the version it was asked to move onto.
 starts `qoop update --auto` as a separate process 3 to 10 minutes after it starts and every six
 hours, so the network, the checksum and the swap stay out of the daemon, and a hung or failing
 check cannot hurt it (the child is killed after ten minutes, and `no-auto-update` in the config
-directory turns it off). What the daemon adds is only the rules of the move. `RestartWhenSafe`
+directory turns it off; since 2026-12-03 `[update] auto = false` in `config.toml`, the file still
+read as off). What the daemon adds is only the rules of the move. `RestartWhenSafe`
 carries `keep_tabs` (never end a tab: the move happens only when every tab can be handed over
 live) and `quiet` (only with no client connected, since a live move cuts every client's
 connection), so an update nobody asked for by hand ends no agent and closes no window. A person
 who runs `qoop update` still allows the old way, as before. The daemon checks the binary on disk
 exactly as it did, and a binary that was not built by the release script never starts the
 child.
+
+## Amendment, 2026-12-03: the timer brings the saved remotes along
+
+The child the timer starts no longer stops at this machine: after asking its own daemon, it
+brings every saved remote to the same version, as `qoop update` by hand does, under the same two
+promises (`keep_tabs`, `quiet`). It starts no daemon there (`qoop relay --no-start`), gives each
+machine three minutes, and leaves a machine alone whose own `[update] auto` is off. One switch,
+`[update] auto` in `config.toml` (default `true`), covers the timer, this push and a window's
+push on connect; the older `no-auto-update` file still reads as off.

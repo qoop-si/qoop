@@ -124,11 +124,15 @@ A binary the release script built (it sets `QOOP_RELEASE_BUILD=1`; no other buil
 copy made by hand included) has its daemon start `qoop update --auto` 3 to 10 minutes after
 the daemon starts and every six hours after that. The daemon only schedules: the child does
 the network, the install and the ask, is killed after ten minutes, and appends what it says
-to `update.log` in the logs directory (`qoop paths logs`; moved aside at 100 KB). A file
-named `no-auto-update` in the config directory (`qoop paths config`) turns it off; it is
-looked for at every tick and at every look of a move that is waiting, so no restart is needed
-and a move an earlier tick armed is called off (a move asked for by hand is not). This all
-works from 0.9.2 on.
+to `update.log` in the logs directory (`qoop paths logs`; moved aside at 100 KB).
+`[update] auto = false` in `config.toml` (the "updates itself" row of `qoop settings`, on by
+default) turns it off, and with it every other update nobody asked for: the push of a window
+to a remote and the timer's push to the saved remotes. Any value but `true`, a file that does
+not read, and the older `no-auto-update` file in the config directory (`qoop paths config`)
+also mean off; turning the setting on removes that file. It is read at every tick and at every
+look of a move that is waiting, so no restart is needed and a move an earlier tick armed is
+called off (a move asked for by hand is not). This all works from 0.9.2 on; the setting and
+the remotes from the release after 0.24.0.
 
 `--auto` is `qoop update` with these differences, and it is not in `--help`:
 
@@ -138,8 +142,15 @@ works from 0.9.2 on.
   generation than this one (that is left to `qoop update`, with the usual notice).
 - The swap lock (`.qoop-swap.lock`, the directory the update of a remote takes) is held only
   for the swap. When another update holds it, `--auto` gives way and logs it.
-- It asks only this machine's daemon, never the saved remotes, and it asks as a watcher, so it
-  is not a window.
+- It asks this machine's daemon as a watcher, so it is not a window. Then it brings each saved
+  remote to the same version as `qoop update` does (next section), with the differences that
+  make it safe with nobody watching: the release goes over ssh (the machine there needs no
+  internet), the ask carries the two promises below, a machine whose own setting is off is left
+  as it is (`automatic updates are turned off there`), a daemon that is not running there is not
+  started (its next start runs the new file), and each machine gets three minutes before the
+  next is tried, starting at a random place in the list. A line per remote goes to `update.log`.
+  So a machine that updates itself here brings the others along in the same run, a few minutes
+  after its daemon starts or within six hours.
 - It does not reload the notch and the phone's bridge service at the swap, which would cut a
   phone's live stream: it leaves a mark (`reload-pending` beside the notice). A run that finds
   the mark does the reload once the daemon runs the new version and no client is connected,
@@ -166,7 +177,7 @@ mark, which that machine's own check acts on, so a remote whose daemon has no ch
 `qoop bridge reload` there. A reload that fails (launchd refused) leaves the mark where it is, so the next run tries again.
 
 Trust is TLS plus the checksum beside each tarball. It catches corruption, not a compromised
-host: the opt out file is the answer for anyone who wants to decide each update by hand. A
+host: `[update] auto = false` is the answer for anyone who wants to decide each update by hand. A
 release that must not spread is removed from the host (the hub falls back to the one before
 it, and a downgrade is never installed).
 
@@ -205,7 +216,9 @@ that runs `qoop update` itself shows up as the thing waited on, which is expecte
 happens right after the command exits. The command returns as soon as the daemons have
 answered and never waits for a move. A remote that cannot be reached or has no release for
 its platform is one line and does not change the exit status; this machine's own daemon not
-moving does. Asking a remote opens a link to it, which starts its daemon when none runs.
+moving does. Asking a remote opens a link to it, which starts its daemon when none runs (the
+timer's run does not). A remote's own `[update] auto = false` holds only for updates nobody
+asked for: `qoop update` by hand still updates it.
 What a move does depends on the two binaries. Where the running daemon can hand its tabs to
 the new one, nothing is ended: commands, agents and their conversations simply carry on (next
 section). Otherwise nothing that is working is ended, but idle tabs are ended and restored

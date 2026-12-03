@@ -10,8 +10,9 @@ qoop update             install it and move every machine onto it
 `--check` leaves a note the interface reads, so the index signs itself `0.13.3>0.14.0` while
 an update is waiting; the interface itself never touches the network. `ctrl-a U` says how it
 installs. A release build's daemon also runs `qoop update --auto` a few minutes after it
-starts and every six hours after that; a file named `no-auto-update` in `$(qoop paths config)`
-turns that off.
+starts and every six hours after that, and brings the computers it connects to along in the
+same run; `[update] auto = false` in `config.toml` (the "updates itself" row of `qoop settings`)
+turns all of that off.
 
 After the install, `qoop update` asks the daemon on this machine, and on each saved remote,
 to move onto the new binary. A working agent or a running command is never ended. When both

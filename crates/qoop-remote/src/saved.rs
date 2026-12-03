@@ -242,14 +242,26 @@ pub use qoop_domain::shell::quote as shell_quote;
 /// person's interactive profile adds. A machine that has not been updated since the
 /// rename has it as `qoro`: asked for second, and gone with the last 0.7.x machine.
 pub fn remote_command(verb: &str) -> String {
+    remote_command_words(&[verb])
+}
+
+/// `remote_command` with words after the verb (`relay --no-start`), each its own parameter.
+/// A qoop there that does not know a word is handed it anyway: its own `relay` ignores what
+/// follows the verb.
+pub fn remote_command_words(words: &[&str]) -> String {
+    debug_assert!(
+        !words.is_empty(),
+        "with no verb, the qoop there would start a window"
+    );
     let script = format!(
         "printf '%s\\n' {RELAY_MARKER}; \
          for q in qoop \"$HOME/.local/bin/qoop\" \"$HOME/.cargo/bin/qoop\" \
          qoro \"$HOME/.local/bin/qoro\" \"$HOME/.cargo/bin/qoro\"; do \
-         if command -v \"$q\" >/dev/null 2>&1; then exec \"$q\" --session default \"$1\"; fi; \
+         if command -v \"$q\" >/dev/null 2>&1; then exec \"$q\" --session default \"$@\"; fi; \
          done; echo 'qoop is not installed on this host' >&2; exit 127"
     );
-    format!("sh -c {} qoop {}", shell_quote(&script), shell_quote(verb))
+    let words: Vec<String> = words.iter().map(|w| shell_quote(w)).collect();
+    format!("sh -c {} qoop {}", shell_quote(&script), words.join(" "))
 }
 
 /// A name for a machine added by its address: the host, without the user or the options,
@@ -443,6 +455,17 @@ mod tests {
             .trim_start();
         assert_eq!(after, format!("--session|default|{verb}|"));
         assert!(!probe.exists(), "the verb ran as a command");
+        let out = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(remote_command_words(&["relay", "--no-start"]))
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .output()
+            .expect("sh");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            text.ends_with("--session|default|relay|--no-start|"),
+            "{text}"
+        );
     }
 
     #[test]

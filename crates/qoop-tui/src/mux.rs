@@ -767,7 +767,10 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
         let Some(remote) = &l.remote else {
             return;
         };
+        // Turned off (`[update] auto`) means nothing updates on its own, this push included:
+        // `qoop update` by hand still does.
         if !qoop_runtime::paths::is_newer_version(here, server_version)
+            || qoop_runtime::config::auto_update() != Ok(true)
             || !self.tried.insert((remote.target.clone(), here.to_string()))
         {
             return;
@@ -798,6 +801,8 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                         "the releases have no build of qoop {here}; {name} stays as it is"
                     ),
                 }),
+                // That machine's own choice, not a failure to show.
+                Err(e) if e.to_string().contains(crate::link::TURNED_OFF_THERE) => return,
                 Err(e) => FromLink::Reply(ControlResponse::Failed {
                     id: UPDATE_NOTICE.into(),
                     reason: format!("qoop {here} could not be put on {name}: {e}"),
@@ -2743,7 +2748,7 @@ async fn supervise(
         }
         conn += 1;
         let attempted = Instant::now();
-        match crate::link::open(&remote, true, &key).await {
+        match crate::link::open(&remote, true, &key, true).await {
             Ok(opened) => {
                 let crate::link::Link {
                     stream,
