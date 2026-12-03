@@ -42,6 +42,7 @@ mod qass_page;
 mod race;
 mod remote;
 pub mod report;
+mod route;
 mod schedule;
 mod settings;
 mod show;
@@ -2399,7 +2400,6 @@ async fn person_at(
 /// exit status of `qoop wait`.
 fn run_prompt(args: &[String]) -> std::io::Result<()> {
     use qoop_runtime::control::{ControlRequest, ControlResponse};
-    use tokio::io::AsyncWriteExt;
 
     let PromptOpts {
         target,
@@ -2486,32 +2486,7 @@ fn run_prompt(args: &[String]) -> std::io::Result<()> {
             None => text,
         };
         let said = text.clone();
-        let mut term_seq = 0u32;
-        // The Enter carries the sender, which records the wait edge.
-        let (from_terminal, from_token) = cli_sender();
-        // A paste, not typing: the daemon writes input in 1024-byte pieces, and an agent read
-        // a long typed prompt as two pastes and kept only the second. Inside the markers it
-        // asked for, the whole text is one paste however it is cut.
-        wr.write_all(&client::encode_command_to(
-            terminal,
-            &ClientWire::Paste {
-                bytes: text.into_bytes(),
-            },
-            &mut term_seq,
-        )?)
-        .await?;
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        wr.write_all(&client::encode_command_to(
-            terminal,
-            &ClientWire::Input {
-                bytes: vec![b'\r'],
-                from_terminal,
-                from_token,
-            },
-            &mut term_seq,
-        )?)
-        .await?;
-        wr.flush().await?;
+        paste_enter(&mut wr, terminal, text).await?;
         crate::qass::note_prompted(terminal);
         paths::note_typed(terminal, &typed_by(), &said);
         println!("prompted terminal {terminal}");
@@ -2526,6 +2501,86 @@ fn run_prompt(args: &[String]) -> std::io::Result<()> {
         drop(wr);
         supervise::finish_turn(supervise::wait_for_turn(&before, timeout).await?)
     })
+}
+
+/// Type `text` into `terminal` as one paste and press Enter 300 ms later, as `qoop prompt`
+/// does. A paste, not typing: the daemon writes input in 1024-byte pieces, and an agent read a
+/// long typed prompt as two pastes and kept only the second. Inside the markers it asked for,
+/// the whole text is one paste however it is cut. The Enter carries the sender, which records
+/// the wait edge.
+pub(crate) async fn paste_enter(
+    wr: &mut tokio::net::unix::OwnedWriteHalf,
+    terminal: u32,
+    text: String,
+) -> std::io::Result<()> {
+    let mut term_seq = 0u32;
+    paste(wr, terminal, text, &mut term_seq).await?;
+    tokio::time::sleep(PASTE_SETTLE).await;
+    enter(wr, terminal, &mut term_seq).await
+}
+
+/// How long a paste is given to land before its Enter.
+const PASTE_SETTLE: Duration = Duration::from_millis(300);
+
+async fn paste(
+    wr: &mut tokio::net::unix::OwnedWriteHalf,
+    terminal: u32,
+    text: String,
+    term_seq: &mut u32,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let bytes = text.into_bytes();
+    wr.write_all(&client::encode_command_to(
+        terminal,
+        &ClientWire::Paste { bytes },
+        term_seq,
+    )?)
+    .await?;
+    wr.flush().await
+}
+
+async fn enter(
+    wr: &mut tokio::net::unix::OwnedWriteHalf,
+    terminal: u32,
+    term_seq: &mut u32,
+) -> std::io::Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let (from_terminal, from_token) = cli_sender();
+    let input = ClientWire::Input {
+        bytes: vec![b'\r'],
+        from_terminal,
+        from_token,
+    };
+    wr.write_all(&client::encode_command_to(terminal, &input, term_seq)?)
+        .await?;
+    wr.flush().await
+}
+
+/// [`paste_enter`] on a connection of its own, for a caller with no runtime, which asks
+/// `still_ok` between the paste and its Enter: text from outside is never sent into a tab that
+/// changed meanwhile (an agent that quit leaves a shell, where Enter would run it). When it
+/// says no, the text is left unsent where it landed.
+pub(crate) fn paste_enter_now(
+    terminal: u32,
+    text: String,
+    still_ok: impl FnOnce() -> bool,
+) -> std::io::Result<()> {
+    let rt = tokio::runtime::Runtime::new()?;
+    let mut term_seq = 0u32;
+    let mut wr = rt.block_on(async {
+        let dir = paths::runtime_dir().map_err(std::io::Error::other)?;
+        let (stream, _) = client::connect(&paths::socket_path(&dir), "qoop-schedule").await?;
+        let (_rd, wr) = stream.into_split();
+        std::io::Result::Ok(wr)
+    })?;
+    rt.block_on(paste(&mut wr, terminal, text, &mut term_seq))?;
+    std::thread::sleep(PASTE_SETTLE);
+    if !still_ok() {
+        return Err(std::io::Error::other(
+            "the tab changed before Enter, so nothing was sent (the text is left unsent there)",
+        ));
+    }
+    rt.block_on(enter(&mut wr, terminal, &mut term_seq))
 }
 
 /// What starts a prompt one qoop terminal types into another: `[from <name>, tab <n>]`, so the

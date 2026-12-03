@@ -32,6 +32,11 @@ const MATCHED: &[(&str, &str)] = &[
         "qoop-tui/src/persona.rs",
         "\u{85}\u{2028}\u{2029}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{206f}\u{feff}\u{fff9}\u{fffb}\u{e0000}\u{e007f}\u{e0041}\u{e0042}\u{0b}\u{0c}",
     ),
+    // A watch's lines from outside: line separators made spaces, invisible marks dropped.
+    (
+        "qoop-cli/src/watch.rs",
+        "\u{2028}\u{2029}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2069}\u{feff}",
+    ),
     ("qoop-runtime/src/idle.rs", "⏺◯"),
     // A task's letters folded to a branch name's ASCII: compared, never drawn.
     ("qoop-tui/src/answers.rs", "İçğıíìîïöóòôõşßüúùûáàâäãéèêëñ"),

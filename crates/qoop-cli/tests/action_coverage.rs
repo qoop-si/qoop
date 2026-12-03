@@ -832,6 +832,9 @@ fn actions() -> Vec<Action> {
                         cwd: "/tmp".into(),
                         space: None,
                         prompt: "look at the inbox".into(),
+                        to: None,
+                        every: None,
+                        quiet: None,
                     }),
                 })
             },

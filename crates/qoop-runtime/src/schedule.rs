@@ -392,14 +392,90 @@ fn latest_slot(cron: &Cron, from: i64, now: i64, zone: Zone) -> Option<i64> {
 /// an agent starts only when the output has lines the last check did not.
 pub const WATCH_EVERY: i64 = 300;
 
-/// When a watch is next checked: at once when it never was, then every [`WATCH_EVERY`]. A slot
-/// further ahead than that is a clock that was set back, and is due now. Missed checks are not
-/// caught up one by one: one check sees everything that is new.
-fn watch_due(row: &ScheduleRow, now: i64) -> i64 {
-    let due = row
-        .last_slot
-        .map_or(row.created_at, |slot| slot + WATCH_EVERY);
-    if due > now + WATCH_EVERY { now } else { due }
+/// The shortest and the longest interval a watch may be given (`--every`), in seconds.
+pub const WATCH_EVERY_LEAST: i64 = 60;
+pub const WATCH_EVERY_MOST: i64 = 86_400;
+
+/// A watch's interval: its own, else [`WATCH_EVERY`].
+fn every_of(row: &ScheduleRow) -> i64 {
+    row.trigger.every.unwrap_or(WATCH_EVERY)
+}
+
+/// Quiet hours as written, `HH:MM-HH:MM` in local time, read as the minutes of the day they
+/// start and end. The end may be earlier than the start: the window crosses midnight.
+pub fn parse_quiet(text: &str) -> Result<(u32, u32), String> {
+    let clock = |s: &str| -> Option<u32> {
+        let (h, m) = s.split_once(':')?;
+        let digits = |p: &str| (1..=2).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+        if !digits(h) || m.len() != 2 || !digits(m) {
+            return None;
+        }
+        let (h, m) = (h.parse::<u32>().ok()?, m.parse::<u32>().ok()?);
+        (h < 24 && m < 60).then_some(h * 60 + m)
+    };
+    let bad = || format!("{text:?}: quiet hours are HH:MM-HH:MM, such as 23:00-08:00");
+    let (from, to) = text.trim().split_once('-').ok_or_else(bad)?;
+    let (from, to) = (clock(from).ok_or_else(bad)?, clock(to).ok_or_else(bad)?);
+    if from == to {
+        return Err(format!(
+            "{text:?}: quiet hours start and end at different times"
+        ));
+    }
+    Ok((from, to))
+}
+
+/// The instant the quiet window around `at` ends, or none when `at` is outside it. On a day
+/// the clock skips the end, it is the first minute after the gap; an end that comes out no
+/// later than `at` (a repeated hour) counts as outside.
+fn quiet_end((from, to): (u32, u32), at: i64, zone: Zone) -> Option<i64> {
+    let wall = (zone.local)(at);
+    let minute = wall.hour * 60 + wall.minute;
+    let inside = if from < to {
+        (from..to).contains(&minute)
+    } else {
+        minute >= from || minute < to
+    };
+    if !inside {
+        return None;
+    }
+    let day = if minute < to {
+        wall
+    } else {
+        Naive::from_secs(wall.secs() + 86_400)
+    };
+    let end = instant_of(
+        zone,
+        Naive::new(day.year, day.month, day.day, to / 60, to % 60),
+    );
+    (end > at).then_some(end)
+}
+
+/// When a watch is next checked: at once when it never was, then every its interval. A slot
+/// further ahead than that is a clock that was set back, and is due now. A due moment inside
+/// its quiet hours moves to their end, after that guard, so a check put off to the morning is
+/// not read as a clock set back. Missed checks are not caught up one by one: one check sees
+/// everything that is new.
+fn watch_due(row: &ScheduleRow, now: i64, zone: Zone) -> i64 {
+    let every = every_of(row);
+    let due = row.last_slot.map_or(row.created_at, |slot| slot + every);
+    let due = if due > now + every { now } else { due };
+    row.trigger
+        .quiet
+        .as_deref()
+        .and_then(|q| parse_quiet(q).ok())
+        .and_then(|q| quiet_end(q, due.max(now), zone))
+        .unwrap_or(due)
+}
+
+/// An interval as the list says it: `90s`, `5m`, `2h`.
+pub fn every_words(every: i64) -> String {
+    if every % 3600 == 0 {
+        format!("{}h", every / 3600)
+    } else if every % 60 == 0 {
+        format!("{}m", every / 60)
+    } else {
+        format!("{every}s")
+    }
 }
 
 /// What to do with `row` at `now`.
@@ -414,7 +490,7 @@ pub fn decide(row: &ScheduleRow, now: i64, zone: Zone) -> Decision {
         return Decision::Idle;
     }
     if row.watch.is_some() {
-        let due = watch_due(row, now);
+        let due = watch_due(row, now, zone);
         return if due <= now {
             Decision::Fire(now)
         } else {
@@ -486,7 +562,7 @@ pub fn next_at(row: &ScheduleRow, now: i64, zone: Zone) -> Option<i64> {
         return None;
     }
     if row.watch.is_some() {
-        return Some(watch_due(row, now));
+        return Some(watch_due(row, now, zone));
     }
     match (row.at, row.cron.as_deref()) {
         (Some(at), _) => row.last_slot.is_none_or(|last| last < at).then_some(at),
@@ -518,7 +594,12 @@ const MONTHS: [&str; 12] = [
 /// `mondays 08:30`, `every 2h`, `every 15m`, `once oct 24 17:00`, else the cron text itself.
 pub fn when_words(row: &ScheduleRow, zone: Zone) -> String {
     if row.watch.is_some() {
-        return format!("on change, every {}m", WATCH_EVERY / 60);
+        let quiet = row
+            .trigger
+            .quiet
+            .as_deref()
+            .map_or_else(String::new, |q| format!(", quiet {q}"));
+        return format!("on change, every {}{quiet}", every_words(every_of(row)));
     }
     if let Some(at) = row.at {
         let wall = (zone.local)(at);
@@ -708,6 +789,7 @@ mod tests {
             skip_until: None,
             done_at: None,
             deferred: None,
+            trigger: Default::default(),
         }
     }
 
@@ -1149,5 +1231,115 @@ mod tests {
         assert_eq!(decide(&paused, made + 86_400, zone), Decision::Idle);
         assert_eq!(next_at(&paused, made, zone), None);
         assert_eq!(when_words(&checked, zone), "on change, every 5m");
+    }
+
+    fn watch(
+        made: i64,
+        last_slot: Option<i64>,
+        every: Option<i64>,
+        quiet: Option<&str>,
+    ) -> ScheduleRow {
+        ScheduleRow {
+            cron: None,
+            watch: Some("tail -5 events.log".into()),
+            trigger: qoop_store::Trigger {
+                target: None,
+                every,
+                quiet: quiet.map(String::from),
+            },
+            ..repeat("", made, last_slot)
+        }
+    }
+
+    #[test]
+    fn a_watch_is_checked_at_its_own_interval() {
+        let zone = plus3();
+        let made = utc(2026, 10, 25, 9, 0);
+        let row = watch(made, Some(made), Some(60), None);
+        assert_eq!(decide(&row, made + 30, zone), Decision::Wait(made + 60));
+        assert_eq!(decide(&row, made + 60, zone), Decision::Fire(made + 60));
+        assert_eq!(next_at(&row, made + 30, zone), Some(made + 60));
+        assert_eq!(when_words(&row, zone), "on change, every 1m");
+        let hourly = watch(made, Some(made), Some(7200), Some("23:00-08:00"));
+        assert_eq!(
+            when_words(&hourly, zone),
+            "on change, every 2h, quiet 23:00-08:00"
+        );
+        assert_eq!(every_words(90), "90s");
+    }
+
+    /// Quiet hours put a check off to their end, across midnight, at the exact instants, and
+    /// never read the check they put off as a clock set back (which would run it at once).
+    #[test]
+    fn quiet_hours_put_a_check_off_to_their_end() {
+        let zone = plus3();
+        // 22:59 local, quiet 23:00-08:00, checked every minute.
+        let before = utc(2026, 10, 25, 19, 59);
+        let row = watch(
+            before - 60,
+            Some(before - 60),
+            Some(60),
+            Some("23:00-08:00"),
+        );
+        assert_eq!(decide(&row, before, zone), Decision::Fire(before));
+        // The next check falls on 23:00, the window's first minute: off to 08:00 tomorrow.
+        let checked = watch(before - 60, Some(before), Some(60), Some("23:00-08:00"));
+        let morning = utc(2026, 10, 26, 5, 0);
+        assert_eq!(decide(&checked, before + 30, zone), Decision::Wait(morning));
+        // At 03:00 still waiting, not fired as a clock set back.
+        assert_eq!(
+            decide(&checked, utc(2026, 10, 26, 0, 0), zone),
+            Decision::Wait(morning)
+        );
+        assert_eq!(
+            next_at(&checked, utc(2026, 10, 26, 0, 0), zone),
+            Some(morning)
+        );
+        // 08:00 itself is outside: due.
+        assert_eq!(decide(&checked, morning, zone), Decision::Fire(morning));
+        // A window inside one day: 12:00-13:00, a check due at 12:30 waits to 13:00.
+        let lunch = watch(
+            0,
+            Some(utc(2026, 10, 25, 9, 29)),
+            Some(60),
+            Some("12:00-13:00"),
+        );
+        assert_eq!(
+            decide(&lunch, utc(2026, 10, 25, 9, 29), zone),
+            Decision::Wait(utc(2026, 10, 25, 10, 0))
+        );
+        assert_eq!(parse_quiet("23:00-08:00"), Ok((1380, 480)));
+        assert_eq!(parse_quiet("7:05-9:00"), Ok((425, 540)));
+        for bad in [
+            "23:00",
+            "23:00-23:00",
+            "24:00-01:00",
+            "10:60-11:00",
+            "a-b",
+            "10:0-11:00",
+        ] {
+            assert!(parse_quiet(bad).is_err(), "{bad}");
+        }
+    }
+
+    /// On the day the clock skips the quiet window's end, the check comes at the first minute
+    /// after the gap; on the day it repeats an hour, the end is the one time it shows.
+    #[test]
+    fn quiet_hours_ending_in_a_clock_change_end_at_the_first_instant_after() {
+        let zone = new_york();
+        // 2026-03-08: 02:00 to 03:00 does not exist. Quiet 22:00-02:30, a check due at 01:50.
+        let due = instant_of(zone, Naive::new(2026, 3, 8, 1, 50));
+        let row = watch(0, Some(due - 60), Some(60), Some("22:00-02:30"));
+        let after_gap = instant_of(zone, Naive::new(2026, 3, 8, 3, 0));
+        assert_eq!(decide(&row, due, zone), Decision::Wait(after_gap));
+        assert_eq!((zone.local)(after_gap), Naive::new(2026, 3, 8, 3, 0));
+        // 2026-11-01: 01:00 to 02:00 shows twice. Quiet 22:00-02:30, due at the second 01:20.
+        let first = instant_of(zone, Naive::new(2026, 11, 1, 1, 20));
+        let second = first + 3600;
+        assert_eq!((zone.local)(second), Naive::new(2026, 11, 1, 1, 20));
+        let row = watch(0, Some(second - 60), Some(60), Some("22:00-02:30"));
+        let end = instant_of(zone, Naive::new(2026, 11, 1, 2, 30));
+        assert_eq!(decide(&row, second, zone), Decision::Wait(end));
+        assert!(end > second);
     }
 }

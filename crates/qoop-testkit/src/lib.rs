@@ -787,6 +787,42 @@ impl TestClient {
     }
 }
 
+/// A stand-in agent: reports idle (with a session when `STUB_SESSION` is set), logs every
+/// line it is sent, and flips its state on `BUSY` and `FREE`. `ASK` shows a question dialog
+/// as the claude hook reports one, `MENU` a permission menu, `TOOL` a tool, `TASK` opens
+/// a task, `WAIT` sets its stage to `waiting-human`, `DONE <words>` ends a turn on those last
+/// words, `SAID <words>` is his prompt and `EXIT` ends the agent, leaving its shell. `QASK`
+/// asks him with `qoop task ask`, `STAGE <s>` moves its stage, and `PROMPT <words>` runs the
+/// per-request hook line with those words as the request, all into its log.
+/// Its arguments, when it has any, are logged first (a first message is one). With
+/// `STUB_TURN` set, the line a prompt's Enter ends (an empty one, or a watch block's last) is a
+/// turn: it works on it and ends the turn, as an agent that takes a paste whole on Enter.
+pub const STUB_AGENT: &str = r#"#!/bin/sh
+[ $# -eq 0 ] || printf '%s\n' "$@" >> "$STUB_LOG"
+if [ -n "$STUB_SESSION" ]; then qoop hook-report --state idle --session-id "$STUB_SESSION"; else qoop hook-report --state idle; fi
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> "$STUB_LOG"
+  case "$line" in
+    BUSY) qoop hook-report --state working ;;
+    FREE) qoop hook-report --state idle ;;
+    RELAY*) qoop hook-report --state idle --event user --label "The owner answered ${line#RELAY }: in the chat" ;;
+    TASK) qoop task new "ship the login fix" ;;
+    ASK) qoop hook-report --state blocked --visible-blocker --event blocked --label elicitation_dialog ;;
+    MENU) qoop hook-report --state blocked --visible-blocker --event blocked --label "Bash rm -rf build" ;;
+    TOOL) qoop hook-report --state working --visible-working --event tool --label "Read src/main.rs" ;;
+    DONE*) qoop hook-report --state idle --visible-idle --event done --label "${line#DONE }" ;;
+    SAID*) qoop hook-report --state working --event user --label "${line#SAID }" ;;
+    WAIT) qoop task stage waiting-human ;;
+    QASK) qoop task ask "Ship it to staging now?" "Ship" "Wait | the review is not in" --pick a >> "$STUB_LOG" 2>&1 ;;
+    STAGE*) qoop task stage "${line#STAGE }" ;;
+    PROMPT*) printf '%s' "${line#PROMPT }" | qoop task rules --turn --prompt - >> "$STUB_LOG" 2>&1 ;;
+    EDIT) qoop task begin ;;
+    EXIT) exit 0 ;;
+    *) if [ -n "$STUB_TURN" ] && { [ -z "$line" ] || [ "${line#End of data.}" != "$line" ]; }; then qoop hook-report --state working --event user --label "$line"; qoop hook-report --state idle --visible-idle --event done --label "took: $line"; fi ;;
+  esac
+done
+"#;
+
 /// Default patience for a real shell to respond. Generous on purpose: a tight bound turns a
 /// loaded CI runner into a red build for a reason unrelated to the code.
 pub const PATIENCE: Duration = Duration::from_secs(10);

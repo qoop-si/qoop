@@ -429,6 +429,9 @@ impl Form {
             cwd,
             space: None,
             prompt: prompt.to_string(),
+            to: None,
+            every: None,
+            quiet: None,
         })
     }
 }
@@ -1483,6 +1486,9 @@ mod tests {
             done_at: None,
             skip_until: None,
             when: "weekdays 09:00".to_string(),
+            to: None,
+            every: None,
+            quiet: None,
         }
     }
 
@@ -1596,6 +1602,9 @@ mod tests {
                 cwd: "/Users/x/app".to_string(),
                 space: None,
                 prompt: "review the open PRs and post what needs me".to_string(),
+                to: None,
+                every: None,
+                quiet: None,
             }
         );
         form.preset = Preset::Once;

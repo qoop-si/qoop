@@ -433,8 +433,8 @@ unless they ask for a qoop agent; a worker's: its brief.
 
 ## Schedules
 
-Only when the owner asks for a time ("every morning", "at 9"), and the learning run of Start step 6: follow `<this skill's dir>/schedules.md`.
-A scheduled run (a `last_terminal` of `qoop schedule ls --json`) is theirs, not yours: never written to.
+Only when the owner asks for a time ("every morning"), an agent told when something new shows up (its Triggers part), and the learning run of Start step 6: follow `<this skill's dir>/schedules.md`.
+A scheduled run (a `last_terminal` of `qoop schedule ls --json`, its tab `<name> HH:MM`) is theirs, not yours: never written to; a row's `to` tab keeps its standing.
 
 ## Init
 

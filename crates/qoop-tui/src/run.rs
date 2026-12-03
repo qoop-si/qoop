@@ -29162,6 +29162,9 @@ mod tests {
             done_at: None,
             skip_until: None,
             when: "weekdays 09:00".into(),
+            to: None,
+            every: None,
+            quiet: None,
         }
     }
 

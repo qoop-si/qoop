@@ -28,7 +28,7 @@ pub use ask::{Added, AskError, AskRow};
 pub use history::History;
 pub use item::{ItemAgent, ItemCard, ItemRow, ItemState, StepRow};
 use rusqlite::{Connection, OptionalExtension, params};
-pub use schedule::{ScheduleError, ScheduleRow, ScheduleRunRow};
+pub use schedule::{ScheduleError, ScheduleRow, ScheduleRunRow, Trigger};
 pub use show::ShowRow;
 pub use task::{Outcome, TaskError, TaskEventRow, TaskRow};
 
@@ -553,6 +553,15 @@ impl Store {
                  schedule INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
                  slot INTEGER NOT NULL,
                  why TEXT NOT NULL
+             );
+             -- Where a schedule's runs go (`target`, a tab's name: `to` is an SQL word), a
+             -- watch's interval in seconds and its quiet hours (`schedule.rs`). New table, no
+             -- version bump: an older binary checks every 5 minutes and starts a fresh agent.
+             CREATE TABLE IF NOT EXISTS schedule_trigger (
+                 schedule INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
+                 target TEXT,
+                 every INTEGER,
+                 quiet TEXT
              );
              -- Usage counts per UTC day and the sender's few values (`telemetry.rs`). New
              -- tables, no version bump: an older binary never reads them.

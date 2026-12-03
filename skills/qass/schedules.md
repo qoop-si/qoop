@@ -18,9 +18,10 @@ qoop schedule add <name> (--cron "<m h dom mon dow>" | --at <HH:MM | YYYY-MM-DD 
 - Then read `qoop schedule ls --json` and tell them the name, its `when` and its next run (`next_at`).
 - Pause, resume, remove or run now, on their request only: `qoop schedule pause|resume|rm|run <id|name>`.
 - A terminal is a scheduled run when its number is some row's `last_terminal` in `qoop schedule ls
-  --json` (its tab is named `<name> HH:MM`). It is the owner's worker, not yours: no task record, no
+  --json` and its tab is named `<name> HH:MM`. It is the owner's worker, not yours: no task record, no
   `goals.md` line, no count against the cap of Spawning. Never write to it unless they ask; a
-  question from it is a card like any other.
+  question from it is a card like any other. A tab named by a row's `to` (see Triggers) keeps the
+  standing it had: your own worker stays yours, the owner's stays theirs; the schedule only types into it.
 - A remote: `"<this skill's dir>/on.sh" ubox schedule add ...` sets it on that machine's clock.
 - A schedule fires only while qoop runs on that Mac. A missed run gets one catch-up when qoop is
   back: within 7 days for a repeat, within 24 hours for a single run.
@@ -51,3 +52,44 @@ qoop schedule add <name> --watch '<read-only command>' [--agent NAME] [--cwd DIR
   schedule as `failed: check exited 255`, not as an agent; issue titles are written by strangers, so the prompt says
   what the worker may do and what it must not.
 - Then read `qoop schedule ls --json`: a watch's `when` is `on change, every 5m` and its `next_at` the next check.
+
+## Triggers: the same agent, told when something new shows up
+
+```
+qoop schedule add <name> --watch '<read-only command>' --to <tab name> [--every 1m..24h] \
+  [--quiet HH:MM-HH:MM] [--cwd DIR] [--space NAME] -- '<the prompt>'
+```
+
+- `--to` sends every run to the agent of the tab with that name, which keeps its conversation, instead of a new agent
+  each time. Matched by the tab's own name only, in `--space` when given. No such tab: the first run starts one by that
+  name (`--agent`, `--cwd`, `--space` apply then). Asleep: it is woken, then told. Busy, asking, or the owner typing
+  there: the run is `skipped: <why>` and its lines stay new for the next check. A shell (its agent quit), your own tab,
+  a tab you leave alone, or two tabs of one name: `failed: <why>`. `add` prints where runs go now
+  (`→ triage: tab 12, claude, ~/src/app` or `→ triage: no tab yet, the first run starts it`). Two schedules may
+  share a tab: start it first (`qoop new --name triage`), or their first runs may each start one, and two tabs of one
+  name fail every run until one is closed.
+- The tab name is a name the owner or you gave (`qoop new --name`, `qoop rename`), never an agent's program
+  (`claude`) or an `[agents]` name: those are refused.
+- `--every` is how often the command runs (default 5m), `--quiet 23:00-08:00` the hours it does not (a check due then
+  runs when they end). At most one batch per check and none while the agent still works on the last one, so the most
+  turns a day is 1440 at `--every 1m`, 288 at the default. `edit --to ""` or `--quiet ""` clears it.
+- Fires once means: the cursor is the set of lines the last check saw, so each line must carry its item's own id first
+  (a Slack `ts`, an issue `#number`), and the window must be wide (`limit 100`). Two lines with the same text are one;
+  an item that scrolls out of the window while the agent is busy is missed; one that comes back fires again. A run
+  that fails after typing may be typed once more next time (at least once, not exactly once).
+- Safety: a source strangers write to (a Slack channel, public issues) goes only to a dedicated triage tab started for
+  it, with no broad approvals, never to a tab running with `--dangerously-skip-permissions`, and the prompt says what
+  the agent may do and what it must not. The new lines reach it quoted (`> `) and marked as outside data, and a
+  watch's prompt cannot start with `!` or `/` (the lines would become part of that command). A draft the owner left
+  unsent in that tab for over 3 minutes is not seen as typing, so a run is sent with it; a tab qass leaves alone on
+  its own (not its whole space) is only refused once it is woken.
+- Recipes (the command only reads; ids first; a failed source exits non-zero, so it shows as `failed:`, not as quiet):
+  - Slack channel, with a bot token the owner put in the Keychain (`security add-generic-password -s slack-bot -a
+    qoop -w`): `--watch 'curl -sS -H "Authorization: Bearer $(security find-generic-password -s slack-bot -w)"
+    "https://slack.com/api/conversations.history?channel=CHANNEL_ID&limit=100" | jq -re "if .ok then .messages[]
+    | \"\(.ts) \(.user // .bot_id) \(.text | gsub(\"\n\"; \" \"))\" else error(.error) end"'`
+  - GitHub issues or PRs: `--watch 'gh issue list --repo OWNER/REPO --state open --limit 100 --json number,title
+    --jq ".[] | \"#\(.number) \(.title)\""'` (`gh pr list` the same).
+  - A file another program writes: `--watch 'tail -100 /path/to/events.log'`.
+  - A URL: `--watch 'curl -fsS https://example.com/status.json | jq -r ".items[] | \"\(.id) \(.title)\""'`.
+- Then read `qoop schedule ls --json`: its `to`, `every`, `quiet`, and `when` (`on change, every 1m, quiet 23:00-08:00`).

@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use qoop_store::schedule::Fired;
-use qoop_store::{ScheduleRow, ScheduleRunRow};
+use qoop_store::{ScheduleRow, ScheduleRunRow, Trigger};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 
 use crate::agents::AgentRegistry;
@@ -41,7 +41,10 @@ use crate::control::{
     ScheduleInfo, ScheduleOp, ScheduleRun,
 };
 use crate::daemon::{Bookkeeping, ConnectionRegistry, PROBE_DEADLINE, TerminalRegistry};
-use crate::schedule::{CANCELLED, Cron, Decision, Zone, decide, next_at, system_zone, when_words};
+use crate::schedule::{
+    CANCELLED, Cron, Decision, WATCH_EVERY_LEAST, WATCH_EVERY_MOST, Zone, decide, next_at,
+    parse_quiet, system_zone, when_words,
+};
 use crate::store::{HandleError, now};
 
 /// The longest the loop sleeps without looking, so a wake from sleep or a clock set to another
@@ -80,6 +83,9 @@ pub struct Schedules {
     /// How many runs are open: started, not ended. Read to keep the Mac awake for a run whose
     /// agent is not working this moment (blocked on a prompt, or not seen yet).
     going: AtomicUsize,
+    /// The schedules whose child is running now (see [`Starting::hold`]): one at a time each,
+    /// so a timed check and a Run now never read the same baseline and send the same lines.
+    held: std::sync::Mutex<BTreeSet<i64>>,
 }
 
 impl Schedules {
@@ -110,18 +116,31 @@ impl Schedules {
 ///
 /// Taken before the check that no restart is arming, so that either the loop sees the gate and
 /// lets go, or the restart sees the run and waits: neither can look past the other.
-pub(crate) struct Starting(Arc<Schedules>);
+pub(crate) struct Starting(Arc<Schedules>, Option<i64>);
 
 impl Starting {
     pub(crate) fn new(schedules: &Arc<Schedules>) -> Self {
         schedules.in_flight.fetch_add(1, Ordering::SeqCst);
         schedules.moved.notify_one();
-        Self(schedules.clone())
+        Self(schedules.clone(), None)
+    }
+
+    /// Hold `schedule` for this run until it is dropped: false, holding nothing, when another
+    /// run of it holds it now.
+    pub(crate) fn hold(&mut self, schedule: i64) -> bool {
+        let taken = self.0.held.lock().unwrap().insert(schedule);
+        if taken {
+            self.1 = Some(schedule);
+        }
+        taken
     }
 }
 
 impl Drop for Starting {
     fn drop(&mut self) {
+        if let Some(schedule) = self.1 {
+            self.0.held.lock().unwrap().remove(&schedule);
+        }
         self.0.in_flight.fetch_sub(1, Ordering::SeqCst);
         self.0.moved.notify_one();
     }
@@ -186,6 +205,9 @@ fn info(row: ScheduleRow, at: i64, zone: Zone) -> ScheduleInfo {
         skip_until: row
             .skip_until
             .filter(|skip| row.last_slot.is_none_or(|last| *skip > last)),
+        to: row.trigger.target,
+        every: row.trigger.every,
+        quiet: row.trigger.quiet,
     }
 }
 
@@ -289,8 +311,10 @@ async fn made(
     cwd: String,
     space: Option<String>,
     prompt: String,
+    trigger: Trigger,
     created_at: i64,
 ) -> Result<ScheduleRow, String> {
+    let trigger = checked_trigger(trigger, watch.is_some())?;
     match (&cron, at, &watch) {
         (Some(text), None, None) => {
             Cron::parse(text).map_err(|e| format!("{text:?}: {e}"))?;
@@ -309,6 +333,16 @@ async fn made(
                 return Err(format!(
                     "a watch is a command of one to {WATCH_MOST} bytes on one line"
                 ));
+            }
+            // Its new lines go under the prompt: under a `!` (a shell line in Claude Code) or a
+            // `/` command they would be that command's text, written by whoever reached the
+            // source.
+            if prompt.trim_start().starts_with(['!', '/']) {
+                return Err(
+                    "a watch's prompt cannot start with `!` or `/`: its new lines would be part \
+                     of that command"
+                        .into(),
+                );
             }
         }
         _ => {
@@ -384,6 +418,56 @@ async fn made(
         skip_until: None,
         done_at: None,
         deferred: None,
+        trigger,
+    })
+}
+
+/// The longest tab name a schedule sends its runs to.
+const TARGET_MOST: usize = 60;
+
+/// A trigger to keep, checked: an empty target or quiet is none, an interval or quiet hours
+/// only on a watch.
+fn checked_trigger(trigger: Trigger, watch: bool) -> Result<Trigger, String> {
+    let target = trigger
+        .target
+        .map(|t| qoop_store::task::one_line(&t))
+        .filter(|t| !t.is_empty());
+    if let Some(target) = &target {
+        if target.chars().count() > TARGET_MOST {
+            return Err(format!("a tab name is at most {TARGET_MOST} characters"));
+        }
+        // What the tab bar shows for a tab nobody named is its agent's program: a target by
+        // such a name would read as a tab that is never matched.
+        if qoop_domain::program::agent_names().contains(&target.as_str())
+            || target.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(format!(
+                "{target:?} is what the tab bar shows for a tab nobody named; send it to a tab \
+                 you name (`qoop rename`), or one the first run starts by that name"
+            ));
+        }
+    }
+    let quiet = trigger.quiet.filter(|q| !q.trim().is_empty());
+    if (trigger.every.is_some() || quiet.is_some()) && !watch {
+        return Err("an interval and quiet hours are for a watch (--watch)".into());
+    }
+    if let Some(every) = trigger.every
+        && !(WATCH_EVERY_LEAST..=WATCH_EVERY_MOST).contains(&every)
+    {
+        return Err("a watch is checked every 1 minute to 24 hours".into());
+    }
+    let quiet = match quiet {
+        Some(q) => {
+            let q = q.trim().to_string();
+            parse_quiet(&q)?;
+            Some(q)
+        }
+        None => None,
+    };
+    Ok(Trigger {
+        target,
+        every: trigger.every,
+        quiet,
     })
 }
 
@@ -436,8 +520,29 @@ pub(crate) async fn write(
             cwd,
             space,
             prompt,
+            to,
+            every,
+            quiet,
         } => {
-            let row = match made(name, cron, at, watch, agent, cwd, space, prompt, now()).await {
+            let trigger = Trigger {
+                target: to,
+                every,
+                quiet,
+            };
+            let row = match made(
+                name,
+                cron,
+                at,
+                watch,
+                agent,
+                cwd,
+                space,
+                prompt,
+                trigger,
+                now(),
+            )
+            .await
+            {
                 Ok(row) => row,
                 Err(reason) => return failed(id, reason),
             };
@@ -467,6 +572,9 @@ pub(crate) async fn write(
             cwd,
             space,
             prompt,
+            to,
+            every,
+            quiet,
         } => {
             let row = match store.run(move |s| s.schedule(schedule)).await {
                 Ok(Some(row)) => row,
@@ -481,6 +589,7 @@ pub(crate) async fn write(
             } else {
                 (row.cron, row.at, row.watch, row.created_at)
             };
+            let watch_now = watch.is_some();
             let changed = match made(
                 name.unwrap_or(row.name),
                 cron,
@@ -490,6 +599,13 @@ pub(crate) async fn write(
                 cwd.unwrap_or(row.cwd),
                 space.or(row.space),
                 prompt.unwrap_or(row.prompt),
+                // What is given replaces, an empty one clears; an interval left on a schedule
+                // that is no longer a watch goes with the watch.
+                Trigger {
+                    target: to.or(row.trigger.target),
+                    every: every.or(row.trigger.every.filter(|_| watch_now)),
+                    quiet: quiet.or(row.trigger.quiet.filter(|_| watch_now)),
+                },
                 checked,
             )
             .await
@@ -555,9 +671,13 @@ pub(crate) async fn write(
                 }
                 ScheduleOp::Remove { .. } => store.run(move |s| s.remove_schedule(schedule)).await,
                 ScheduleOp::Run { .. } => {
-                    let starting = Starting::new(&books.schedules);
+                    let mut starting = Starting::new(&books.schedules);
                     if closed(books) {
                         return failed(id, "qoop is restarting; run it again in a moment");
+                    }
+                    // Its check or run is going this moment: the same lines would go twice.
+                    if !starting.hold(schedule) {
+                        return failed(id, STILL_RUNNING);
                     }
                     // One run at a time from Run now: while any run of the schedule is open,
                     // a second would start the same prompt in the same folder beside it. The
@@ -592,6 +712,7 @@ pub(crate) async fn write(
                     terminal,
                     seen,
                     run,
+                    prompted_at,
                     ..
                 } => {
                     let result = qoop_store::task::one_line(&result);
@@ -614,6 +735,7 @@ pub(crate) async fn write(
                                 terminal,
                                 seen.as_deref(),
                                 run,
+                                prompted_at,
                             )
                         })
                         .await;
@@ -737,9 +859,40 @@ fn reads_failed(agents: &AgentRegistry, tab: u32) -> bool {
         .is_some_and(|a| a.belief.state == qoop_domain::AgentRuntimeState::Failed)
 }
 
+/// How long a run's tab may hold no agent before the run counts as gone: a new run's tab is a
+/// shell until its agent starts.
+const QUIT_GRACE: i64 = 60;
+
+/// Whether the agent of `tab` quit: what runs in front is known and is not an agent, and
+/// nothing says work is going. Only a positive reading: a terminal the daemon has not read yet
+/// (just after a restart) is not one.
+fn agent_quit(agents: &AgentRegistry, tab: u32) -> bool {
+    use qoop_domain::{AgentIdentity, AgentRuntimeState as S};
+    agents.agent(tab).is_some_and(|a| {
+        matches!(a.identity, AgentIdentity::Known { agent: false, .. })
+            && !matches!(a.belief.state, S::Working | S::Starting | S::Blocked)
+    })
+}
+
+/// How a run whose tab is still open ends now, if it does: it reads failed, its turn ended
+/// after it started, or else its agent quit `age` seconds into it, past [`QUIT_GRACE`].
+fn run_end(failed: bool, turn_ended: bool, quit: bool, age: i64) -> Option<&'static str> {
+    if failed {
+        Some("failed")
+    } else if turn_ended {
+        Some("done")
+    } else if quit && age > QUIT_GRACE {
+        Some("gone")
+    } else {
+        None
+    }
+}
+
 /// End each run whose agent's turn ended after it started (`done`), or that reads failed now
-/// (`failed`), with its newest message, or whose tab is gone (`gone`). A failed run left open
-/// would skip every later slot of its schedule until someone closed its tab. Answers the tabs
+/// (`failed`), with its newest message, or whose tab is gone or whose agent quit in it a while
+/// after it started (`gone`). A failed run left open would skip every later slot of its
+/// schedule until someone closed its tab; so would a run whose agent the owner quit in a tab
+/// that stays open, as a long-lived agent a schedule sends its runs to does. Answers the tabs
 /// of the runs still going.
 async fn end_runs(
     books: &Bookkeeping,
@@ -766,13 +919,20 @@ async fn end_runs(
             Some(tab) => {
                 let failed = reads_failed(agents, tab);
                 let turn_ended = turn_end(agents, tab).is_some_and(|at| at >= run.started_at);
-                if !failed && !turn_ended {
+                let quit = agent_quit(agents, tab);
+                let Some(outcome) = run_end(failed, turn_ended, quit, now() - run.started_at)
+                else {
                     going.insert(tab);
                     continue;
-                }
-                let said = crate::messages::last_said(terminals, agents, tab).await;
-                let said = said.map(|text| cut(text, RUN_SUMMARY_MOST));
-                (if failed { "failed" } else { "done" }, said)
+                };
+                let said = if outcome == "gone" {
+                    None
+                } else {
+                    crate::messages::last_said(terminals, agents, tab)
+                        .await
+                        .map(|text| cut(text, RUN_SUMMARY_MOST))
+                };
+                (outcome, said)
             }
         };
         let (id, at) = (run.id, now());
@@ -850,9 +1010,16 @@ async fn claim_due(
                 }
             }
             Decision::Fire(slot) => {
-                let starting = Starting::new(&books.schedules);
+                let mut starting = Starting::new(&books.schedules);
                 if closed(books) {
                     waiting_on_gate = true;
+                    continue;
+                }
+                // A watch whose check or run is still going (a Run now, a check that has not
+                // reported): not claimed, so its report still lands, and looked at again soon.
+                if row.watch.is_some() && !starting.hold(row.id) {
+                    let span = RETRY.as_secs() as i64;
+                    sleep = Some(sleep.map_or(span, |s| s.min(span)));
                     continue;
                 }
                 // A watch's check keeps the last run shown: most checks start nothing. Both
@@ -1097,7 +1264,10 @@ fn spawn_run(
                             Some(run) => s.fail_run(run, &reason)?,
                             None => false,
                         };
-                        Ok(s.report_schedule(id, slot, &said, terminal, None, None)? || marked)
+                        Ok(
+                            s.report_schedule(id, slot, &said, terminal, None, None, None)?
+                                || marked,
+                        )
                     } else {
                         s.fail_claimed_schedule(id, slot, run, &reason)
                     }
@@ -1226,6 +1396,7 @@ mod tests {
             skip_until: None,
             done_at: None,
             deferred: None,
+            trigger: Default::default(),
         }
     }
 
@@ -1354,5 +1525,210 @@ mod tests {
         );
         let cards = books.store.run(|s| s.live_asks()).await.unwrap();
         assert!(cards.is_empty(), "{cards:?}");
+    }
+
+    /// A schedule is held by one run at a time, and let go when that run is dropped.
+    #[test]
+    fn a_schedule_is_held_by_one_run_at_a_time() {
+        let schedules = Arc::new(Schedules::default());
+        let mut first = Starting::new(&schedules);
+        assert!(first.hold(4));
+        let mut second = Starting::new(&schedules);
+        assert!(!second.hold(4), "held by the first");
+        assert!(second.hold(5), "another schedule is free");
+        drop(first);
+        let mut third = Starting::new(&schedules);
+        assert!(third.hold(4), "let go with the first");
+        drop((second, third));
+        assert_eq!(schedules.in_flight(), 0);
+    }
+
+    /// A watch whose check is still going is not claimed again: its slot stays, so the going
+    /// check's report lands, and it is looked at again soon.
+    #[tokio::test]
+    async fn a_watch_whose_check_is_going_waits_unclaimed() {
+        let books = books();
+        let connections = Arc::new(ConnectionRegistry::default());
+        let agents = AgentRegistry::new().expect("registry");
+        let watch = add(&books, every_minute("inbox", Some("true"))).await;
+        let mut going = Starting::new(&books.schedules);
+        assert!(going.hold(watch));
+        let wait = claim_due(&books, &connections, &agents, None).await;
+        assert_eq!(wait, Some(RETRY));
+        assert_eq!(row(&books, watch).await.last_slot, None, "not claimed");
+        drop(going);
+    }
+
+    /// An agent quit is only a positive reading: a program known not to be an agent with no
+    /// work going. A terminal not read yet, or an agent, is not one.
+    #[test]
+    fn an_agent_quit_is_only_a_known_program_that_is_not_one() {
+        use qoop_domain::{AgentIdentity, AgentRuntimeState, GenerationId, TerminalId};
+        let agents = AgentRegistry::new().expect("registry");
+        agents.register(7, TerminalId::new("7"), crate::agents::mint_token(7));
+        assert!(!agent_quit(&agents, 7), "not read yet");
+        assert!(!agent_quit(&agents, 8), "no such terminal");
+        let reads = |program: &str, agent: bool, state: AgentRuntimeState| {
+            let mut carry = agents.export(7).expect("a record");
+            carry.identity = AgentIdentity::Known {
+                program: program.into(),
+                generation: GenerationId(2),
+                agent,
+            };
+            carry.belief.state = state;
+            agents.adopt(7, carry);
+            agent_quit(&agents, 7)
+        };
+        assert!(
+            reads("zsh", false, AgentRuntimeState::Unknown),
+            "a shell in front"
+        );
+        assert!(
+            !reads("claude", true, AgentRuntimeState::Idle),
+            "an agent at rest"
+        );
+        assert!(
+            !reads("zsh", false, AgentRuntimeState::Working),
+            "work going"
+        );
+    }
+
+    /// A trigger is checked: an empty target or quiet is none, a default tab name is refused,
+    /// an interval and quiet hours only on a watch and in range.
+    #[test]
+    fn a_trigger_is_checked_before_it_is_kept() {
+        let t = |target: Option<&str>, every: Option<i64>, quiet: Option<&str>| Trigger {
+            target: target.map(String::from),
+            every,
+            quiet: quiet.map(String::from),
+        };
+        assert_eq!(
+            checked_trigger(t(Some(" "), None, Some("")), true),
+            Ok(Trigger::default())
+        );
+        assert_eq!(
+            checked_trigger(t(Some("triage"), Some(60), Some("23:00-08:00")), true),
+            Ok(t(Some("triage"), Some(60), Some("23:00-08:00")))
+        );
+        assert_eq!(
+            checked_trigger(t(Some("triage"), None, None), false),
+            Ok(t(Some("triage"), None, None)),
+            "a cron run may go to a tab too"
+        );
+        for bad in [
+            t(Some("claude"), None, None),
+            t(Some("12"), None, None),
+            t(None, Some(59), None),
+            t(None, Some(86_401), None),
+            t(None, None, Some("23:00")),
+        ] {
+            assert!(checked_trigger(bad.clone(), true).is_err(), "{bad:?}");
+        }
+        assert!(
+            checked_trigger(t(None, Some(60), None), false).is_err(),
+            "not a watch"
+        );
+        assert!(
+            checked_trigger(t(Some("aider"), None, None), true).is_err(),
+            "any agent's name"
+        );
+    }
+
+    /// A watch's prompt is never a `!` shell line or a `/` command, which its new lines would
+    /// be the text of; a cron schedule's may be.
+    #[tokio::test]
+    async fn a_watch_prompt_that_is_a_command_is_refused() {
+        let cwd = std::env::temp_dir().to_string_lossy().into_owned();
+        let watch = |prompt: &str| {
+            made(
+                "w".into(),
+                None,
+                None,
+                Some("true".into()),
+                None,
+                cwd.clone(),
+                None,
+                prompt.into(),
+                Trigger::default(),
+                now(),
+            )
+        };
+        for prompt in ["!./triage.sh", " /review", "/loop"] {
+            assert!(watch(prompt).await.is_err(), "{prompt}");
+        }
+        assert!(watch("answer each event").await.is_ok());
+        let cron = made(
+            "c".into(),
+            Some("0 9 * * *".into()),
+            None,
+            None,
+            None,
+            cwd.clone(),
+            None,
+            "/review".into(),
+            Trigger::default(),
+            now(),
+        );
+        assert!(cron.await.is_ok());
+    }
+
+    /// An interval given to a schedule that is not a watch is refused, not dropped.
+    #[tokio::test]
+    async fn an_interval_given_to_a_cron_schedule_is_refused() {
+        let books = books();
+        let connections = Arc::new(ConnectionRegistry::default());
+        let agents = Arc::new(AgentRegistry::new().expect("registry"));
+        let cron = add(&books, every_minute("nightly", None)).await;
+        let caller = Caller {
+            terminal: None,
+            token: None,
+            space: None,
+        };
+        let answer = write(
+            "w".into(),
+            caller,
+            Box::new(ScheduleOp::Change {
+                schedule: cron,
+                name: None,
+                cron: None,
+                at: None,
+                watch: None,
+                agent: None,
+                cwd: None,
+                space: None,
+                prompt: None,
+                to: None,
+                every: Some(120),
+                quiet: None,
+            }),
+            &agents,
+            &connections,
+            &books,
+        )
+        .await;
+        assert!(
+            matches!(answer, ControlResponse::Failed { .. }),
+            "{answer:?}"
+        );
+        assert_eq!(row(&books, cron).await.trigger, Trigger::default());
+    }
+
+    /// A run ends on a failure or its turn's end first, with its words; a quit agent ends it
+    /// only past the grace a new run's agent has to start.
+    #[test]
+    fn a_run_whose_agent_quit_ends_gone_only_past_the_grace() {
+        assert_eq!(run_end(false, false, true, QUIT_GRACE + 1), Some("gone"));
+        assert_eq!(
+            run_end(false, false, true, 30),
+            None,
+            "its agent may be starting"
+        );
+        assert_eq!(run_end(false, false, false, 600), None, "still working");
+        assert_eq!(
+            run_end(false, true, true, 600),
+            Some("done"),
+            "a turn end wins"
+        );
+        assert_eq!(run_end(true, false, true, 600), Some("failed"));
     }
 }
