@@ -160,6 +160,11 @@ fn claim_in(
     if !won {
         return Ok(None);
     }
+    // The slot a deferral waited for is taken now, run or skipped: it waits no longer.
+    tx.execute(
+        "DELETE FROM schedule_defer WHERE schedule = ?1",
+        params![id],
+    )?;
     insert_run(tx, id, slot, now, result, None).map(Some)
 }
 
@@ -277,14 +282,19 @@ pub struct ScheduleRow {
     pub skip_until: Option<i64>,
     /// When the owner marked it complete: paused for good, its runs kept.
     pub done_at: Option<i64>,
+    /// A due slot was put off because the Mac could not stay awake for it: the first such
+    /// slot, and why. Kept in `schedule_defer` until the claim that runs it.
+    pub deferred: Option<(i64, String)>,
 }
 
 const COLUMNS: &str = "s.id, s.name, s.cron, s.at, s.agent, s.cwd, s.space, s.prompt, s.paused, \
                        s.created_at, s.last_slot, s.last_at, s.last_result, s.last_terminal, w.command, \
-                       m.skip_until, m.done_at";
+                       m.skip_until, m.done_at, d.slot, d.why";
 
 const FROM: &str = "schedule s LEFT JOIN schedule_watch w ON w.schedule = s.id \
-                    LEFT JOIN schedule_mark m ON m.schedule = s.id";
+                    LEFT JOIN schedule_mark m ON m.schedule = s.id \
+                    LEFT JOIN schedule_defer d ON d.schedule = s.id \
+                    AND (s.last_slot IS NULL OR d.slot > s.last_slot)";
 
 fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
     Ok(ScheduleRow {
@@ -305,6 +315,10 @@ fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ScheduleRow> {
         watch: r.get(14)?,
         skip_until: r.get(15)?,
         done_at: r.get(16)?,
+        deferred: match (r.get(17)?, r.get(18)?) {
+            (Some(since), Some(why)) => Some((since, why)),
+            _ => None,
+        },
     })
 }
 
@@ -394,10 +408,20 @@ impl Store {
     /// came due while it was paused is not caught up. A schedule that is not paused is left
     /// alone, since moving its last slot would drop a catch-up that is owed.
     pub fn resume_schedule(&self, id: i64, now: i64) -> Result<bool, StoreError> {
-        Ok(self.conn.execute(
+        let tx = self.conn.unchecked_transaction()?;
+        let resumed = tx.execute(
             "UPDATE schedule SET paused = 0, last_slot = ?2 WHERE id = ?1 AND paused = 1",
             params![id, now],
-        )? > 0)
+        )? > 0;
+        // A slot put off before the pause is not caught up either.
+        if resumed {
+            tx.execute(
+                "DELETE FROM schedule_defer WHERE schedule = ?1",
+                params![id],
+            )?;
+        }
+        tx.commit()?;
+        Ok(resumed)
     }
 
     /// Cancel every run of schedule `id` up to `slot`, its next one, while it still holds the
@@ -545,6 +569,27 @@ impl Store {
         }))
     }
 
+    /// Put off schedule `id`'s due `slot`: the Mac could not stay awake for it, for `why`. The
+    /// first slot and reason stand through a night of wakes; the claim that runs it ends it.
+    pub fn defer_schedule(&self, id: i64, slot: i64, why: &str) -> Result<(), StoreError> {
+        let tx = self.conn.unchecked_transaction()?;
+        // One an older binary left behind when it claimed the slot (it does not know the
+        // table) is over, and must not stand in for this one; the read skips it too.
+        tx.execute(
+            "DELETE FROM schedule_defer WHERE schedule = ?1 \
+             AND slot <= (SELECT last_slot FROM schedule WHERE id = ?1)",
+            params![id],
+        )?;
+        tx.execute(
+            "INSERT INTO schedule_defer (schedule, slot, why) \
+             SELECT id, ?2, ?3 FROM schedule WHERE id = ?1 \
+             ON CONFLICT(schedule) DO NOTHING",
+            params![id, slot, why],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// A run the owner asked for now: a row of its own under the slot the schedule holds, with
     /// nothing claimed. Answers its id, or none when there is no such schedule.
     pub fn start_run(&self, id: i64, slot: i64, now: i64) -> Result<Option<i64>, StoreError> {
@@ -593,6 +638,18 @@ impl Store {
         if open_after_sweep(&tx, id, now, closed)? {
             tx.commit()?;
             return Ok(RunNow::Open);
+        }
+        // The owner ran it himself: a slot put off is covered, as a resume covers what came
+        // due, and is not run again behind him.
+        if tx.execute(
+            "DELETE FROM schedule_defer WHERE schedule = ?1",
+            params![id],
+        )? > 0
+        {
+            tx.execute(
+                "UPDATE schedule SET last_slot = MAX(COALESCE(last_slot, ?2), ?2) WHERE id = ?1",
+                params![id, now],
+            )?;
         }
         let run = insert_run(&tx, id, slot, now, "claimed", None)?;
         tx.commit()?;
@@ -703,6 +760,10 @@ impl Store {
         if moved.is_some() {
             tx.execute(
                 "UPDATE schedule_mark SET skip_until = NULL WHERE schedule = ?1",
+                params![row.id],
+            )?;
+            tx.execute(
+                "DELETE FROM schedule_defer WHERE schedule = ?1",
                 params![row.id],
             )?;
         }
@@ -884,7 +945,75 @@ mod tests {
             watch: None,
             skip_until: None,
             done_at: None,
+            deferred: None,
         }
+    }
+
+    /// A deferral keeps its first slot and reason through a night of wakes, the claim that
+    /// takes the slot ends it, a resume or a Run now drops it, and it goes with its schedule.
+    #[test]
+    fn a_deferral_stands_until_its_slot_is_claimed() {
+        let s = Store::in_memory().expect("open");
+        let id = s.add_schedule(&made("nightly")).unwrap();
+        let deferred = |s: &Store| s.schedule(id).unwrap().unwrap().deferred;
+        s.defer_schedule(id, 1000, "the Mac was in a dark wake on battery")
+            .unwrap();
+        s.defer_schedule(id, 1900, "later reason").unwrap();
+        assert_eq!(
+            deferred(&s),
+            Some((1000, "the Mac was in a dark wake on battery".into()))
+        );
+        assert!(matches!(
+            s.claim_fire(id, None, 900, 2000, &[]).unwrap(),
+            Some(Fired::Run(_))
+        ));
+        assert_eq!(deferred(&s), None, "the claim ran it");
+
+        s.defer_schedule(id, 3000, "x").unwrap();
+        assert!(s.pause_schedule(id).unwrap());
+        assert!(s.resume_schedule(id, 3100).unwrap());
+        assert_eq!(deferred(&s), None, "a resume banks nothing");
+
+        s.defer_schedule(id, 3150, "x").unwrap();
+        assert!(matches!(
+            s.run_now(id, 3100, 3160, &[]).unwrap(),
+            RunNow::Started(_)
+        ));
+        assert_eq!(deferred(&s), None, "the owner ran it himself");
+        assert_eq!(
+            s.schedule(id).unwrap().unwrap().last_slot,
+            Some(3160),
+            "and the slot put off is covered"
+        );
+
+        // An older binary claims the slot without knowing the table: what it left is over.
+        s.defer_schedule(id, 3170, "x").unwrap();
+        s.conn
+            .execute("UPDATE schedule SET last_slot = 3180 WHERE id = ?1", [id])
+            .unwrap();
+        assert_eq!(
+            deferred(&s),
+            None,
+            "a deferral a claim covered reads as none"
+        );
+        s.defer_schedule(id, 3190, "new").unwrap();
+        assert_eq!(
+            deferred(&s),
+            Some((3190, "new".into())),
+            "and is not in the way"
+        );
+
+        s.defer_schedule(id, 3200, "x").unwrap();
+        assert!(s.remove_schedule(id).unwrap());
+        s.defer_schedule(id, 3300, "x").unwrap();
+        let left: i64 = s
+            .conn
+            .query_row("SELECT COUNT(*) FROM schedule_defer", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            left, 0,
+            "gone with its schedule, and none for a schedule not there"
+        );
     }
 
     #[test]

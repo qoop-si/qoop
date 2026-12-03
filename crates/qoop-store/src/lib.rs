@@ -546,6 +546,14 @@ impl Store {
                  summary TEXT
              );
              CREATE INDEX IF NOT EXISTS schedule_run_at ON schedule_run(schedule, started_at);
+             -- A due slot the daemon did not start because the Mac could not stay awake for it
+             -- (`schedules.rs`): the slot first put off and why. Gone with the claim that
+             -- runs it. New table, no version bump: an older binary never reads it.
+             CREATE TABLE IF NOT EXISTS schedule_defer (
+                 schedule INTEGER PRIMARY KEY REFERENCES schedule(id) ON DELETE CASCADE,
+                 slot INTEGER NOT NULL,
+                 why TEXT NOT NULL
+             );
              -- Usage counts per UTC day and the sender's few values (`telemetry.rs`). New
              -- tables, no version bump: an older binary never reads them.
              CREATE TABLE IF NOT EXISTS telemetry_day (

@@ -444,7 +444,9 @@ pub fn decide(row: &ScheduleRow, now: i64, zone: Zone) -> Decision {
         Some(latest) => {
             let missed = now - latest > ON_TIME;
             let near = next_slot(&cron, latest, zone).is_some_and(|next| next - now < NEAR);
-            if missed && near {
+            // A slot put off because the Mac could not stay awake runs once when it can, near
+            // or not: it was due, and nobody chose to miss it.
+            if missed && near && row.deferred.is_none() {
                 Decision::Skip(latest, "the next run is less than an hour away".into())
             } else {
                 Decision::Fire(latest)
@@ -705,6 +707,7 @@ mod tests {
             watch: None,
             skip_until: None,
             done_at: None,
+            deferred: None,
         }
     }
 
@@ -909,6 +912,24 @@ mod tests {
         assert!(
             matches!(decide(&row, now, zone), Decision::Skip(slot, _) if slot == utc(2026, 10, 22, 7, 0))
         );
+        // Put off because the Mac could not stay awake: it runs once, near or not.
+        let deferred = ScheduleRow {
+            deferred: Some((last + 600, "the Mac was in a dark wake on battery".into())),
+            ..row.clone()
+        };
+        assert_eq!(
+            decide(&deferred, now, zone),
+            Decision::Fire(utc(2026, 10, 22, 7, 0))
+        );
+        // A cancel still wins over it.
+        let cancelled = ScheduleRow {
+            skip_until: Some(utc(2026, 10, 22, 7, 0)),
+            ..deferred
+        };
+        assert!(matches!(
+            decide(&cancelled, now, zone),
+            Decision::Skip(_, why) if why == CANCELLED
+        ));
         // A daily one missed by two hours is not near its next run.
         let daily = repeat(
             "0 9 * * *",
