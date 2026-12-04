@@ -1282,9 +1282,14 @@ pub(crate) async fn write(
             if caller.terminal.is_some() {
                 return failed(id, "a card is put away by the owner, not from a terminal");
             }
+            // Read before it closes: the agent may end a turn while the card closes.
+            let waits = wait_of(&card, store).await;
             match close(&card, "dismissed", store).await {
                 Ok(AskResult::Closed) => {
                     crate::telemetry::count(crate::telemetry::Event::Dismissed);
+                    if let Some(terminal) = waits {
+                        agents.put_away(terminal, None);
+                    }
                     AskResult::Closed
                 }
                 Ok(result) => result,
@@ -1532,6 +1537,27 @@ async fn close(card: &str, note: &str, store: &StoreHandle) -> Result<AskResult,
             }
         })
         .map_err(why)
+}
+
+/// The agent whose own wait a card is about (the daemon's draft for it, or the agent's own
+/// question): when the owner puts that card away, its wait goes too, as Done on the row does, so
+/// the agent does not stand in every Inbox again with nothing to answer. Its next turn end brings
+/// a new wait. qass's cards are about an agent, not its wait, and leave it be.
+async fn wait_of(card: &str, store: &StoreHandle) -> Option<u32> {
+    if !(card.starts_with('W') || card.starts_with('Q')) {
+        return None;
+    }
+    let card = card.to_string();
+    let row = match store.run(move |s| s.ask(&card)).await {
+        Ok(row) => row,
+        Err(e) => {
+            crate::say!("qoopd: the card put away was not read: {}", why(e));
+            None
+        }
+    };
+    row.and_then(|r| r.terminal)
+        .and_then(|t| u32::try_from(t).ok())
+        .filter(|&t| t != 0)
 }
 
 /// His own words as they are sent: one line, no control characters (what qass and the
@@ -3926,6 +3952,77 @@ mod tests {
             Some("Set ghp_0123456789abcdef0123456789abcdef0123 in env.\n\nOK?"),
         );
         assert!(!agents.said(7).unwrap().0.unwrap().contains("ghp_0123"));
+    }
+
+    /// The owner puts a wait's draft away: the wait goes with it, so the agent does not stand in
+    /// the Inbox again with nothing to answer (T1133, 2026-12-04). qass's card leaves it be.
+    #[tokio::test]
+    async fn putting_a_waits_card_away_puts_the_wait_away() {
+        let agents = Arc::new(AgentRegistry::new().expect("registry"));
+        let connections = Arc::new(ConnectionRegistry::default());
+        let terminals = Arc::new(TerminalRegistry::default());
+        let store = waiting_stack("fix the rate", 100);
+        assert!(
+            draft_waiting(
+                7,
+                None,
+                Some("Merge it?".into()),
+                None,
+                (&agents, &connections, &store)
+            )
+            .await
+        );
+        let card = live_cards(&store).await.remove(0).card;
+        assert!(!agents.is_put_away(7));
+        let owner = || Caller {
+            terminal: None,
+            token: None,
+            space: None,
+        };
+        let dismiss = |card: String| AskOp::Dismiss { card };
+        let said = write(
+            "1".into(),
+            owner(),
+            None,
+            dismiss(card),
+            &terminals,
+            &agents,
+            &connections,
+            &store,
+        )
+        .await;
+        assert!(
+            matches!(said, ControlResponse::AskWritten { .. }),
+            "{said:?}"
+        );
+        assert!(agents.is_put_away(7), "the wait went with its card");
+
+        let (agents, store) = (
+            Arc::new(AgentRegistry::new().expect("registry")),
+            waiting_stack("fix the rate", 100),
+        );
+        store
+            .run(|s| {
+                s.add_ask("E1", Some("T7"), Some(7), None, r#"{"handle":"qass"}"#, 100)
+                    .map(|_| ())
+            })
+            .await
+            .unwrap();
+        write(
+            "2".into(),
+            owner(),
+            None,
+            dismiss("E1".into()),
+            &terminals,
+            &agents,
+            &connections,
+            &store,
+        )
+        .await;
+        assert!(
+            !agents.is_put_away(7),
+            "qass's card is about the agent, not its wait"
+        );
     }
 
     /// A turn that ended with no question files nothing; the question it ended its turn with
