@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.25.2](https://github.com/qoop-si/qoop/compare/v0.25.1...v0.25.2) (2026-12-04)
+
+
+### Fixed
+
+* **inbox:** name a remote agent and its machine on its card ([e449153](https://github.com/qoop-si/qoop/commit/e4491531899b8db8884993c60586de52054e3f98))
+
 ## [0.25.1](https://github.com/qoop-si/qoop/compare/v0.25.0...v0.25.1) (2026-12-03)
 
 
