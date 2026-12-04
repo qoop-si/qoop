@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px};
-use qoop_runtime::control::{AgentRow, AskInfo, ControlRequest, TerminalStream};
+use qoop_runtime::control::{AgentRow, AskInfo, ControlRequest, TerminalStream, WorkspaceRow};
 use qoop_tui::inbox::{Context as Around, Inbox, Item, ItemKind};
 
 use crate::app::{Desk, Page};
@@ -1381,7 +1381,7 @@ impl Desk {
                 cx.notify();
             })
         })
-        .child(self.card_head(item, row, index, focused, t, cx))
+        .child(self.card_head(item, row, card, index, focused, t, cx))
         .child(self.card_title(item, row, card, t, cx))
         .child(if item.lost {
             self.lost_line(row, t)
@@ -1432,10 +1432,12 @@ impl Desk {
     /// the computer, "via qass" for a card qass passed on; Not now at its right (`x` on the card
     /// with the keys), which takes it off the Inbox as the owner asked (2026-12-01): a qass card
     /// is put away, an agent's wait until the agent acts again.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn card_head(
         &self,
         item: &Item,
         row: Option<&AgentRow>,
+        card: Option<&AskInfo>,
         index: usize,
         focused: bool,
         t: &Theme,
@@ -1452,7 +1454,7 @@ impl Desk {
             .flex()
             .items_start()
             .gap(px(8.))
-            .child(self.card_meta(item, row, t).flex_1())
+            .child(self.card_meta(item, row, card, t).flex_1())
             .child(
                 ui::control(("card-x", index as u64), Role::Button, said, t)
                     .debug_selector(move || format!("card-x-{}", slot_name(&slot)))
@@ -1480,7 +1482,13 @@ impl Desk {
     /// A card's head line: its mark and state word, how long it has waited (as of when its
     /// computer was last reached), the space in its ink, the computer, "via qass" for a card
     /// qass passed on. Wraps whole.
-    pub(crate) fn card_meta(&self, item: &Item, row: Option<&AgentRow>, t: &Theme) -> gpui::Div {
+    pub(crate) fn card_meta(
+        &self,
+        item: &Item,
+        row: Option<&AgentRow>,
+        card: Option<&AskInfo>,
+        t: &Theme,
+    ) -> gpui::Div {
         let from_qass = item.kind.from_qass();
         let kind = match row {
             Some(_) if item.lost => Kind::Status(qoop_domain::status::Status::Unknown),
@@ -1498,8 +1506,8 @@ impl Desk {
             _ => None,
         };
         let space = row.and_then(|r| self.model.space(r.workspace));
-        // qass's cards live on This Mac's daemon.
-        let machine = space.map_or_else(|| "This Mac".to_string(), state::machine_name);
+        // qass's cards live on This Mac's daemon; the machine is where their agent is.
+        let machine = card_machine(space, card);
         div()
             .min_w_0()
             .flex()
@@ -1562,11 +1570,7 @@ impl Desk {
                 this.open(Page::Session(terminal), window, cx)
             }))
             .into_any_element(),
-            _ => title(
-                card.and_then(|c| c.agent.clone())
-                    .unwrap_or_else(|| "qass".to_string()),
-            )
-            .into_any_element(),
+            _ => title(unresolved_title(card)).into_any_element(),
         }
     }
 
@@ -1574,8 +1578,14 @@ impl Desk {
     fn card_label(&self, item: &Item, row: Option<&AgentRow>, card: Option<&AskInfo>) -> String {
         let who = row.map_or_else(
             || {
-                card.and_then(|c| c.agent.clone())
-                    .unwrap_or_else(|| "qass".into())
+                let from = card_machine(None, card);
+                match card
+                    .and_then(|c| c.agent.as_deref())
+                    .and_then(qoop_runtime::asks::remote_of)
+                {
+                    Some(_) => format!("{} on {from}", unresolved_title(card)),
+                    None => unresolved_title(card),
+                }
             },
             |r| self.model.agent_name(r),
         );
@@ -2612,4 +2622,63 @@ fn waits_for_words(row: &AgentRow) -> bool {
         && row.status.as_deref() == Some("blocked")
         && row.menu.is_none()
         && row.state != "blocked"
+}
+
+/// The computer a card is from: its agent's space's, else the one its agent key names (`cdev` for
+/// `cdev/T46`), else This Mac, where a card about no remote agent is kept.
+fn card_machine(space: Option<&WorkspaceRow>, card: Option<&AskInfo>) -> String {
+    space.map(state::machine_name).unwrap_or_else(|| {
+        card.and_then(|c| qoop_runtime::asks::remote_of(c.agent.as_deref()?))
+            .unwrap_or("This Mac")
+            .to_string()
+    })
+}
+
+/// What a card names as its agent when this window has no row for it: the handle qass wrote on a
+/// remote's card (its key is a number on another machine), the agent's key on this Mac's, else qass.
+fn unresolved_title(card: Option<&AskInfo>) -> String {
+    let Some(card) = card else {
+        return "qass".to_string();
+    };
+    match card.agent.as_deref() {
+        Some(agent) if qoop_runtime::asks::remote_of(agent).is_some() => card.body.handle.clone(),
+        Some(agent) => agent.to_string(),
+        None => "qass".to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn card(agent: Option<&str>) -> AskInfo {
+        serde_json::from_value(serde_json::json!({
+            "card": "E7", "agent": agent, "status": "open", "opened_at": 1000,
+            "body": {
+                "handle": "runnercap", "urgency": "later", "doing": "checking the disk",
+                "why": "it is nearly full", "asks": "Clear the cache?",
+                "options": [{"key": "a", "label": "Clear", "reason": "safe", "words": "clear it"}],
+            },
+        }))
+        .expect("card")
+    }
+
+    /// A card about `cdev/T46` that this window has no row for (the remote is down, or its
+    /// spaces are not listed yet) is from `cdev`, never from the Mac that stores the card, and
+    /// is named by what qass wrote, not by the raw key.
+    #[test]
+    fn a_remote_card_without_a_row_is_from_its_remote() {
+        let remote = card(Some("cdev/T46"));
+        assert_eq!(card_machine(None, Some(&remote)), "cdev");
+        assert_eq!(unresolved_title(Some(&remote)), "runnercap");
+        // The agent's space, when listed, names the machine.
+        let space = state::tests::space((1 << 40) | 2, "devbox:main");
+        assert_eq!(card_machine(Some(&space), Some(&remote)), "devbox");
+        // A card of this Mac's keeps its words.
+        let local = card(Some("T5"));
+        assert_eq!(card_machine(None, Some(&local)), "This Mac");
+        assert_eq!(unresolved_title(Some(&local)), "T5");
+        assert_eq!(card_machine(None, None), "This Mac");
+        assert_eq!(unresolved_title(None), "qass");
+    }
 }
