@@ -535,8 +535,14 @@ fn a_watch_starts_the_agent_only_on_lines_its_last_check_did_not_see() {
     // A new line, and the owner's run now: the agent gets that line and not the old ones,
     // so the daemon handed the run the baseline its first check left.
     std::fs::write(&issues, "#1 a\n#2 b\n#3 c\n").unwrap();
-    let (ok, _, err) = stack.run(&["schedule", "run", "issues"]);
-    assert!(ok, "run failed: {err}");
+    // The check reports its baseline a moment before its child ends, and the watch is held
+    // until then: Run now says so, and is asked again as the refusal tells the owner to.
+    let (mut ran, mut err) = (false, String::new());
+    stack.wait(|| {
+        (ran, _, err) = stack.run(&["schedule", "run", "issues"]);
+        ran || !err.contains("still working")
+    });
+    assert!(ran, "run failed: {err}");
     assert!(
         stack.wait(|| stack.starts("triage these") == 1),
         "the agent never started"
