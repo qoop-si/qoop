@@ -163,6 +163,16 @@ pub fn agent_key(agent: &str) -> Option<(String, Option<u32>)> {
     }
 }
 
+/// The machine a card's agent is on, when it is another one: `cdev` for `cdev/T46`. `None` for
+/// an agent on this machine and for what is no agent key. Every screen that names where a card
+/// is from reads it here, so a card never wears the name of the machine that merely stores it.
+pub fn remote_of(agent: &str) -> Option<&str> {
+    match agent_key(agent)? {
+        (_, None) => agent.split_once('/').map(|(machine, _)| machine),
+        (_, Some(_)) => None,
+    }
+}
+
 /// Whether the caller holds a terminal's token that is in qass's own space: the only one
 /// that may write a card.
 fn qass_speaks(agents: &AgentRegistry, caller: &Caller) -> Result<(), String> {
@@ -3337,6 +3347,15 @@ mod tests {
         assert_eq!(agent_key("ubox/2"), Some(("ubox/T2".into(), None)));
         for bad in ["", "T", "x52", "ubox/", "/T2", "ubox/x"] {
             assert_eq!(agent_key(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn the_machine_of_a_card_agent_is_the_key_prefix() {
+        assert_eq!(remote_of("cdev/T46"), Some("cdev"));
+        assert_eq!(remote_of("cdev/46"), Some("cdev"));
+        for here in ["T52", "52", "", "cdev/", "cdev/x"] {
+            assert_eq!(remote_of(here), None, "{here:?}");
         }
     }
 

@@ -967,20 +967,47 @@ fn age_long(secs: i64) -> String {
 
 /// The name he knows an agent by: its row's, else the handle qass wrote on the card.
 fn name_of(card: &AskInfo, ctx: &Ctx) -> String {
-    card.terminal
-        .and_then(|t| ctx.rows.iter().find(|r| r.terminal == t))
+    card_row(card, ctx.rows, ctx.spaces)
         .map(sidebar::session_name)
         .unwrap_or_else(|| card.body.handle.clone())
 }
 
+/// The space the card's agent is in, with its machine for a remote's (`cdev:main`); a remote
+/// not listed gives the machine the key names, never this Mac.
 fn space_of(card: &AskInfo, ctx: &Ctx) -> Option<String> {
-    let row = card
-        .terminal
-        .and_then(|t| ctx.rows.iter().find(|r| r.terminal == t))?;
+    let Some(row) = card_row(card, ctx.rows, ctx.spaces) else {
+        return remote_of_card(card).map(str::to_string);
+    };
     ctx.spaces
         .iter()
         .find(|w| w.id == row.workspace)
         .map(|w| w.name.clone())
+}
+
+fn remote_of_card(card: &AskInfo) -> Option<&str> {
+    qoop_runtime::asks::remote_of(card.agent.as_deref()?)
+}
+
+/// A folded card's `space:tab`, or the key of a remote's agent (`cdev/T46`: its tab is a number
+/// of its own machine, which says nothing here).
+fn place_of(card: &AskInfo, ctx: &Ctx) -> String {
+    if remote_of_card(card).is_some() {
+        return qoop_runtime::asks::agent_key(card.agent.as_deref().unwrap_or_default())
+            .map(|(key, _)| key)
+            .unwrap_or_default();
+    }
+    let row = card_row(card, ctx.rows, ctx.spaces);
+    let Some(tab) = row
+        .map(|r| r.terminal)
+        .or(card.terminal.filter(|t| *t != 0))
+    else {
+        // About no tab: nothing to name, not a bare `T`.
+        return String::new();
+    };
+    match space_of(card, ctx) {
+        Some(space) => format!("{space}:{tab}"),
+        None => format!("T{tab}"),
+    }
 }
 
 /// An item's plan in the words every screen says it in, and its ink: `plan needs you` once it
@@ -1293,11 +1320,7 @@ fn folded(
     ];
     let mut used = 2 + name_w + 2;
     if cw >= WHERE_W {
-        let tab = card.terminal.map(|t| t.to_string()).unwrap_or_default();
-        let place = match space_of(card, ctx) {
-            Some(space) => format!("{space}:{tab}"),
-            None => format!("T{tab}"),
-        };
+        let place = place_of(card, ctx);
         let place = if width::width(&place) <= WHERE_COL {
             place
         } else {
@@ -2405,36 +2428,57 @@ fn parse_ref(token: &str) -> Option<(Option<&str>, u32)> {
 /// The tab of that reference among `rows`: a remote tab is told by its number in its own
 /// daemon and by the remote's name, which starts its space's name (`devbox:<space>`).
 fn tab_of(
-    (remote, n): (Option<&str>, u32),
+    reference: (Option<&str>, u32),
     rows: &[AgentRow],
     spaces: &[WorkspaceRow],
     qass: Option<i64>,
 ) -> Option<u32> {
-    rows.iter()
-        .find(|r| {
-            r.agent
-                && match remote {
-                    None => {
-                        !crate::mux::is_remote_terminal(r.terminal)
-                            && r.terminal == n
-                            && Some(r.workspace) != qass
-                    }
-                    Some(name) => {
-                        crate::mux::is_remote_terminal(r.terminal)
-                            && crate::mux::daemon_terminal(r.terminal) == n
-                            && spaces
-                                .iter()
-                                .find(|s| s.id == r.workspace)
-                                .is_some_and(|s| {
-                                    s.name
-                                        .split(':')
-                                        .next()
-                                        .is_some_and(|p| p.eq_ignore_ascii_case(name))
-                                })
-                    }
+    agent_row_of(reference, rows, spaces, qass).map(|r| r.terminal)
+}
+
+/// The row a card is about: its terminal here, else its agent's key (`cdev/T46`) among the
+/// rows of every machine. qass's own tab is no agent a card is about.
+fn card_row<'a>(
+    card: &AskInfo,
+    rows: &'a [AgentRow],
+    spaces: &[WorkspaceRow],
+) -> Option<&'a AgentRow> {
+    if let Some(t) = card.terminal.filter(|t| *t != 0) {
+        return rows.iter().find(|r| r.terminal == t);
+    }
+    let (key, _) = qoop_runtime::asks::agent_key(card.agent.as_deref()?)?;
+    agent_row_of(parse_ref(&key)?, rows, spaces, sidebar::qass_space(spaces))
+}
+
+fn agent_row_of<'a>(
+    (remote, n): (Option<&str>, u32),
+    rows: &'a [AgentRow],
+    spaces: &[WorkspaceRow],
+    qass: Option<i64>,
+) -> Option<&'a AgentRow> {
+    rows.iter().find(|r| {
+        r.agent
+            && match remote {
+                None => {
+                    !crate::mux::is_remote_terminal(r.terminal)
+                        && r.terminal == n
+                        && Some(r.workspace) != qass
                 }
-        })
-        .map(|r| r.terminal)
+                Some(name) => {
+                    crate::mux::is_remote_terminal(r.terminal)
+                        && crate::mux::daemon_terminal(r.terminal) == n
+                        && spaces
+                            .iter()
+                            .find(|s| s.id == r.workspace)
+                            .is_some_and(|s| {
+                                s.name
+                                    .split(':')
+                                    .next()
+                                    .is_some_and(|p| p.eq_ignore_ascii_case(name))
+                            })
+                }
+            }
+    })
 }
 
 fn words(text: &str) -> Vec<String> {
@@ -4082,6 +4126,54 @@ mod tests {
             link_reason: None,
             goal: None,
         }
+    }
+
+    /// qass writes a card about a remote's agent with its key (`cdev/T46`) and no terminal. Its
+    /// head says the agent's own name and where it is: the remote, never `T` alone or this Mac.
+    #[test]
+    fn a_remote_agents_card_names_the_agent_and_its_machine() {
+        let mut c = card(1, "runnercap", "open");
+        c.agent = Some("cdev/T46".to_string());
+        c.terminal = None;
+        let spaces = vec![
+            space_row(9, sidebar::QASS_SPACE),
+            space_row((1 << 40) | 2, "cdev:main"),
+        ];
+        let remote = crate::mux::REMOTE_TERMINAL | (1 << 24) | 46;
+        let mut named = row_at(remote, (1 << 40) | 2, None, None);
+        named.agent_title = Some("disk-check".to_string());
+        let rows = vec![row_at(3, 9, Some("qass"), None), named];
+        let known = ctx(&rows, &spaces);
+        assert_eq!(name_of(&c, &known), "disk-check");
+        assert_eq!(space_of(&c, &known).as_deref(), Some("cdev:main"));
+        assert_eq!(place_of(&c, &known), "cdev/T46");
+        // Its machine is not listed (down, or not reached yet): the card's own words stand in
+        // for the name, and the machine still comes from the key.
+        let none = ctx(&[], &[]);
+        assert_eq!(name_of(&c, &none), "runnercap");
+        assert_eq!(space_of(&c, &none).as_deref(), Some("cdev"));
+        assert_eq!(place_of(&c, &none), "cdev/T46");
+        // A card about no agent has no place to name.
+        c.agent = None;
+        assert_eq!(space_of(&c, &none), None);
+        // A card of this Mac keeps its place by its terminal, or by its `T5` key when it names
+        // no terminal; one about no tab names none, never a bare `T`.
+        let here = vec![row_at(5, 1, Some("api"), None)];
+        let main = vec![space_row(1, "main")];
+        let mut local = card(5, "api", "open");
+        assert_eq!(place_of(&local, &ctx(&here, &main)), "main:5");
+        local.terminal = None;
+        assert_eq!(place_of(&local, &ctx(&here, &main)), "main:5");
+        local.agent = None;
+        assert_eq!(place_of(&local, &ctx(&here, &main)), "");
+        // The folded card as drawn, wide: the agent's name and its key, never a bare `T`.
+        c.agent = Some("cdev/T46".to_string());
+        let mut p = Pane::default();
+        p.take(vec![c], Vec::new());
+        let shown = text(&view(&p, &known, 100, 24));
+        assert!(shown.contains("disk-check"), "{shown}");
+        assert!(shown.contains("cdev/T46"), "{shown}");
+        assert!(!shown.contains("runnercap"), "{shown}");
     }
 
     /// Talk it through goes to the agent the card is about, in the phone's order: its terminal,

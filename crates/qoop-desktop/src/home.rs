@@ -184,7 +184,7 @@ impl Desk {
             .border_1()
             .border_color(ca(t.hair))
             // Not now, as the Inbox's card for a failure has: off every Inbox until it acts again.
-            .child(self.card_head(item, row, terminal as usize, false, t, cx))
+            .child(self.card_head(item, row, None, terminal as usize, false, t, cx))
             .child(
                 div()
                     .text_size(px(14.))
