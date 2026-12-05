@@ -30,7 +30,9 @@ as literal paths or \"${VAR:?}\". Take the next step these rules allow yourself;
 only for his decision, as soon as you need it, with `qoop task ask \"<q>\" \"<option>\" \"<option>\" --pick <x>`, and go on \
 with what does not depend on it; end your turn on it only when nothing else is left. Never \
 sign a message to \
-another agent with a role (`Lead:`). Keep a debrief to 12 short \
+another agent with a role (`Lead:`). Name another agent as \
+`[<space> / <name>](<link>)` (copy `ref` and `link` from `qoop agents --json`), never by its \
+branch or a bare number. Keep a debrief to 12 short \
 lines, the result first and his one action last, if any; open a plan or report with a 5-line \
 summary. Run your own \
 browser and simulator tests headless and read the screenshots; open a window only when \
@@ -1583,18 +1585,19 @@ mod tests {
         // task he gave opens a record (QOOP-55, +143). 1580 since 2026-10-29: no role label
         // on a message to another agent (+67). 1705 since 2026-11-12: how to ask him, with
         // options, as soon as it is known (5 of 5 real runs asked only after the rest), and to
-        // go on with the rest meanwhile (+125, the owner's own ask).
+        // go on with the rest meanwhile (+125, the owner's own ask). 1870 since 2026-12-05: name
+        // another agent by its space and name as a link, never its branch (+163, the owner's own ask).
         assert!(
-            RULES.len() <= 1705,
+            RULES.len() <= 1870,
             "{} chars in every session",
             RULES.len()
         );
         // ponytail: 2200 is the 1380 above plus the own-repo block (its own cap: 1100 at the
         // longest name, 817 for qoop-si/qoop): what may ship and what always asks,
         // computed for this repo, said once at session start. 2400 with the 1580 above, 2525
-        // with the 1705.
+        // with the 1705, 2690 with the 1870.
         let session = RULES.len() + repo_rules(Some("qoop-si/qoop")).len();
-        assert!(session <= 2525, "{session} chars at session start");
+        assert!(session <= 2690, "{session} chars at session start");
         assert!(
             RULES.contains("(`Lead:`)"),
             "no role label on agent messages"

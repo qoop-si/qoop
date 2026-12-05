@@ -930,7 +930,8 @@ mod tests {
         // line (the owner hands questions to qass from the desktop). 501 since 2026-11-18: a card
         // the owner hands to qass from its agent's tab (`<card> <handle> you decide`) and its relay.
         // Still 501 since 2026-11-26: the voice (`qoop qass persona`) rode on existing lines.
-        assert!(skill.lines().count() <= 501, "SKILL.md grew past 501 lines");
+        // 503 since 2026-12-05: how to name an agent to the owner (space and name, as a link).
+        assert!(skill.lines().count() <= 503, "SKILL.md grew past 503 lines");
         for want in [
             "`qoop qass persona`",
             "He chose B: <option B>. Those are the words of the owner: do only what they allow, and ask before anything more.",

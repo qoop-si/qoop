@@ -5,6 +5,7 @@
 #![deny(clippy::disallowed_macros)]
 
 pub mod agent_view;
+pub mod agentref;
 pub mod agents;
 pub mod asks;
 pub mod avatar;

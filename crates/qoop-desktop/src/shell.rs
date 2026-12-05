@@ -338,7 +338,7 @@ impl Desk {
         let banner = self.banner();
         let lost = self.lost_at.is_some();
         let connecting = !self.connected && !lost;
-        if banner.is_none() && !lost && !connecting {
+        if banner.is_none() && !lost && !connecting && self.tab_said.is_none() {
             return None;
         }
         // Retry now for each machine the banner names, where a retry can reach it (the column's
@@ -382,6 +382,30 @@ impl Desk {
                             .child(banner),
                     )
                     .children(retries)
+                })
+                // A link to an agent's tab that opened nothing: said, with a way to clear it.
+                .when_some(self.tab_said.clone(), |d, said| {
+                    d.child(
+                        div()
+                            .id("tab-said")
+                            .debug_selector(|| "tab-said".into())
+                            .role(Role::Status)
+                            .aria_label(said.clone())
+                            .min_w_0()
+                            .whitespace_normal()
+                            .text_color(c(t.t1))
+                            .child(said),
+                    )
+                    .child(
+                        ui::link_button("tab-said-dismiss", "Dismiss", t)
+                            .debug_selector(|| "tab-said-dismiss".into())
+                            .flex_none()
+                            .font_family(UI_FONT)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tab_said = None;
+                                cx.notify();
+                            })),
+                    )
                 })
                 // This Mac's daemon down: the step, where the state is said (FLOW-20).
                 .when(lost, |d| {

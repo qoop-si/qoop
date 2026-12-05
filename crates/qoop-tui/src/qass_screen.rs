@@ -1948,6 +1948,7 @@ mod tests {
 
     fn row(terminal: u32, workspace: i64, state: &str) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,

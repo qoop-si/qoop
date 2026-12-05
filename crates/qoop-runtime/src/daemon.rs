@@ -5296,6 +5296,8 @@ async fn handle_control(
                 .enumerate()
                 .map(|(at, w)| (w.id, at))
                 .collect();
+            let space_names: BTreeMap<i64, &str> =
+                spaces.iter().map(|w| (w.id, w.name.as_str())).collect();
             // Read from the registry rather than by walking the process table here: the
             // registry is what the process watcher and the observation precedence in
             // ADR-008 already maintain, and a second reader would be a second answer.
@@ -5458,6 +5460,9 @@ async fn handle_control(
                         parked,
                         terminal,
                         name: terminals.name_of(terminal),
+                        space: space_names
+                            .get(&terminals.workspace_of(terminal).unwrap_or(workspace))
+                            .map(|n| (*n).to_string()),
                         workspace: terminals.workspace_of(terminal).unwrap_or(workspace),
                         // Asked of the same table that resolved the name in the first
                         // place. The wrappers have already been seen through by the time

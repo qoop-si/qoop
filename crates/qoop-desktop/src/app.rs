@@ -297,6 +297,9 @@ pub struct Desk {
     pub(crate) connect_why: Option<(String, u32)>,
     /// What Start qoop said while This Mac's daemon is down: starting, or why it could not.
     pub(crate) qoop_said: Option<String>,
+    /// What a Cmd+click on a link to an agent's tab said when it could not open one: that agent
+    /// is closed. Shown in the banner strip until dismissed or the next page.
+    pub(crate) tab_said: Option<String>,
     /// The question on screen that another client answered: its closed options, greyed,
     /// under who answered, until dismissed or a new question.
     pub(crate) closed_card: Option<(TerminalStream, AgentMenu, String)>,
@@ -541,6 +544,7 @@ impl Desk {
             lost_at: None,
             connect_why: None,
             qoop_said: None,
+            tab_said: None,
             closed_card: None,
             machine_pets: HashMap::new(),
             pet_asks: HashMap::new(),
@@ -846,6 +850,7 @@ impl Desk {
     /// the Board opened from a session keeps that session's terminal shown behind it, so coming
     /// back is the same screen, scrollback and size, and the keys never reach it meanwhile.
     pub fn open(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab_said = None;
         // qass's place is its agent page while it runs; the qass page says it does not.
         let page = if page == Page::Qass {
             self.qass_terminal().map_or(Page::Qass, Page::Session)

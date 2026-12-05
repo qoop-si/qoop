@@ -507,6 +507,51 @@ fn link_press(
     Some((press.at, terminal, url))
 }
 
+/// The ctrl+click in a read that lands on a link to an agent's tab (`qoop://tab?t=N`,
+/// `qoop_runtime::agentref`): where its press is, and the terminal it names. It needs no plugin
+/// host: the interface takes it itself, whoever else would have.
+fn tab_link_press(
+    state: &State,
+    bytes: &[u8],
+) -> Option<(std::ops::Range<usize>, qoop_runtime::agentref::Target)> {
+    if state.overlay_open() || state.modes.open() {
+        return None;
+    }
+    let press = sgr_reports(bytes).into_iter().find(ctrl_press)?;
+    let (_, url) = link_click(state, press.row, press.col)?;
+    Some((press.at, qoop_runtime::agentref::parse(&url)?))
+}
+
+/// Open the tab a link names, as the palette's jump does: a live tab in any space takes the
+/// keyboard, a sleeping one is shown without waking it. A tab that no longer holds the agent the
+/// link named (its session id), or a number no tab has any more, opens nothing and says so.
+fn open_tab_link(
+    state: &mut State,
+    to: qoop_runtime::agentref::Target,
+    control_seq: &mut u32,
+    seqs: &mut std::collections::BTreeMap<u32, u32>,
+) -> io::Result<Option<BytesMut>> {
+    let terminal = to.terminal;
+    let asleep = state.spaces.iter().find_map(|w| {
+        w.sleeping
+            .iter()
+            .find(|t| t.terminal == terminal)
+            .map(|t| (w.id, t.session.clone()))
+    });
+    if let Some((space, session)) = asleep
+        && to.names(session.as_deref())
+    {
+        return peek(state, space, terminal, control_seq, seqs);
+    }
+    if let Some(row) = state.rows.iter().find(|r| r.terminal == terminal)
+        && to.names(row.agent_session.as_deref())
+    {
+        return focus(state, terminal, control_seq, seqs);
+    }
+    state.message = Some("that agent is closed".to_string());
+    Ok(None)
+}
+
 /// Where a read came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Origin {
@@ -10053,6 +10098,21 @@ where
                             continue;
                         }
                         rest
+                    } else if let Some((at, to)) = tab_link_press(&state, &bytes) {
+                        // Taken here, not replayed to the pane: its drags and release go too.
+                        state.link.swallow = true;
+                        let mut rest = bytes[..at.start].to_vec();
+                        rest.extend(swallowed(&bytes[at.end..], &mut state.link.swallow));
+                        dirty = true;
+                        if let Some(out) =
+                            open_tab_link(&mut state, to, &mut control_seq, &mut seqs)?
+                        {
+                            wr.write_all(&out).await?;
+                        }
+                        if rest.is_empty() {
+                            continue;
+                        }
+                        rest
                     } else if let Some((at, terminal, url)) = link_press(&state, &bytes, || qoop_runtime::paths::plugin_host_socket().exists()) {
                         state.link.asked += 1;
                         let id = state.link.asked;
@@ -17696,6 +17756,7 @@ mod tests {
 
     fn agent(terminal: u32, workspace: i64, program: &str, state: &str) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,
@@ -31207,6 +31268,93 @@ mod tests {
         assert_eq!(link_press(&s, &plain, || true), None, "no control held");
         s.palette = Some(crate::palette::Palette::open());
         assert_eq!(link_press(&s, &read, || true), None, "a box has the mouse");
+    }
+
+    /// A ctrl+click on a link to an agent's tab (an `OSC 8` target `qoop://tab?t=N`) is the
+    /// interface's own, with no plugin host; a plain click, another `qoop:` address and a box
+    /// with the mouse are not.
+    #[test]
+    fn a_ctrl_click_on_a_tab_link_names_its_terminal() {
+        let mut s = chat_single();
+        let mut shot = pty_screen("see crw / Fix lock ok");
+        shot.styles = vec![vec![qoop_runtime::daemon::SpanWire {
+            at: 4,
+            len: 12,
+            fg: None,
+            bg: None,
+            attrs: 0,
+            link: Some(0),
+        }]];
+        shot.links = vec!["qoop://tab?t=83".to_string()];
+        s.snapshot = Some(shot);
+        let screen = |col: usize| {
+            (1..=s.lines)
+                .flat_map(|r| (1..=s.cols).map(move |c| (r, c)))
+                .find(|(r, c)| {
+                    s.tile_at_screen(*r, *c)
+                        .is_some_and(|(t, _, at)| t == s.focused && at == (0, col))
+                })
+                .expect("on screen")
+        };
+        let (r, c) = screen(8);
+        let read = format!("ab\x1b[<16;{c};{r}Mcd").into_bytes();
+        let to = qoop_runtime::agentref::parse("qoop://tab?t=83").unwrap();
+        assert_eq!(tab_link_press(&s, &read), Some((2..read.len() - 2, to)));
+        let plain = format!("\x1b[<0;{c};{r}M").into_bytes();
+        assert_eq!(tab_link_press(&s, &plain), None, "no control held");
+        let (r, c) = screen(1);
+        let off = format!("\x1b[<16;{c};{r}M").into_bytes();
+        assert_eq!(tab_link_press(&s, &off), None, "not on the link");
+        s.snapshot.as_mut().unwrap().links = vec!["qoop://answer?m=k&w=1&t=3&a=5&c=yes".into()];
+        assert_eq!(tab_link_press(&s, &read), None, "another qoop address");
+        s.snapshot.as_mut().unwrap().links = vec!["qoop://tab?t=83".into()];
+        s.palette = Some(crate::palette::Palette::open());
+        assert_eq!(tab_link_press(&s, &read), None, "a box has the mouse");
+    }
+
+    /// A tab link to a number no tab has says so, and moves nothing.
+    #[test]
+    fn a_tab_link_to_a_closed_tab_says_so() {
+        let mut s = chat_single();
+        let (mut control_seq, mut seqs) = (0, std::collections::BTreeMap::new());
+        let before = s.focused;
+        assert!(
+            open_tab_link(
+                &mut s,
+                qoop_runtime::agentref::parse("qoop://tab?t=987654").unwrap(),
+                &mut control_seq,
+                &mut seqs
+            )
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(s.message.as_deref(), Some("that agent is closed"));
+        assert_eq!(s.focused, before);
+    }
+
+    /// A link that names a session opens only the agent that still holds it: another agent in
+    /// the same terminal number is "closed" to it, and moves nothing.
+    #[test]
+    fn a_tab_link_with_a_session_never_opens_another_agent() {
+        use qoop_runtime::agentref::{link, parse};
+        let mut s = chat_single();
+        let id = "0a1b2c3d-4e5f-6789-abcd-ef0123456789";
+        s.rows[0].agent_session = Some("ffffffff-1111".to_string());
+        let terminal = s.rows[0].terminal;
+        let before = s.focused;
+        let (mut control_seq, mut seqs) = (0, std::collections::BTreeMap::new());
+        let to = parse(&link(terminal, Some(id))).unwrap();
+        assert!(
+            open_tab_link(&mut s, to, &mut control_seq, &mut seqs)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(s.message.as_deref(), Some("that agent is closed"));
+        assert_eq!(s.focused, before);
+        s.message = None;
+        s.rows[0].agent_session = Some(id.to_string());
+        let _ = open_tab_link(&mut s, to, &mut control_seq, &mut seqs).unwrap();
+        assert_eq!(s.message, None, "the agent that was there opens");
     }
 
     /// A held link click: no plugin takes it, and the press is replayed (marked, so it is not

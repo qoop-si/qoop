@@ -2592,12 +2592,13 @@ pub(crate) fn paste_enter_now(
     rt.block_on(enter(&mut wr, terminal, &mut term_seq))
 }
 
-/// What starts a prompt one qoop terminal types into another: `[from <name>, tab <n>]`, so the
-/// agent reading it knows who wrote and where to answer, and he, reading the chat, can tell it
-/// from his own words. The name is `qass` for qass's tab, else the tab's name unless that is
-/// only its program's, else the agent's title, else the program. `None` for a prompt to its own
-/// tab, into anything but an agent (a shell would run the tag as a command), before a `/` or `!`
-/// command the agent must still read as one, or from a terminal the daemon does not list.
+/// What starts a prompt one qoop terminal types into another: `[from <space> / <name>, tab <n>]`,
+/// so the agent reading it knows who wrote and where to answer, and he, reading the chat, can
+/// tell it from his own words. The words are what a person knows the agent by (`agentref`):
+/// its space and its title, else its tab's name unless that is only its program's. `qass` for
+/// qass's tab. `None` for a prompt to its own tab, into anything but an agent (a shell would
+/// run the tag as a command), before a `/` or `!` command the agent must still read as one, or
+/// from a terminal the daemon does not list.
 fn sender_tag(
     rows: &[qoop_runtime::control::AgentRow],
     from: u32,
@@ -2611,26 +2612,20 @@ fn sender_tag(
         return None;
     }
     let row = rows.iter().find(|r| r.terminal == from)?;
-    fn field(v: &Option<String>) -> Option<&str> {
-        v.as_deref().map(str::trim).filter(|s| !s.is_empty())
-    }
-    let name = if is_qass(row) {
-        "qass"
+    let who = if is_qass(row) {
+        "qass".to_string()
     } else {
-        field(&row.name)
-            .filter(|n| Some(*n) != field(&row.program))
-            .or_else(|| field(&row.agent_title))
-            .or_else(|| field(&row.program))
-            .unwrap_or("an agent")
+        let name = qoop_runtime::agentref::name_of(
+            row.agent_title.as_deref(),
+            row.name.as_deref(),
+            row.program.as_deref(),
+        );
+        qoop_runtime::agentref::reference(row.space.as_deref(), &name)
     };
-    // ponytail: 40 characters, plain: a title is the agent's own words, never a second line, and
-    // the daemon reads a prompt's first 120 (`MAX_FOCUS_LABEL_CHARS`) for the card it answers.
-    let name: String = name
-        .chars()
-        .filter(|c| !c.is_control() && !matches!(c, '[' | ']'))
-        .take(40)
-        .collect();
-    Some(qoop_runtime::asks::sender_tag(name.trim(), from))
+    // ponytail: `reference` keeps the head under 90 characters, plain: a title is the agent's own
+    // words, never a second line, and the daemon reads a prompt's first 120
+    // (`MAX_FOCUS_LABEL_CHARS`) for the card it answers.
+    Some(qoop_runtime::asks::sender_tag(&who, from))
 }
 
 /// Parsed `qoop prompt` arguments, pure so the refusals are testable.
@@ -3471,9 +3466,14 @@ fn run_agents(args: &[String]) -> std::io::Result<()> {
         match mode {
             Mode::List { json } => {
                 if json {
+                    let rows = agents
+                        .iter()
+                        .map(row_json)
+                        .collect::<serde_json::Result<Vec<_>>>()
+                        .map_err(std::io::Error::other)?;
                     println!(
                         "{}",
-                        serde_json::to_string(&agents).map_err(std::io::Error::other)?
+                        serde_json::to_string(&rows).map_err(std::io::Error::other)?
                     );
                 } else {
                     for row in &agents {
@@ -3490,7 +3490,8 @@ fn run_agents(args: &[String]) -> std::io::Result<()> {
                 if json {
                     println!(
                         "{}",
-                        serde_json::to_string(row).map_err(std::io::Error::other)?
+                        serde_json::to_string(&row_json(row).map_err(std::io::Error::other)?)
+                            .map_err(std::io::Error::other)?
                     );
                 } else {
                     print!("{}", explain_row(row));
@@ -3545,7 +3546,7 @@ fn watch_listing(
     if json {
         let rows = rows
             .map(|(name, row)| {
-                let mut value = serde_json::to_value(row)?;
+                let mut value = row_json(&row)?;
                 if all && let Some(fields) = value.as_object_mut() {
                     fields.insert("session".to_string(), name.as_str().into());
                 }
@@ -3572,9 +3573,36 @@ fn read_hand_id() -> Option<String> {
     Some(id.trim().to_string()).filter(|id| !id.is_empty())
 }
 
+/// A row as `qoop agents --json` prints it: the daemon's fields, plus `ref` (`<space> / <name>`,
+/// how a person knows the agent) and `link` (`qoop://tab?t=<terminal>`), so an agent copies them
+/// into `[ref](link)` and never names another agent by its branch or a bare number.
+fn row_json(row: &qoop_runtime::control::AgentRow) -> serde_json::Result<serde_json::Value> {
+    let mut value = serde_json::to_value(row)?;
+    if let Some(fields) = value.as_object_mut() {
+        let name = qoop_runtime::agentref::name_of(
+            row.agent_title.as_deref(),
+            row.name.as_deref(),
+            row.program.as_deref(),
+        );
+        fields.insert(
+            "ref".to_string(),
+            qoop_runtime::agentref::reference(row.space.as_deref(), &name).into(),
+        );
+        fields.insert(
+            "link".to_string(),
+            qoop_runtime::agentref::link(row.terminal, row.agent_session.as_deref()).into(),
+        );
+    }
+    Ok(value)
+}
+
 fn agent_line(row: &qoop_runtime::control::AgentRow) -> String {
     let program = row.program.as_deref().unwrap_or("-");
     let name = row.name.as_deref().unwrap_or("-");
+    let space = row
+        .space
+        .as_deref()
+        .map_or(String::new(), |s| format!(" space={s}"));
     let generation = row
         .generation
         .map(|g| g.to_string())
@@ -3588,7 +3616,7 @@ fn agent_line(row: &qoop_runtime::control::AgentRow) -> String {
         n => format!(" subagents={n}"),
     };
     format!(
-        "term={} state={} program={} name={} workspace={} generation={}{background}{subagents}",
+        "term={} state={} program={} name={} workspace={}{space} generation={}{background}{subagents}",
         row.terminal, row.state, program, name, row.workspace, generation
     )
 }
@@ -4140,6 +4168,7 @@ mod tests {
 
     fn row(terminal: u32, name: Option<&str>, program: Option<&str>) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,
@@ -4182,31 +4211,69 @@ mod tests {
         }
     }
 
-    /// A prompt from another tab says who wrote it by a name he can read, and where to answer.
+    /// `qoop agents --json` hands an agent the words and the link to copy.
+    #[test]
+    fn an_agents_row_carries_its_reference_and_link() {
+        let mut r = row(83, Some("crw-83"), Some("claude"));
+        r.agent_title = Some("Fix staging lock".into());
+        r.space = Some("crw".into());
+        let v = super::row_json(&r).unwrap();
+        assert_eq!(v["ref"], "crw / Fix staging lock");
+        assert_eq!(v["link"], "qoop://tab?t=83");
+        assert_eq!(v["name"], "crw-83", "the daemon's own fields stay");
+        assert!(super::agent_line(&r).contains(" space=crw "));
+    }
+
+    /// A prompt from another tab says who wrote it by the space and name he knows it by, never
+    /// its branch, and where to answer.
     #[test]
     fn a_prompt_from_another_tab_names_its_sender() {
-        let mut lead = row(519, Some("ui-ux-audit"), Some("claude"));
+        let mut lead = row(519, Some("crw-83"), Some("claude"));
         lead.agent_title = Some("Billing repo analysis".into());
-        let mut plain = row(546, Some("claude"), Some("claude"));
+        lead.space = Some("crw".into());
+        let mut branch = row(546, Some("crw-614"), Some("claude"));
+        branch.space = Some("crw".into());
+        let mut plain = row(547, Some("claude"), Some("claude"));
         plain.agent_title = Some("Fix the qass stall".into());
         let bare = row(7, None, Some("codex"));
         let mut qass = row(473, Some("qass"), Some("claude"));
         qass.cwd = Some("/q".into());
-        let rows = [lead, plain, bare, qass, row(349, None, Some("claude"))];
+        let rows = [
+            lead,
+            branch,
+            plain,
+            bare,
+            qass,
+            row(349, None, Some("claude")),
+        ];
         let is_qass = |r: &AgentRow| r.cwd.as_deref() == Some("/q");
         let tag = |from| super::sender_tag(&rows, from, 349, "go on", is_qass);
-        assert_eq!(tag(519).as_deref(), Some("[from ui-ux-audit, tab 519]"));
+        assert_eq!(
+            tag(519).as_deref(),
+            Some("[from crw / Billing repo analysis, tab 519]")
+        );
         assert_eq!(
             tag(546).as_deref(),
-            Some("[from Fix the qass stall, tab 546]")
+            Some("[from crw / crw-614, tab 546]"),
+            "no title yet: the tab's name"
+        );
+        assert_eq!(
+            tag(547).as_deref(),
+            Some("[from Fix the qass stall, tab 547]"),
+            "an older daemon names no space"
         );
         assert_eq!(tag(7).as_deref(), Some("[from codex, tab 7]"));
         assert_eq!(tag(473).as_deref(), Some("[from qass, tab 473]"));
         let mut odd = row(9, None, Some("claude"));
+        odd.space = Some(format!("s]{}", "p".repeat(40)));
         odd.agent_title = Some(format!("a]b\n{}", "x".repeat(80)));
         let rows2 = [odd, row(349, None, Some("claude"))];
         let long = super::sender_tag(&rows2, 9, 349, "go on", is_qass).unwrap();
-        assert_eq!(long, format!("[from ab{}, tab 9]", "x".repeat(38)));
+        assert_eq!(
+            long,
+            format!("[from s{} / ab {}, tab 9]", "p".repeat(19), "x".repeat(37))
+        );
+        assert!(long.chars().count() < 90, "{long}");
         assert_eq!(tag(349), None, "its own tab");
         assert_eq!(tag(9999), None, "a terminal the daemon does not list");
         let mut shell = row(8, None, Some("zsh"));

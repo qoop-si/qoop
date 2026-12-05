@@ -228,6 +228,70 @@ impl Desk {
         (row + top, col + left)
     }
 
+    /// The tab a link under `at` names, when the cell is one a program linked (`OSC 8`) to an
+    /// agent's tab (`qoop://tab?t=N`, `agentref`): read from what the pane shows, scrolled
+    /// back or live, as Cmd+C reads it.
+    fn tab_link_at(
+        &self,
+        terminal: TerminalStream,
+        at: Point<Pixels>,
+    ) -> Option<qoop_runtime::agentref::Target> {
+        let term = self.term.as_ref().filter(|t| t.terminal == terminal)?;
+        let shown = term.shown()?;
+        let (row, col) = self.program_cell(term, at);
+        let uri = qoop_tui::hyperlink::link_at(
+            shown.lines.get(row)?,
+            shown.styles.get(row)?,
+            &shown.links,
+            col,
+        )?;
+        qoop_runtime::agentref::parse(&uri)
+    }
+
+    /// Open the tab a link names: an awake agent's page; a sleeping tab woken, then its page; and
+    /// for a tab that no longer holds the agent the link named (its session id), or a number no
+    /// tab of this machine has, nothing but the line "that agent is closed".
+    fn open_tab_link(
+        &mut self,
+        to: qoop_runtime::agentref::Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let terminal = to.terminal;
+        let awake = self
+            .model
+            .row(terminal)
+            .filter(|r| state::machine_of(r.workspace) == 0)
+            .is_some_and(|r| to.names(r.agent_session.as_deref()));
+        if awake {
+            self.open(Page::Session(terminal), window, cx);
+            return;
+        }
+        let asleep = self
+            .model
+            .spaces
+            .iter()
+            .filter(|w| state::machine_of(w.id) == 0)
+            .find_map(|w| {
+                w.sleeping
+                    .iter()
+                    .find(|t| t.terminal == terminal)
+                    .map(|t| (w.id, t.session.clone()))
+            })
+            .filter(|(_, session)| to.names(session.as_deref()));
+        if let Some((space, _)) = asleep {
+            self.ask(ControlRequest::WakeWorkspace {
+                id: link::fresh_id("wake"),
+                workspace: Some(space),
+                terminal: Some(terminal),
+            });
+            self.open(Page::Session(terminal), window, cx);
+            return;
+        }
+        self.tab_said = Some("That agent is closed".to_string());
+        cx.notify();
+    }
+
     fn pane_down(
         &mut self,
         terminal: TerminalStream,
@@ -240,6 +304,14 @@ impl Desk {
             return;
         }
         window.focus(&self.term_focus, cx);
+        // Cmd+click on a link to an agent's tab opens it, before the program or a selection
+        // takes the click (Ctrl+click is the context menu on a Mac).
+        if event.modifiers.platform
+            && let Some(to) = self.tab_link_at(terminal, event.position)
+        {
+            self.open_tab_link(to, window, cx);
+            return;
+        }
         if self.program_mouse(terminal, event.modifiers.shift) {
             // The click is the program's: its own menus and buttons take it, and its release
             // goes wherever the pointer is let go (`pane_up`).

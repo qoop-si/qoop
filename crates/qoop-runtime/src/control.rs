@@ -2854,6 +2854,11 @@ pub struct AgentRow {
     /// whatever happens to be running right now.
     #[serde(default)]
     pub name: Option<String>,
+    /// The name of the workspace (the space) it belongs to, so an agent or a person is named
+    /// `<space> / <name>` without asking twice (`agentref`). Defaulted: a row from an older
+    /// daemon has none, and the name then stands alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     /// The foreground program, when it can be read.
     pub program: Option<String>,
     /// What stands in the way, when it cannot. Never the wrapper's name as the program:
@@ -3781,6 +3786,7 @@ mod tests {
         assert_eq!(new.slept_at_unix, Some(1_750_000_000));
         // Skipped on the wire when absent: live rows say nothing new.
         let live = AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,

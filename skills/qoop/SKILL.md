@@ -54,6 +54,14 @@ refuse empty text. Put `prompt` flags right after the target
 codes. An agent busy when it arrived must stay stopped for 2 s first: it
 may have folded the prompt into its turn or queued it.
 
+A prompt from another qoop terminal starts `[from <space> / <name>, tab <n>]`: who wrote it and
+where to answer (`qoop prompt <n> ...`). When you tell the owner, or another agent, about an agent,
+name it that way and write it as a link, `[<space> / <name>](<link>)`: tapping or
+ctrl-clicking it opens that agent. `qoop agents --json` gives `ref` and `link` to copy; the `link` (`qoop://tab?t=<n>&s=<id>`)
+names the agent, so it never opens another one that took the tab. A link built from a tag's `tab <n>` alone has no id. Never a
+branch name (`crw-83`), a bare tab number or `<space>-<n>`: the owner knows the space and the name,
+not those. Plain text without link syntax where text is not markdown (a question card's fields).
+
 ```bash
 qoop send <terminal> --key esc              # interrupt an agent
 qoop send <terminal> --key down --key enter  # pick the next menu option
