@@ -616,18 +616,26 @@ fn layout(
                 span.at.max(first_col),
                 span.at.saturating_add(span.len).min(last_col).min(cols),
             );
-            if start >= end || span.attrs & (attrs::UNDERLINE | attrs::STRIKE) == 0 {
+            // A link is underlined whatever the program drew, so Cmd+click on it is not found
+            // by colour alone.
+            let marks = span.attrs
+                | if span.link.is_some() {
+                    attrs::UNDERLINE
+                } else {
+                    0
+                };
+            if start >= end || marks & (attrs::UNDERLINE | attrs::STRIKE) == 0 {
                 continue;
             }
             let ink = inks(span.fg, span.bg, span.attrs).0;
             let width = cells.width * (end - start) as f32;
-            if span.attrs & attrs::UNDERLINE != 0 {
+            if marks & attrs::UNDERLINE != 0 {
                 out.marks.push((
                     Bounds::new(point(x_of(start), baseline + px(1.)), size(width, px(1.))),
                     ink,
                 ));
             }
-            if span.attrs & attrs::STRIKE != 0 {
+            if marks & attrs::STRIKE != 0 {
                 let mid = baseline - line.ascent * 0.3;
                 out.marks.push((
                     Bounds::new(point(x_of(start), mid), size(width, px(1.))),
@@ -879,6 +887,31 @@ mod tests {
             asked.borrow().len() == 1,
             "an unchanged size is not sent again"
         );
+    }
+
+    /// A run a program linked (`OSC 8`) is underlined whatever it drew, so a link is not found by
+    /// colour alone; the same run without a link is not.
+    #[gpui::test]
+    fn a_linked_run_is_underlined(cx: &mut gpui::TestAppContext) {
+        let window = cx.add_empty_window();
+        let mut marks = |link: Option<u32>| {
+            let mut snap = (*screen(&["abcdef"], (0, 0), 100, 30)).clone();
+            snap.styles = vec![vec![SpanWire {
+                at: 1,
+                len: 3,
+                fg: None,
+                bg: None,
+                attrs: 0,
+                link,
+            }]];
+            snap.links = vec!["qoop://tab?t=83".to_string()];
+            let e = element(Rc::new(snap), Asked::default(), Rc::new(Cell::new((0, 0))));
+            let (_, painted) =
+                window.draw(point(px(0.), px(0.)), size(px(800.), px(480.)), |_, _| e);
+            painted.marks.len()
+        };
+        assert_eq!(marks(Some(0)), 1);
+        assert_eq!(marks(None), 0);
     }
 
     /// A grid taller than the pane (another client owns the size) is shown around the

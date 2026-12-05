@@ -610,12 +610,14 @@ fn print_out(
     Ok(())
 }
 
-/// What the agent is called: its tab's name, else its own title, else its session id's first
-/// eight characters.
+/// What the agent is called: the `ref` the daemon's listing gives (`<space> / <name>`, how the
+/// owner knows it), else its own title, else its tab's name, else its session id's first eight
+/// characters. Never the tab's name first: that is a branch (`crw-83`) the owner does not know.
 fn head_name(row: &serde_json::Value, n: u32) -> String {
     let text = |key: &str| row[key].as_str().filter(|s| !s.is_empty());
-    text("name")
+    text("ref")
         .or_else(|| text("agent_title"))
+        .or_else(|| text("name"))
         .map(String::from)
         .or_else(|| text("agent_session").map(|s| s.chars().take(8).collect()))
         .unwrap_or_else(|| format!("T{n}"))
@@ -1121,17 +1123,17 @@ mod tests {
         );
     }
 
-    /// The head names the agent by its tab's name, then its own title, then its session.
+    /// The head names the agent by its reference, then its own title, then its tab, then its session.
     #[test]
-    fn the_head_names_the_tab_first() {
+    fn the_head_names_the_space_and_title_first() {
         let row = |v: serde_json::Value| head_name(&v, 3);
-        let all =
-            serde_json::json!({"name":"worker","agent_title":"Fix","agent_session":"sid-work-1"});
-        assert_eq!(row(all), "worker");
+        let all = serde_json::json!({"ref":"crw / Fix","name":"crw-83","agent_title":"Fix","agent_session":"sid-work-1"});
+        assert_eq!(row(all), "crw / Fix");
         assert_eq!(
-            row(serde_json::json!({"agent_title":"Fix","agent_session":"s"})),
+            row(serde_json::json!({"name":"worker","agent_title":"Fix","agent_session":"s"})),
             "Fix"
         );
+        assert_eq!(row(serde_json::json!({"name":"worker"})), "worker");
         assert_eq!(
             row(serde_json::json!({"agent_session":"sid-work-1"})),
             "sid-work"

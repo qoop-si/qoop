@@ -850,6 +850,7 @@ pub fn bar_tabs(
         tabs.insert(
             at,
             AgentRow {
+                space: None,
                 command: None,
                 clients: Vec::new(),
                 menu: None,
@@ -4420,6 +4421,13 @@ pub(crate) fn paint_row(
                 .and_then(|s| s.link)
                 .and_then(|at| links.get(at as usize))
                 .and_then(|uri| crate::hyperlink::clean_uri(uri))
+                // A `qoop:` link is this interface's own (`agentref`: ctrl+click opens the tab):
+                // the outer terminal would hand it to the system, which acts on `qoop://answer`
+                // as readily as on a tab, so an agent's text never reaches it that way.
+                .filter(|uri| {
+                    !uri.get(..5)
+                        .is_some_and(|p| p.eq_ignore_ascii_case("qoop:"))
+                })
             {
                 out.push_str(&crate::hyperlink::open(uri));
                 linked = true;
@@ -4689,6 +4697,7 @@ mod tests {
 
     fn row(terminal: u32, program: &str, state: &str) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,
@@ -5044,6 +5053,22 @@ mod tests {
             "{painted:?}"
         );
         assert_eq!(painted.matches(crate::hyperlink::CLOSE).count(), 1);
+    }
+
+    /// A `qoop:` link in a pane is the interface's own: its text paints, the outer terminal
+    /// is never handed the address.
+    #[test]
+    fn a_qoop_link_is_not_handed_to_the_outer_terminal() {
+        let spans = vec![linked(0, 4, 0)];
+        for target in ["qoop://tab?t=83", "QOOP://answer?m=k", "Qoop:x"] {
+            let painted = paint_row("tab!", &spans, &[target.to_string()], 10, None);
+            assert!(!painted.contains("\x1b]8"), "{target}: {painted:?}");
+            assert!(painted.contains("tab!"), "{painted:?}");
+        }
+        let links = ["qoop://tab?t=83".to_string()];
+        let painted = paint_row("tab!", &spans, &links, 10, None);
+        assert!(!painted.contains("\x1b]8"), "{painted:?}");
+        assert!(painted.contains("tab!"), "{painted:?}");
     }
 
     /// A target that could end the escape early, or an index past the table, paints its
@@ -7661,6 +7686,7 @@ mod tests {
 
     fn blocked_row(terminal: u32, program: &str) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,
@@ -8333,6 +8359,7 @@ mod tests {
             .iter()
             .enumerate()
             .map(|(i, state)| AgentRow {
+                space: None,
                 command: None,
                 clients: Vec::new(),
                 menu: None,

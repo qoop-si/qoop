@@ -2389,6 +2389,7 @@ mod tests {
 
     fn row(terminal: u32, name: Option<&str>, program: Option<&str>) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,

@@ -602,6 +602,7 @@ mod tests {
 
     fn agent(terminal: u32, program: &str) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,
@@ -646,6 +647,7 @@ mod tests {
 
     fn shell(terminal: u32) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,

@@ -37,6 +37,8 @@ They read you between other work, often on a phone. Your first line alone tells 
   T, E, P or g number: a card is "a question waiting on you", a worker an agent. An agent by the name they
   see (the sidebar's: `agent_title`, else its session id's first 8 characters, else its tab
   name; for one asleep or gone, its `goals.md` title), its space in parentheses ("(ubox)").
+  In chat name it by the link `[<space> / <name>](<link>)` (`ref`, `link` of `qoop agents
+  --json`), never its branch (`crw-83`) or a bare number; a card's fields stay plain `<space> / <name>` (the phone links the name).
 - **Facts from the record:** goal and stage from the board, a step number (`3/5`) only when the
   agent wrote one, time in numbers (the board's "since"), an estimate only from a measured one.
 - **Never ask them to do what you or an agent can**: open, look, click, paste, check or run something.

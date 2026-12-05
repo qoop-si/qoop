@@ -30,6 +30,8 @@ pub struct Style {
     pub attrs: u8,
     /// On the raised background: the person's block and inline code.
     pub raised: bool,
+    /// The tab a link to an agent names (`qoop_runtime::agentref`): ctrl+click opens it.
+    pub link: Option<qoop_runtime::agentref::Target>,
 }
 
 const fn style(role: Role) -> Style {
@@ -37,6 +39,7 @@ const fn style(role: Role) -> Style {
         role,
         attrs: 0,
         raised: false,
+        link: None,
     }
 }
 
@@ -193,12 +196,35 @@ fn chunks(text: &[Cell], room: usize) -> Vec<Vec<Cell>> {
     rows
 }
 
-/// `**bold**` and `` `code` `` inside one line. A marker with no partner is text.
+/// A markdown link to an agent's tab at the start of `text`, `[label](qoop://tab?t=N)`: its
+/// label, the terminal and how much of `text` it took. Any other link is not one: its marks stay
+/// text, so an address an agent writes is never taken for the interface's own.
+fn tab_link(text: &str) -> Option<(&str, qoop_runtime::agentref::Target, usize)> {
+    let rest = text.strip_prefix('[')?;
+    let (label, after) = rest.split_once("](")?;
+    let (url, _) = after.split_once(')')?;
+    let target = qoop_runtime::agentref::parse(url)?;
+    let label = Some(label).filter(|l| !l.is_empty() && !l.contains(['[', ']']))?;
+    Some((label, target, 1 + label.len() + 2 + url.len() + 1))
+}
+
+/// `**bold**`, `` `code` `` and `[label](qoop://tab?t=N)` inside one line. A marker with no
+/// partner is text.
 fn inline(text: &str, base: Style) -> Vec<Cell> {
     let mut out = Vec::new();
     let (mut bold, mut code) = (false, false);
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
+        if !code && let Some((label, target, taken)) = tab_link(rest) {
+            let style = Style {
+                attrs: base.attrs | attrs::UNDERLINE | if bold { attrs::BOLD } else { 0 },
+                link: Some(target),
+                ..base
+            };
+            out.extend(cells(label, style));
+            rest = &rest[taken..];
+            continue;
+        }
         let mark = if !code && rest.starts_with("**") && (bold || rest[2..].contains("**")) {
             Some(2)
         } else if rest.starts_with('`') && (code || rest[1..].contains('`')) {
@@ -1011,6 +1037,8 @@ pub fn view(items: &[Item], cols: usize, rows: usize, scroll: usize) -> Vec<Styl
 pub fn snapshot(rows: &[StyledRow], cols: usize) -> SnapshotWire {
     let mut lines = Vec::with_capacity(rows.len());
     let mut styles = Vec::with_capacity(rows.len());
+    // One address per terminal the rows link to, in the order they first appear.
+    let mut links: Vec<String> = Vec::new();
     for row in rows {
         let mut line = String::new();
         // Where each character starts, in cells, and one past the last.
@@ -1037,7 +1065,14 @@ pub fn snapshot(rows: &[StyledRow], cols: usize) -> SnapshotWire {
                         i: theme::raised_bg(),
                     }),
                     attrs: run.style.attrs,
-                    link: None,
+                    link: run.style.link.map(|target| {
+                        let uri = target.uri();
+                        let at = links.iter().position(|l| *l == uri).unwrap_or_else(|| {
+                            links.push(uri);
+                            links.len() - 1
+                        });
+                        at as u32
+                    }),
                 })
                 .collect(),
         );
@@ -1049,7 +1084,7 @@ pub fn snapshot(rows: &[StyledRow], cols: usize) -> SnapshotWire {
         cursor: (rows.len().saturating_sub(1), 0),
         lines,
         styles,
-        links: Vec::new(),
+        links,
         modes: ModesWire {
             cursor_visible: false,
             ..ModesWire::default()
@@ -3327,6 +3362,52 @@ mod tests {
             .expect("code run");
         assert_eq!((code.at, code.len), (4, 1));
         assert_eq!(snap.lines[0].chars().nth(code.at), Some('b'));
+    }
+
+    /// `[label](qoop://tab?t=N)` shows its label, underlined, and is a link in the snapshot that
+    /// ctrl+click reads (`hyperlink::link_at`); any other link, and a link in code, stays text.
+    #[test]
+    fn a_link_to_an_agents_tab_shows_its_label_and_is_clickable() {
+        let rows = view(
+            &[agent("ask [crw / Fix lock](qoop://tab?t=83) now")],
+            40,
+            1,
+            0,
+        );
+        assert_eq!(rows[0].text, "ask crw / Fix lock now");
+        let snap = snapshot(&rows, 40);
+        assert_eq!(snap.links, ["qoop://tab?t=83"]);
+        let at = |col| crate::hyperlink::link_at(&snap.lines[0], &snap.styles[0], &snap.links, col);
+        assert_eq!(
+            at(4).as_deref(),
+            Some("qoop://tab?t=83"),
+            "first of the label"
+        );
+        assert_eq!(
+            at(17).as_deref(),
+            Some("qoop://tab?t=83"),
+            "last of the label"
+        );
+        assert_eq!(at(3), None);
+        assert_eq!(at(18), None);
+        let run = rows[0]
+            .runs
+            .iter()
+            .find(|r| r.style.link.is_some())
+            .unwrap();
+        assert_ne!(run.style.attrs & attrs::UNDERLINE, 0, "not colour alone");
+
+        for text in [
+            "[x](qoop://answer?m=k&w=1&t=3&a=5&c=yes)",
+            "[x](qoop://tab?t=1&x=2)",
+            "[x](https://example.com)",
+            "`[x](qoop://tab?t=83)`",
+            "[](qoop://tab?t=83)",
+        ] {
+            let rows = view(&[agent(text)], 60, 1, 0);
+            assert!(snapshot(&rows, 60).links.is_empty(), "{text}");
+            assert_eq!(rows[0].text, text.replace('`', ""), "{text}");
+        }
     }
 
     #[test]

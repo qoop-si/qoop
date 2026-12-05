@@ -388,6 +388,150 @@ fn the_mouse_goes_to_a_program_that_asked_for_it(cx: &mut TestAppContext) {
     assert_eq!(typed(&mut rx), b"\x1b[B\x1b[B\x1b[B", "three arrows down");
 }
 
+/// A link a program wrote (`OSC 8`) to an agent's tab, `qoop://tab?t=N`: Cmd+click on it opens
+/// that tab, even in a program that asked for the mouse; a plain click is still the program's, and
+/// a link to another address opens nothing; one to a tab that is gone, or now holds another
+/// agent, says so; one to a sleeping tab wakes it.
+#[gpui::test]
+fn cmd_click_on_a_tab_link_opens_that_agents_tab(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(1), window, cx)));
+    vcx.run_until_parked();
+    // Every row of the screen is one link; the click lands in the pane's first cells.
+    let linked = |vcx: &mut VisualTestContext, uri: &str| {
+        let uri = uri.to_string();
+        desk.update(vcx, |d, cx| {
+            let term = d.term.as_mut().expect("the session's terminal");
+            let mut screen = crate::session::page_of(vec![" ".repeat(80); 24], 80, 24);
+            screen.modes.mouse_reporting = true;
+            screen.styles = vec![
+                vec![qoop_runtime::daemon::SpanWire {
+                    at: 0,
+                    len: 80,
+                    fg: None,
+                    bg: None,
+                    attrs: 0,
+                    link: Some(0),
+                }];
+                24
+            ];
+            screen.links = vec![uri];
+            term.screen = Some(std::rc::Rc::new(screen));
+            cx.notify();
+        });
+        vcx.run_until_parked();
+    };
+    let near = |vcx: &mut VisualTestContext| {
+        vcx.debug_bounds("pane-1").expect("the pane").origin
+            + gpui::point(gpui::px(12.), gpui::px(12.))
+    };
+    let cmd = gpui::Modifiers {
+        platform: true,
+        ..gpui::Modifiers::none()
+    };
+    let click = |vcx: &mut VisualTestContext, modifiers| {
+        // The pane moves down when the strip above it shows a line.
+        let pane = near(vcx);
+        vcx.simulate_mouse_down(pane, gpui::MouseButton::Left, modifiers);
+        vcx.simulate_mouse_up(pane, gpui::MouseButton::Left, modifiers);
+        vcx.run_until_parked();
+    };
+    linked(&mut vcx, "qoop://tab?t=2");
+    sent(&mut rx);
+    click(&mut vcx, gpui::Modifiers::none());
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.page),
+        Page::Session(1),
+        "a plain click"
+    );
+    assert!(
+        sent(&mut rx).iter().any(|u| matches!(u, Up::Input(1, _))),
+        "is the program's"
+    );
+    click(&mut vcx, cmd);
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.page),
+        Page::Session(2),
+        "Cmd+click opens it"
+    );
+
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(1), window, cx)));
+    vcx.run_until_parked();
+    for uri in ["qoop://answer?m=k&w=1&t=2&a=5&c=yes", "https://qoop.si"] {
+        linked(&mut vcx, uri);
+        let pane = near(&mut vcx);
+        vcx.simulate_mouse_down(pane, gpui::MouseButton::Left, cmd);
+        vcx.simulate_mouse_up(pane, gpui::MouseButton::Left, cmd);
+        vcx.run_until_parked();
+        assert_eq!(
+            desk.read_with(&vcx, |d, _| d.page),
+            Page::Session(1),
+            "{uri}"
+        );
+    }
+    assert!(
+        vcx.debug_bounds("tab-said").is_none(),
+        "other addresses say nothing"
+    );
+
+    // A link to a number no tab has says so, and moves nothing.
+    linked(&mut vcx, "qoop://tab?t=987654");
+    click(&mut vcx, cmd);
+    assert!(
+        vcx.debug_bounds("tab-said").is_some(),
+        "a closed tab says so"
+    );
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(1));
+
+    // Another agent now holds terminal 2: a link that names the old one opens nothing.
+    desk.update(&mut vcx, |d, cx| {
+        let row = d.model.rows.iter_mut().find(|r| r.terminal == 2).unwrap();
+        row.agent_session = Some("ffffffff-1111".to_string());
+        cx.notify();
+    });
+    linked(&mut vcx, "qoop://tab?t=2&s=0a1b2c3d");
+    click(&mut vcx, cmd);
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.page),
+        Page::Session(1),
+        "not another agent's tab"
+    );
+    assert!(vcx.debug_bounds("tab-said").is_some());
+    linked(&mut vcx, "qoop://tab?t=2&s=ffffffff");
+    click(&mut vcx, cmd);
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.page),
+        Page::Session(2),
+        "the agent that is there"
+    );
+
+    // A sleeping tab wakes (one request) and opens.
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(1), window, cx)));
+    desk.update(&mut vcx, |d, cx| {
+        d.model.spaces[0].sleeping = crate::state::tests::sleepy_space(
+            1,
+            "acme-web",
+            &[(99, 99, Some("claude"), "0a1b2c3d-4e5f")],
+        )
+        .sleeping;
+        cx.notify();
+    });
+    linked(&mut vcx, "qoop://tab?t=99&s=0a1b2c3d");
+    sent(&mut rx);
+    click(&mut vcx, cmd);
+    assert!(
+        sent(&mut rx).iter().any(|u| matches!(
+            u,
+            Up::Request(r) if matches!(
+                **r,
+                ControlRequest::WakeWorkspace { workspace: Some(1), terminal: Some(99), .. }
+            )
+        )),
+        "asks the daemon to wake it"
+    );
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(99));
+}
+
 #[gpui::test]
 fn new_work_by_keyboard_empty_enter_sends_nothing_then_starts(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);

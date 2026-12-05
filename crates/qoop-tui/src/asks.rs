@@ -2850,6 +2850,7 @@ mod tests {
 
     fn agent_row(terminal: u32) -> AgentRow {
         AgentRow {
+            space: None,
             command: None,
             clients: Vec::new(),
             menu: None,
