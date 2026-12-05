@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.26.0](https://github.com/qoop-si/qoop/compare/v0.25.1...v0.26.0) (2026-12-05)
+
+
+### New
+
+* name agents by space and name, as links that open their tab ([9fad75b](https://github.com/qoop-si/qoop/commit/9fad75bb12913108784144531233366642dcb33c))
+
+
+### Fixed
+
+* **asks:** putting a wait's card away puts the wait away too ([ffa9d08](https://github.com/qoop-si/qoop/commit/ffa9d08e249f534106f767885d7accfc10fdce17))
+* **inbox:** name a remote agent and its machine on its card ([e449153](https://github.com/qoop-si/qoop/commit/e4491531899b8db8884993c60586de52054e3f98))
+
 ## [0.25.1](https://github.com/qoop-si/qoop/compare/v0.25.0...v0.25.1) (2026-12-03)
 
 
