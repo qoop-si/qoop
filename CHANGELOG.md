@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.27.0](https://github.com/qoop-si/qoop/compare/v0.26.0...v0.27.0) (2026-12-06)
+
+
+### New
+
+* **schedule:** a finished run closes the tab it opened ([5c74917](https://github.com/qoop-si/qoop/commit/5c74917f40ccb5074f359137936ab1b9bfcb57c9))
+
+
+### Fixed
+
+* **parsed:** hide harness bookkeeping records from the chat ([9addfe2](https://github.com/qoop-si/qoop/commit/9addfe22370e143f2a13ce3e1074cc01f4159d11))
+* **parsed:** show a file outside the session by its absolute path ([c9f01c7](https://github.com/qoop-si/qoop/commit/c9f01c7f2381ca1baf45261c3821b8e558373d00))
+
 ## [0.26.0](https://github.com/qoop-si/qoop/compare/v0.25.1...v0.26.0) (2026-12-05)
 
 
