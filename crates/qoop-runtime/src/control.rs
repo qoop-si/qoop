@@ -3045,8 +3045,9 @@ pub struct AgentRow {
     /// The agent's own numbered menu on its screen, while it is blocked on one.
     ///
     /// Screen text, so only on rows sent to a person's connection (a computer, a phone, a
-    /// browser, `qoop attach`): a program's `ListAgents` never carries it, the one exception
-    /// to the rule on `rule`. Answered with `AnswerMenu`. Absent from a daemon that predates it.
+    /// browser, `qoop attach`) and to the phone bridge's watcher (`client::BRIDGE`), which seals
+    /// it for that person's phones: any other program's `ListAgents` never carries it, the one
+    /// exception to the rule on `rule`. Answered with `AnswerMenu`. Absent from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu: Option<AgentMenu>,
     /// The menu just answered from a client: which option, from which kind of connection, so

@@ -146,6 +146,11 @@ pub const REPLACES: &str = "replaces";
 /// Only such a connection opens a preview tunnel or reads a checkout's changes.
 pub const PHONE: &str = "qoro-mobile";
 
+/// The client id the phone bridge's watcher says (private `qoop-bridge`): the one program whose
+/// `ListAgents` rows carry an agent's menu, which it seals for the person's own phones so Apple
+/// and Google never read it.
+pub const BRIDGE: &str = "qoop-bridge";
+
 /// The client id `qoop attach` says: a person at a terminal, not a program typing.
 pub const ATTACH_ID: &str = "qoop-attach";
 
