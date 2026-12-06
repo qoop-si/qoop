@@ -19,17 +19,23 @@ use qoop_history::valid_id;
 /// Any other kind with no row of its own becomes a [`Item::Notice`] naming the kind, so a new
 /// record type shows up instead of vanishing.
 const BOOKKEEPING: &[&str] = &[
+    "additional_tools",
     "agent",
     "ai-title",
     "api-request",
     "api-request-blob",
+    "api-request-route",
     "api-request-shape",
     "artifact-autoreact-ledger",
     "artifact-comment-monitor",
     "atis-latch",
     "bridge-session",
+    "configuration_update",
     "cost-state",
     "custom-title",
+    "data-flow-incomplete",
+    "data-flow-records",
+    "derived-from",
     "encrypted_content",
     "file-history-delta",
     "file-history-snapshot",
@@ -1339,6 +1345,7 @@ const OTHER_FIELDS: &[&str] = &[
     "query",
     "objective",
     "skill",
+    "caption",
 ];
 
 /// The first of `keys` that holds text in a JSON object input.
@@ -2229,6 +2236,9 @@ mod tests {
                 other("web_search_end", serde_json::json!({"query": "x"})),
                 other("token_count", serde_json::json!({"n": 1})),
                 other("fork-context-ref", serde_json::json!({"n": 1})),
+                other("data-flow-records", serde_json::json!({"records": []})),
+                other("api-request-route", serde_json::json!({"provider": "x"})),
+                other("additional_tools", serde_json::json!({"tools": []})),
             ],
         ));
         assert_eq!(
@@ -2430,6 +2440,10 @@ mod tests {
         assert_eq!(
             other(serde_json::json!({"objective": "ship", "n": 1})),
             "ship"
+        );
+        assert_eq!(
+            other(serde_json::json!({"files": ["/a.zip"], "caption": "New pack"})),
+            "New pack"
         );
         assert_eq!(other(serde_json::json!({"n": 1})), "");
         assert_eq!(other(serde_json::json!("freeform")), "");
