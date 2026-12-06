@@ -318,6 +318,9 @@ pub struct Connection {
     /// whether this is the phone: what a usage sample marks for the day (ADR-023).
     runs_in: std::sync::OnceLock<(&'static str, Option<&'static str>)>,
     phone: std::sync::atomic::AtomicBool,
+    /// Whether it is the phone bridge's watcher (`client::BRIDGE`), the one program shown an
+    /// agent's menu: it seals the menu for the person's own phones and nothing else reads it.
+    bridge: std::sync::atomic::AtomicBool,
     /// Whether its hello was answered with a welcome. Until then it is nobody yet.
     welcomed: std::sync::atomic::AtomicBool,
     /// Whether it said it only watches: a daemon with nothing awake leaves with it open.
@@ -469,6 +472,25 @@ impl ConnectionRegistry {
                 let _ = c.runs_in.set(runs_in);
             }
         }
+    }
+
+    fn mark_bridge(&self, client: &ClientId) {
+        for c in self.inner.lock().unwrap().iter() {
+            if &c.client == client {
+                c.bridge.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Whether this connection is shown an agent's menu: a person's (it has a kind), or the
+    /// phone bridge's watcher.
+    fn shown_menus(&self, client: &ClientId) -> bool {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| &c.client == client)
+            .is_some_and(|c| c.kind.get().is_some() || c.bridge.load(Ordering::Relaxed))
     }
 
     fn mark_phone(&self, client: &ClientId) {
@@ -2002,6 +2024,7 @@ impl Daemon {
                 microphone: std::sync::atomic::AtomicBool::new(false),
                 runs_in: std::sync::OnceLock::new(),
                 phone: std::sync::atomic::AtomicBool::new(false),
+                bridge: std::sync::atomic::AtomicBool::new(false),
                 welcomed: std::sync::atomic::AtomicBool::new(false),
                 observer: std::sync::atomic::AtomicBool::new(false),
                 replaces: std::sync::OnceLock::new(),
@@ -2591,6 +2614,11 @@ async fn serve_client(
         );
         connections.mark_interface(&client, microphone, runs_in);
         crate::telemetry::attach(Some(runs_in.0), runs_in.1, false);
+    }
+    if hello.client_id == crate::client::BRIDGE
+        && matches!(outcome, qoop_proto::HandshakeOutcome::Welcome(_))
+    {
+        connections.mark_bridge(&client);
     }
     if hello.client_name == crate::client::PHONE
         && matches!(outcome, qoop_proto::HandshakeOutcome::Welcome(_))
@@ -5234,8 +5262,9 @@ async fn handle_control(
                 _ => None,
             };
             let wanted = |t: &u32| only.as_ref().is_none_or(|o| o.contains(t));
-            // A menu is screen text: only a person's connection is shown one.
-            let person = connections.kind_of(client).is_some();
+            // A menu is screen text: only a person's connection is shown one, and the phone
+            // bridge's watcher, which seals it for that person's phones.
+            let person = connections.shown_menus(client);
             // Titles come out of the agents' own storage: a directory walk, a megabyte of
             // transcript per Claude tab, a database for opencode, on a disk the user
             // chose. All of them at once on the probe pool with a deadline (ADR-011),

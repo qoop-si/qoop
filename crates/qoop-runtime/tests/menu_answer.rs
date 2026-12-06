@@ -152,6 +152,7 @@ async fn a_menu_reaches_a_persons_row_only_and_is_answered_once_while_it_is_ther
     let mut owner = d.attach("owner").await;
     let mut ui = d.attach(qoop_proto::INTERFACE_ID).await;
     let mut program = d.attach("qoop-agents").await;
+    let mut bridge = d.attach(qoop_runtime::client::BRIDGE).await;
 
     owner
         .input_to(terminal, format!("'{}'\n", aider.display()).as_bytes())
@@ -185,6 +186,8 @@ async fn a_menu_reaches_a_persons_row_only_and_is_answered_once_while_it_is_ther
         !json.contains("\"menu\":"),
         "a program's row carries a menu: {json}"
     );
+    // The phone bridge's watcher is the one program shown it: it seals it for the phones.
+    assert_eq!(row(&mut bridge, terminal).await.menu.as_ref(), Some(&shown));
 
     // Another conversation in the tab: refused.
     let other = answer(
