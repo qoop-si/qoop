@@ -42,7 +42,7 @@ tempfile = "3"
 rusqlite = { version = "0.32", features = ["bundled"] }
 toml = "0.8"
 toml_edit = "0.22"
-agentparse = { git = "https://github.com/qoop-si/agentparse", rev = "76670fbae830aa137f0c757fde97ee460908b0dc" }
+agentparse = { git = "https://github.com/qoop-si/agentparse", rev = "67df039ec013c4d05d9693b174b100004e410925" }
 
 [profile.release]
 debug = 1

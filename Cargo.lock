@@ -80,7 +80,7 @@ dependencies = [
 [[package]]
 name = "agentparse"
 version = "0.1.0"
-source = "git+https://github.com/qoop-si/agentparse?rev=76670fbae830aa137f0c757fde97ee460908b0dc#76670fbae830aa137f0c757fde97ee460908b0dc"
+source = "git+https://github.com/qoop-si/agentparse?rev=67df039ec013c4d05d9693b174b100004e410925#67df039ec013c4d05d9693b174b100004e410925"
 dependencies = [
  "rusqlite",
  "ruzstd",
