@@ -24,7 +24,7 @@
 //! run is going the loop looks at least once a minute, and at once when that tab's row says a
 //! turn ended or the tab is gone.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -782,7 +782,10 @@ pub(crate) async fn start(
     // Subscribed before the look, so a write that lands during it is not missed.
     let mut news = connections.subscribe_schedules();
     let mut rows = agents.subscribe();
-    let (mut wait, mut going) = look(&books, &connections, &terminals, &agents).await;
+    // The runs that look finished: carried from look to look.
+    let mut finished = BTreeMap::new();
+    let (mut wait, mut going) =
+        look(&books, &connections, &terminals, &agents, &mut finished).await;
     books.schedules.set_going(going.len());
     tokio::spawn(async move {
         loop {
@@ -814,7 +817,7 @@ pub(crate) async fn start(
                     },
                 }
             }
-            (wait, going) = look(&books, &connections, &terminals, &agents).await;
+            (wait, going) = look(&books, &connections, &terminals, &agents, &mut finished).await;
             books.schedules.set_going(going.len());
         }
     });
@@ -830,20 +833,79 @@ async fn until(wait: Option<Duration>) {
 
 /// One look at every schedule: claim what is due and start its run, and end the runs that
 /// ended. Answers how long to sleep before the next look, or none to park until a write, and
-/// the tabs of the runs still going.
+/// the tabs of the runs still going. `finished` is carried from look to look ([`end_runs`]).
 async fn look(
     books: &Bookkeeping,
     connections: &Arc<ConnectionRegistry>,
     terminals: &TerminalRegistry,
     agents: &Arc<AgentRegistry>,
+    finished: &mut BTreeMap<u32, Finished>,
 ) -> (Option<Duration>, BTreeSet<u32>) {
-    let going = end_runs(books, connections, terminals, agents).await;
+    let going = end_runs(books, connections, terminals, agents, finished).await;
     let wait = claim_due(books, connections, agents, crate::awake::cannot_hold()).await;
-    // A run going is looked at again within a minute, whatever the schedules wait for.
+    // A run going is looked at again within a minute, whatever the schedules wait for, and one
+    // that looks finished once it has stayed so long enough.
     if going.is_empty() || books.stopping.load(Ordering::SeqCst) {
         return (wait, going);
     }
-    (Some(wait.map_or(LOOK_EVERY, |w| w.min(LOOK_EVERY))), going)
+    let most = if finished.is_empty() {
+        LOOK_EVERY
+    } else {
+        settle()
+    };
+    (Some(wait.map_or(most, |w| w.min(most))), going)
+}
+
+/// How long a run must look finished (its turn ended, nothing in the background) before it is
+/// `done`: a sub-agent or shell that ends wakes its agent into a new turn a moment later, and
+/// a run ended in between would keep a message from the middle as its report. A test sets its
+/// own in [`SETTLE_ENV`].
+const SETTLE: Duration = Duration::from_secs(15);
+
+/// The environment variable a test shortens [`SETTLE`] with, in seconds.
+const SETTLE_ENV: &str = "QOOP_RUN_SETTLE_SECS";
+
+/// [`SETTLE`], or what [`SETTLE_ENV`] says.
+fn settle() -> Duration {
+    static WAIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| {
+        crate::legacy::var(SETTLE_ENV)
+            .ok()
+            .and_then(|v| v.trim().parse().ok())
+            .map_or(SETTLE, Duration::from_secs)
+    })
+}
+
+/// How long after its turn ended a run whose background work never ends is `done` anyway, so
+/// a server it left running does not hold back every later slot. Its tab stays open.
+const BACKGROUND_MOST: i64 = 2 * 3600;
+
+/// A run's tab that looks finished: its turn ended (`stop`, as [`AgentRegistry::stop_of`] says
+/// it) and nothing runs in the background, since `since`; `said` is its newest message then,
+/// the report of a run whose agent quits before it settles, when it can no longer be read.
+#[derive(Clone, Debug, PartialEq)]
+struct Finished {
+    stop: String,
+    since: i64,
+    said: Option<String>,
+}
+
+/// How long `tab` has looked finished on the turn end `stop`, kept in `finished`: a new turn end
+/// starts the count again (and its message is read again).
+fn finished_for(finished: &mut BTreeMap<u32, Finished>, tab: u32, stop: String, now: i64) -> i64 {
+    let seen = finished.entry(tab).or_insert_with(|| Finished {
+        stop: stop.clone(),
+        since: now,
+        said: None,
+    });
+    if seen.stop != stop {
+        *seen = Finished {
+            stop,
+            since: now,
+            said: None,
+        };
+    }
+    now - seen.since
 }
 
 /// When the turn of the agent in `tab` last ended, in unix seconds, while no work came after.
@@ -874,12 +936,25 @@ fn agent_quit(agents: &AgentRegistry, tab: u32) -> bool {
     })
 }
 
-/// How a run whose tab is still open ends now, if it does: it reads failed, its turn ended
-/// after it started, or else its agent quit `age` seconds into it, past [`QUIT_GRACE`].
-fn run_end(failed: bool, turn_ended: bool, quit: bool, age: i64) -> Option<&'static str> {
+/// How a run whose tab is still open ends now, if it does: it reads failed; its turn ended
+/// `ended_for` seconds ago (none: not since it started) with no `background` work left
+/// (sub-agents, shells, monitors: an agent idle while they run is not finished, and its newest
+/// message is not its report yet) and it has looked so for `looked` seconds, [`SETTLE`]; its
+/// turn ended past [`BACKGROUND_MOST`] ago whatever still runs; its agent quit after it looked
+/// finished (`quit` and `was_finished`: an agent that exits once it is done); or else its agent
+/// quit `age` seconds into it, past [`QUIT_GRACE`].
+fn run_end(
+    failed: bool,
+    ended_for: Option<i64>,
+    background: usize,
+    looked: i64,
+    (quit, was_finished): (bool, bool),
+    age: i64,
+) -> Option<&'static str> {
+    let settled = background == 0 && looked >= settle().as_secs() as i64;
     if failed {
         Some("failed")
-    } else if turn_ended {
+    } else if ended_for.is_some_and(|f| settled || f > BACKGROUND_MOST) || (quit && was_finished) {
         Some("done")
     } else if quit && age > QUIT_GRACE {
         Some("gone")
@@ -893,14 +968,19 @@ fn run_end(failed: bool, turn_ended: bool, quit: bool, age: i64) -> Option<&'sta
 /// after it started (`gone`). A failed run left open would skip every later slot of its
 /// schedule until someone closed its tab; so would a run whose agent the owner quit in a tab
 /// that stays open, as a long-lived agent a schedule sends its runs to does. Answers the tabs
-/// of the runs still going.
+/// of the runs still going. `finished` holds each run's tab that looks finished
+/// ([`Finished`]); it keeps only the tabs that still do.
 async fn end_runs(
     books: &Bookkeeping,
     connections: &Arc<ConnectionRegistry>,
     terminals: &TerminalRegistry,
     agents: &Arc<AgentRegistry>,
+    finished: &mut BTreeMap<u32, Finished>,
 ) -> BTreeSet<u32> {
     let mut going = BTreeSet::new();
+    let mut still = BTreeMap::new();
+    // The turn end each run that ended now ended on, for its close.
+    let mut stops = BTreeMap::new();
     let open = match books.store.run(|s| s.open_runs()).await {
         Ok(open) => open,
         Err(e) => {
@@ -918,18 +998,41 @@ async fn end_runs(
             None => ("gone", None),
             Some(tab) => {
                 let failed = reads_failed(agents, tab);
-                let turn_ended = turn_end(agents, tab).is_some_and(|at| at >= run.started_at);
+                let at = now();
+                let ended_for = turn_end(agents, tab)
+                    .filter(|end| *end >= run.started_at)
+                    .map(|end| at - end);
                 let quit = agent_quit(agents, tab);
-                let Some(outcome) = run_end(failed, turn_ended, quit, now() - run.started_at)
+                let background = agents.background_of(tab).0;
+                // What it looked like at the last look: an agent that quit since has no turn end.
+                let before = finished.get(&tab).cloned();
+                let looked = match agents.stop_of(tab) {
+                    Some(stop) if ended_for.is_some() && background == 0 => {
+                        let since = finished_for(finished, tab, stop, at);
+                        if let Some(seen) = finished.get_mut(&tab)
+                            && seen.said.is_none()
+                        {
+                            seen.said = crate::messages::last_said(terminals, agents, tab).await;
+                        }
+                        still.insert(tab, finished[&tab].clone());
+                        since
+                    }
+                    _ => 0,
+                };
+                let age = at - run.started_at;
+                let quit = (quit, before.is_some());
+                let Some(outcome) = run_end(failed, ended_for, background, looked, quit, age)
                 else {
                     going.insert(tab);
                     continue;
                 };
+                stops.insert(tab, still.remove(&tab).map(|seen| seen.stop));
                 let said = if outcome == "gone" {
                     None
                 } else {
                     crate::messages::last_said(terminals, agents, tab)
                         .await
+                        .or(before.and_then(|seen| seen.said))
                         .map(|text| cut(text, RUN_SUMMARY_MOST))
                 };
                 (outcome, said)
@@ -941,7 +1044,14 @@ async fn end_runs(
             .run(move |s| s.end_run(id, at, outcome, summary.as_deref()))
             .await
         {
-            Ok(true) => ended = true,
+            Ok(true) => {
+                ended = true;
+                if let (Some(tab), "done") = (tab, outcome)
+                    && let Some(Some(stop)) = stops.remove(&tab)
+                {
+                    close_later(books, agents, run.schedule, tab, stop);
+                }
+            }
             Ok(false) => {}
             Err(e) => crate::say!("qoopd: schedules: {}", why(e)),
         }
@@ -949,7 +1059,132 @@ async fn end_runs(
     if ended {
         connections.schedules_changed();
     }
+    *finished = still;
     going
+}
+
+/// How long a finished run's own tab stays open before it closes by itself: time to see it
+/// end, and for a question its last turn asked to reach the inbox.
+const CLOSE_GRACE: Duration = Duration::from_secs(60);
+
+/// How long the close of a finished run's tab may take.
+const CLOSE_PATIENCE: Duration = Duration::from_secs(30);
+
+/// After [`CLOSE_GRACE`], close the tab `tab` a `done` run of `schedule` opened on the turn end
+/// `stop`, if it is still as the run left it and nothing in it waits on the owner ([`closes`]). Its run keeps its
+/// summary and task, so the Schedules report reads in full without it. A daemon that restarts
+/// within the grace leaves the tab open.
+fn close_later(
+    books: &Bookkeeping,
+    agents: &Arc<AgentRegistry>,
+    schedule: i64,
+    tab: u32,
+    stop: String,
+) {
+    let Some(agent) = agents.agent(tab) else {
+        return;
+    };
+    let generation = agent.belief.generation.0;
+    let (books, agents) = (books.clone(), agents.clone());
+    tokio::spawn(async move {
+        tokio::time::sleep(CLOSE_GRACE).await;
+        let read = books
+            .store
+            .run(move |s| {
+                let target = s.schedule(schedule)?.map(|row| row.trigger.target);
+                let asking = s.open_ask_terminals()?.contains(&i64::from(tab));
+                let tasks = crate::tasks::refs(s.open_tasks()?, &s.linked_steps()?);
+                Ok((target, asking, tasks.get(&tab).map(|t| t.stage.clone())))
+            })
+            .await;
+        let (target, asking, stage) = match read {
+            Ok(read) => read,
+            Err(e) => return crate::say!("qoopd: schedules: {}", why(e)),
+        };
+        // A finish someone looked at is one he may be reading, or typing an answer to.
+        let same = agents
+            .agent(tab)
+            .is_some_and(|a| a.belief.generation.0 == generation)
+            && agents.stop_of(tab).as_ref() == Some(&stop)
+            && agents.unseen_stop(tab)
+            && !reads_failed(&agents, tab);
+        // Its last turn asked him something (the turn end's own reading, kept only then): a
+        // card is made for it only when the tab has a task, and the question waits either way.
+        let asked = agents.said(tab).is_some();
+        let waits = crate::tasks::waits_on_owner(
+            asking || asked,
+            stage.as_deref(),
+            agents.is_put_away(tab),
+        );
+        let background = agents.background_of(tab).0;
+        if !closes(target, same, background, waits) || books.stopping.load(Ordering::SeqCst) {
+            return;
+        }
+        if let Err(reason) = close_tab(&books, tab, generation).await {
+            crate::say!("qoopd: schedules: could not close the finished run's tab {tab}: {reason}");
+        }
+    });
+}
+
+/// Whether a `done` run's own tab closes now: its schedule is still there and sends its runs to
+/// no named tab (`target`, a long-lived agent's, is never closed), the agent is the one that
+/// finished, has not worked or failed since and nobody looked at its finish (`same`), nothing
+/// runs in the background, and
+/// nothing in it waits on the owner (`waits`: an open question, a last turn that asked him
+/// something, a task waiting on a human).
+fn closes(target: Option<Option<String>>, same: bool, background: usize, waits: bool) -> bool {
+    matches!(target, Some(None)) && same && background == 0 && !waits
+}
+
+/// Close `tab` as `qoop close <tab> --generation <g>` does, through the daemon's own binary as a
+/// run is started: the close then goes the way every other close goes (the space's lock, the
+/// ledger, the teardown), and is refused if another process took the tab since.
+async fn close_tab(books: &Bookkeeping, tab: u32, generation: u64) -> Result<(), String> {
+    let exe = own_exe(books).ok_or("this daemon does not know its own binary")?;
+    let mut child = crate::blocking::run_on(crate::blocking::Pool::Lifecycle, move || {
+        let mut command = std::process::Command::new(&exe);
+        command
+            .args([
+                "close",
+                &tab.to_string(),
+                "--generation",
+                &generation.to_string(),
+            ])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        // Nothing of a terminal's or of qass's: the close is the owner's, as his run was.
+        for name in [
+            "QOOP_TERMINAL",
+            "QOOP_TOKEN",
+            "QORO_TERMINAL",
+            "QORO_TOKEN",
+            "QOOP_FROM_QASS",
+        ] {
+            command.env_remove(name);
+        }
+        command.spawn().map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let stderr = child.stderr.take();
+    let Err(ended) = waited(child, CLOSE_PATIENCE).await else {
+        return Ok(());
+    };
+    // Its last words say why (a refusal is one line): read once it has ended.
+    let said = crate::blocking::run_on(crate::blocking::Pool::Lifecycle, move || {
+        let mut said = String::new();
+        if let Some(mut stderr) = stderr {
+            let _ = std::io::Read::read_to_string(&mut stderr, &mut said);
+        }
+        said
+    })
+    .await
+    .unwrap_or_default();
+    Err(match said.trim() {
+        "" => format!("qoop close {ended}"),
+        said => format!("qoop close {ended}: {said}"),
+    })
 }
 
 /// `text` cut to at most `most` bytes, on a character's edge.
@@ -1344,20 +1579,28 @@ async fn run_child(
             let _ = stdin.write_all(seen.as_bytes());
         });
     }
-    let deadline = tokio::time::Instant::now() + RUN_PATIENCE;
+    waited(child, RUN_PATIENCE)
+        .await
+        .map_err(|e| format!("the run {e}"))
+}
+
+/// Wait for `child`, polling, so that no thread is held; killed past `patience`. A failure
+/// is said as what the child did: `ended with exit status: 1`.
+async fn waited(mut child: std::process::Child, patience: Duration) -> Result<(), String> {
+    let deadline = tokio::time::Instant::now() + patience;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
-            Ok(Some(status)) => return Err(format!("the run ended with {status}")),
+            Ok(Some(status)) => return Err(format!("ended with {status}")),
             Ok(None) if tokio::time::Instant::now() < deadline => {
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
             Ok(None) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err("the run did not finish in time".into());
+                return Err("did not finish in time".into());
             }
-            Err(e) => return Err(format!("the run could not be waited for: {e}")),
+            Err(e) => return Err(format!("could not be waited for: {e}")),
         }
     }
 }
@@ -1717,18 +1960,129 @@ mod tests {
     /// only past the grace a new run's agent has to start.
     #[test]
     fn a_run_whose_agent_quit_ends_gone_only_past_the_grace() {
-        assert_eq!(run_end(false, false, true, QUIT_GRACE + 1), Some("gone"));
+        let settled = settle().as_secs() as i64;
         assert_eq!(
-            run_end(false, false, true, 30),
+            run_end(false, None, 0, 0, (true, false), QUIT_GRACE + 1),
+            Some("gone")
+        );
+        assert_eq!(
+            run_end(false, None, 0, 0, (true, false), 30),
             None,
             "its agent may be starting"
         );
-        assert_eq!(run_end(false, false, false, 600), None, "still working");
         assert_eq!(
-            run_end(false, true, true, 600),
+            run_end(false, None, 0, 0, (false, false), 600),
+            None,
+            "still working"
+        );
+        assert_eq!(
+            run_end(false, Some(20), 0, settled, (true, false), 600),
             Some("done"),
             "a turn end wins"
         );
-        assert_eq!(run_end(true, false, true, 600), Some("failed"));
+        assert_eq!(
+            run_end(true, None, 0, 0, (true, false), 600),
+            Some("failed")
+        );
+    }
+
+    /// An agent idle while its sub-agents or shells still run has not finished, nor one that
+    /// has looked finished for only a moment (a sub-agent's end wakes it into a new turn): its
+    /// run ends once it stayed so, and its report is the message it ended on. Background work
+    /// that never ends holds it only so long.
+    #[test]
+    fn a_run_is_done_once_its_turn_ended_and_nothing_runs_on_for_a_while() {
+        let settled = settle().as_secs() as i64;
+        assert_eq!(run_end(false, Some(600), 2, 0, (false, false), 900), None);
+        assert_eq!(
+            run_end(false, Some(20), 0, 3, (false, false), 900),
+            None,
+            "settling"
+        );
+        assert_eq!(
+            run_end(false, Some(20), 0, settled, (false, false), 900),
+            Some("done")
+        );
+        assert_eq!(
+            run_end(false, Some(BACKGROUND_MOST + 1), 1, 0, (false, false), 9000),
+            Some("done"),
+            "a server left running holds the run back only so long"
+        );
+        assert_eq!(
+            run_end(true, Some(20), 2, 0, (false, false), 900),
+            Some("failed"),
+            "a failure ends it whatever runs on"
+        );
+        assert_eq!(
+            run_end(false, None, 0, 0, (true, true), 30),
+            Some("done"),
+            "an agent that exits once it looked finished is done, not gone"
+        );
+    }
+
+    /// How long a tab has looked finished counts from the first look that saw its turn end, and
+    /// again from a new turn end.
+    #[test]
+    fn looking_finished_counts_from_the_turn_end_first_seen() {
+        let mut seen = BTreeMap::new();
+        assert_eq!(finished_for(&mut seen, 7, "100.1".into(), 110), 0);
+        seen.get_mut(&7).unwrap().said = Some("all green".into());
+        assert_eq!(finished_for(&mut seen, 7, "100.1".into(), 130), 20);
+        assert_eq!(
+            seen[&7].said.as_deref(),
+            Some("all green"),
+            "kept while it holds"
+        );
+        assert_eq!(
+            finished_for(&mut seen, 7, "140.1".into(), 150),
+            0,
+            "a new turn end"
+        );
+        assert_eq!(seen[&7].said, None, "read again for the new turn end");
+        assert_eq!(finished_for(&mut seen, 7, "140.1".into(), 160), 10);
+    }
+
+    /// A finished run's own tab closes only when nothing keeps it: a tab its schedule names, a
+    /// schedule gone, an agent that moved on or was looked at, work in the background, or
+    /// anything waiting on the owner each keeps it open.
+    #[test]
+    fn a_finished_runs_tab_closes_only_when_nothing_keeps_it() {
+        assert!(closes(Some(None), true, 0, false));
+        assert!(
+            !closes(Some(Some("triage".into())), true, 0, false),
+            "a named tab"
+        );
+        assert!(
+            !closes(None, true, 0, false),
+            "its schedule is gone, and its report with it"
+        );
+        assert!(
+            !closes(Some(None), false, 0, false),
+            "it worked, failed or was looked at since"
+        );
+        assert!(
+            !closes(Some(None), true, 1, false),
+            "something runs in the background"
+        );
+        assert!(!closes(Some(None), true, 0, true), "it waits on the owner");
+    }
+
+    /// A tab waits on the owner with a question open for it, or a task waiting on a human that he
+    /// has not put away.
+    #[test]
+    fn a_tab_waits_on_the_owner_for_a_question_or_a_waiting_task() {
+        use crate::tasks::waits_on_owner;
+        assert!(waits_on_owner(true, None, false));
+        assert!(waits_on_owner(false, Some("waiting-human"), false));
+        assert!(
+            !waits_on_owner(false, Some("waiting-human"), true),
+            "put away"
+        );
+        assert!(
+            waits_on_owner(true, Some("waiting-human"), true),
+            "a question is never put away so"
+        );
+        assert!(!waits_on_owner(false, Some("verifying"), false));
+        assert!(!waits_on_owner(false, None, false));
     }
 }

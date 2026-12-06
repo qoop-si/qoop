@@ -39,6 +39,8 @@ impl Stack {
     fn command(&self) -> std::process::Command {
         let mut cmd = qoop_testkit::sandboxed(env!("CARGO_BIN_EXE_qoop"));
         cmd.env("QOOP_RUNTIME_DIR", self.dir.path())
+            // A scheduled run is done 1 second after it looks finished, not 15.
+            .env("QOOP_RUN_SETTLE_SECS", "1")
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .env("XDG_DATA_HOME", self.dir.path().join("data"))
             .env("SHELL", "/bin/sh")

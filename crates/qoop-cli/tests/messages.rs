@@ -35,6 +35,8 @@ impl Daemon {
         let child = qoop_testkit::sandboxed(QOOP)
             .arg("daemon")
             .env("QOOP_RUNTIME_DIR", dir.path())
+            // A scheduled run is done 1 second after it looks finished, not 15.
+            .env("QOOP_RUN_SETTLE_SECS", "1")
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
             .env("SHELL", "/bin/sh")
             .stdout(Stdio::null())

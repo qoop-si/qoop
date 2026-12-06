@@ -22,6 +22,8 @@ qoop schedule add <name> (--cron "<m h dom mon dow>" | --at <HH:MM | YYYY-MM-DD 
   `goals.md` line, no count against the cap of Spawning. Never write to it unless they ask; a
   question from it is a card like any other. A tab named by a row's `to` (see Triggers) keeps the
   standing it had: your own worker stays yours, the owner's stays theirs; the schedule only types into it.
+- A run done with nothing waiting on the owner closes its own tab a minute later; do not close it
+  yourself, and do not keep it open to read it. What it said is in `qoop schedule runs <name>`.
 - A remote: `"<this skill's dir>/on.sh" ubox schedule add ...` sets it on that machine's clock.
 - A schedule fires only while qoop runs on that Mac. A missed run gets one catch-up when qoop is
   back: within 7 days for a repeat, within 24 hours for a single run.

@@ -14,13 +14,16 @@
 //! first run in the form is the only local guess, worked out on the local clock the way the
 //! daemon will, and it is shown as a guess.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
-use qoop_runtime::control::{ControlRequest, ControlResponse, ScheduleInfo, ScheduleOp};
-use qoop_runtime::schedule::{Cron, Naive, Zone, next_slot, parse_at, system_zone};
+use qoop_runtime::control::{
+    ControlRequest, ControlResponse, ScheduleInfo, ScheduleOp, ScheduleRun,
+};
+use qoop_runtime::schedule::{Cron, Naive, Zone, next_slot, parse_at, run_words, system_zone};
 
-use crate::asks::cut_dots;
+use crate::asks::{cut_dots, wrap_whole};
 use crate::keys;
 use crate::qass_screen::{Seg, bold, edge, ink, line, seg};
 use crate::theme::{self, Role};
@@ -32,6 +35,11 @@ const NOTICE: Duration = Duration::from_secs(6);
 /// The id of the request that reads the list, and the prefix of the ones that write it.
 pub const READ_ID: &str = "schedules-read";
 pub const WRITE_ID: &str = "schedules-write";
+/// The read of a run's report, then the schedule's id.
+pub const REPORT_ID: &str = "schedules-report";
+/// How many of the newest runs that read asks for, to find the one that opened the last tab
+/// past the skips written since.
+const REPORT_RUNS: u32 = 10;
 
 /// The rows the form needs besides its chips: both edges, the time, the agent, the folder, the
 /// prompt, the first run and the key line.
@@ -467,6 +475,8 @@ pub struct Pane {
     pub raised: bool,
     /// The form, while one is open.
     pub form: Option<Form>,
+    /// A run's report, shown in place of the list while it is open.
+    report: Option<Report>,
     selected: usize,
     /// The schedule a `x` asked to remove, waiting for its `Y`.
     confirm: Option<i64>,
@@ -483,6 +493,22 @@ pub struct Pane {
     notice_until: Option<Instant>,
     /// The zone every time here is read in: the machine's, and a test's own.
     pub zone: Zone,
+}
+
+/// A run's report as the panel shows it: read when its tab has closed.
+struct Report {
+    /// The schedule's name, the panel's title meanwhile.
+    name: String,
+    /// The id of the read that answers it.
+    asked: String,
+    /// The tab the last run opened: its run is the report.
+    tab: Option<i64>,
+    /// The newest run once read; `Some(None)` is a schedule with no run to show.
+    run: Option<Option<ScheduleRun>>,
+    /// The first row of its words on screen.
+    top: usize,
+    /// The furthest `top` the last drawing had words for, so a scroll stops at the end.
+    most: Cell<usize>,
 }
 
 impl std::fmt::Debug for Pane {
@@ -512,6 +538,7 @@ impl Pane {
             stale: true,
             raised: false,
             form: None,
+            report: None,
             selected: 0,
             confirm: None,
             pick: None,
@@ -539,6 +566,9 @@ impl Pane {
         }
         if self.form.is_some() {
             return FORM_FIXED + chip_rows(cols.saturating_sub(4 + LABEL));
+        }
+        if self.report.is_some() {
+            return UNDER_MAX_ROWS;
         }
         let body: usize = self
             .list
@@ -594,6 +624,23 @@ impl Pane {
         match response {
             ControlResponse::Schedules { id, schedules } if id == READ_ID => {
                 self.take(schedules.clone());
+                true
+            }
+            ControlResponse::ScheduleRuns { id, runs }
+                if self.report.as_ref().is_some_and(|r| r.asked == *id) =>
+            {
+                if let Some(report) = &mut self.report {
+                    // The run that opened the tab, not a skip written since.
+                    let opened = runs.iter().find(|r| r.terminal == report.tab);
+                    report.run = Some(opened.or(runs.first()).cloned());
+                }
+                true
+            }
+            ControlResponse::Failed { id, reason }
+                if self.report.as_ref().is_some_and(|r| r.asked == *id) =>
+            {
+                self.report = None;
+                self.say(format!("its report could not be read: {reason}"));
                 true
             }
             ControlResponse::ScheduleWritten { id, schedule } if self.sent.contains_key(id) => {
@@ -664,6 +711,7 @@ impl Pane {
     pub fn release(&mut self) {
         self.focus = false;
         self.confirm = None;
+        self.report = None;
         if self.list.is_empty() {
             self.raised = false;
         }
@@ -683,6 +731,39 @@ impl Pane {
         self.notice = None;
         self.notice_until = None;
         id
+    }
+
+    /// Show the newest run's report of the schedule with the pick, in place of the list: what
+    /// Enter opens when the tab that run opened has closed, as a finished run's does by itself.
+    pub fn open_report(&mut self) {
+        let Some((schedule, name, tab)) = self
+            .picked()
+            .map(|s| (s.id, s.name.clone(), s.last_terminal))
+        else {
+            return;
+        };
+        let asked = format!("{REPORT_ID}-{schedule}");
+        self.outbox.push(ControlRequest::ScheduleRuns {
+            id: asked.clone(),
+            schedule,
+            before: None,
+            limit: REPORT_RUNS,
+        });
+        self.report = Some(Report {
+            name,
+            asked,
+            tab,
+            run: None,
+            top: 0,
+            most: Cell::new(0),
+        });
+        self.notice = None;
+        self.notice_until = None;
+    }
+
+    /// Whether a run's report is open in place of the list.
+    pub fn report_open(&self) -> bool {
+        self.report.is_some()
     }
 
     /// Open the form for `folder`, with the agents the owner's config and qass's pick say.
@@ -746,6 +827,20 @@ impl Pane {
         for key in keys_of(bytes) {
             let did = if self.form.is_some() {
                 self.form_key(key)
+            } else if let Some(report) = &mut self.report {
+                match key {
+                    Key::Down | Key::Char('j') => {
+                        report.top = (report.top + 1).min(report.most.get())
+                    }
+                    Key::Up | Key::Char('k') => report.top = report.top.saturating_sub(1),
+                    Key::Esc | Key::Enter | Key::Char('q') => self.report = None,
+                    Key::Tab => {
+                        self.report = None;
+                        return Out::Back;
+                    }
+                    _ => {}
+                }
+                Out::Stay
             } else {
                 self.list_key(key)
             };
@@ -1112,6 +1207,12 @@ fn bottom_line(pane: &Pane, cw: usize) -> Vec<Seg> {
     }
     let words = if pane.form.is_some() {
         "tab next  \u{2190}\u{2192} pick  enter save  esc cancel"
+    } else if let Some(report) = &pane.report {
+        if report.most.get() > 0 {
+            "j k scroll  esc back"
+        } else {
+            "esc back"
+        }
     } else if pane.focus {
         "j k move  enter open  space pause  r run  x remove  + new"
     } else {
@@ -1157,12 +1258,12 @@ pub fn view(pane: &Pane, ctx: &Ctx, cols: usize, rows: usize) -> View {
     let blank = || wrap(&[]);
     let mut targets = Vec::new();
 
-    let title = if pane.form.is_some() {
-        "new schedule"
-    } else {
-        "schedules"
+    let title = match (&pane.form, &pane.report) {
+        (Some(_), _) => "new schedule",
+        (None, Some(report)) => report.name.as_str(),
+        (None, None) => "schedules",
     };
-    let tag = (pane.form.is_none()).then_some("+ add");
+    let tag = (pane.form.is_none() && pane.report.is_none()).then_some("+ add");
     // Where the tag is, when the edge keeps it: before the last corner and a rule cell.
     let tag_w = tag.map_or(0, |t| 3 + width::width(t));
     let title_w = 3 + width::width(title);
@@ -1181,6 +1282,12 @@ pub fn view(pane: &Pane, ctx: &Ctx, cols: usize, rows: usize) -> View {
 
     if let Some(form) = &pane.form {
         form_rows(form, ctx, cw, &wrap, &mut body, &mut targets);
+    } else if let Some(report) = &pane.report {
+        body.extend(
+            report_rows(report, ctx, cw, content)
+                .iter()
+                .map(|r| wrap(r)),
+        );
     } else if pane.unsupported {
         body.push(wrap(&[seg(Role::Detail, "restart qoop for schedules")]));
     } else if !pane.loaded {
@@ -1234,6 +1341,48 @@ pub fn view(pane: &Pane, ctx: &Ctx, cols: usize, rows: usize) -> View {
     // A target below the clipped rows is no target.
     targets.retain(|t| t.row <= content);
     View { rows: out, targets }
+}
+
+/// A run's report in `content` rows: when it ran and what became of it, then its last message
+/// wrapped whole, its own lines kept, scrolled to `top`; the first row stays put.
+fn report_rows(report: &Report, ctx: &Ctx, cw: usize, content: usize) -> Vec<Vec<Seg>> {
+    let run = match &report.run {
+        None => return vec![vec![seg(Role::FaintText, "reading its last run")]],
+        Some(None) => return vec![vec![seg(Role::Detail, "It has no run to show.")]],
+        Some(Some(run)) => run,
+    };
+    let role = match run.outcome.as_deref() {
+        Some("done") => Role::Done,
+        Some("failed") => Role::FailedText,
+        _ => Role::Detail,
+    };
+    let head = vec![
+        seg(Role::Detail, moment(run.started_at, ctx.now_unix, ctx.zone)),
+        seg(role, format!("  {}", run_words(run, ctx.now_unix))),
+    ];
+    let said = run.summary.as_deref().unwrap_or(match run.ended_at {
+        None => "It has not finished.",
+        Some(_) => "It left no message.",
+    });
+    let words: Vec<String> = said
+        .lines()
+        .flat_map(|line| match line.trim() {
+            "" => vec![String::new()],
+            _ => wrap_whole(line, cw),
+        })
+        .collect();
+    let room = content.saturating_sub(1);
+    report.most.set(words.len().saturating_sub(room));
+    let top = report.top.min(report.most.get());
+    std::iter::once(head)
+        .chain(
+            words
+                .into_iter()
+                .skip(top)
+                .take(room)
+                .map(|w| vec![seg(Role::Text, w)]),
+        )
+        .collect()
 }
 
 /// The form's rows: the chips (wrapped to the width), the time, the agent, the folder, the
@@ -1869,6 +2018,93 @@ mod tests {
         p.focus = true;
         p.release();
         assert!(!p.shown());
+    }
+
+    /// A run whose tab has closed (a finished one closes it by itself) still has its report:
+    /// the panel reads it and shows it in place of the list, its own lines kept and scrolled,
+    /// and Esc goes back to the list.
+    #[test]
+    fn a_run_whose_tab_closed_shows_its_report_in_the_panel() {
+        let mut ran = info(7, "nightly");
+        ran.last_terminal = Some(12);
+        let mut p = pane(vec![ran]);
+        p.focus = true;
+        p.open_report();
+        let (sends, _) = p.tick(Instant::now());
+        let asked = match sends.as_slice() {
+            [
+                ControlRequest::ScheduleRuns {
+                    id, schedule: 7, ..
+                },
+            ] => id.clone(),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(p.rows_wanted(60), UNDER_MAX_ROWS);
+        assert!(
+            painted(&p, 60, UNDER_MAX_ROWS)
+                .join("\n")
+                .contains("reading its last run")
+        );
+        let summary = (1..=12)
+            .map(|n| format!("line {n}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let run = ScheduleRun {
+            id: 1,
+            schedule: 7,
+            slot: at(3, 0),
+            started_at: at(3, 0),
+            terminal: Some(12),
+            task: None,
+            result: "started".into(),
+            ended_at: Some(at(3, 12)),
+            outcome: Some("done".into()),
+            summary: Some(summary),
+        };
+        let skip = ScheduleRun {
+            id: 2,
+            started_at: at(4, 0),
+            terminal: None,
+            result: "skipped: last run still working".into(),
+            outcome: Some("skipped".into()),
+            summary: None,
+            ..run.clone()
+        };
+        assert!(p.answered(&ControlResponse::ScheduleRuns {
+            id: asked,
+            runs: vec![skip, run],
+        }));
+        let text = painted(&p, 60, UNDER_MAX_ROWS).join("\n");
+        assert!(text.contains("nightly"), "{text}");
+        assert!(text.contains("done in 12m"), "{text}");
+        assert!(
+            text.contains("line 1\u{20}"),
+            "its lines kept apart: {text}"
+        );
+        assert!(!text.contains("line 12"), "{text}");
+        assert!(text.contains("j k scroll"), "{text}");
+        for _ in 0..20 {
+            p.key(b"j", 1);
+            painted(&p, 60, UNDER_MAX_ROWS);
+        }
+        let text = painted(&p, 60, UNDER_MAX_ROWS).join("\n");
+        assert!(
+            text.contains("line 12") && !text.contains("line 1\u{20}"),
+            "{text}"
+        );
+        p.key(b"k", 1);
+        let text = painted(&p, 60, UNDER_MAX_ROWS).join("\n");
+        assert!(
+            text.contains("line 4") && !text.contains("line 12"),
+            "{text}"
+        );
+        assert_eq!(p.key(b"\x1b", 1), Out::Stay);
+        assert!(!p.report_open());
+        assert!(
+            painted(&p, 60, UNDER_MAX_ROWS)
+                .join("\n")
+                .contains("schedules")
+        );
     }
 
     #[test]
