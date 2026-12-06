@@ -1018,6 +1018,13 @@ pub(crate) async fn read(
     }
 }
 
+/// Whether a tab waits on the owner: an open question card for it (`asking`) always does; its
+/// task's `stage` does at `waiting-human`, unless he put that wait away (Done) where it still
+/// stands. The agent row's status and a scheduled run's close read it here, so they agree.
+pub(crate) fn waits_on_owner(asking: bool, stage: Option<&str>, put_away: bool) -> bool {
+    asking || (stage == Some("waiting-human") && !put_away)
+}
+
 /// The agents listing's view of the open tasks, by terminal. `steps`: each linked task's item
 /// and its steps done and all (`Store::linked_steps`), read with `open`.
 pub(crate) fn refs(

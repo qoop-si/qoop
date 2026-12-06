@@ -15630,7 +15630,8 @@ fn clock_out(state: &mut State, out: crate::schedules::Out, before: usize) -> Cl
             state.clock.release();
             taken.jump = Some(terminal);
         }
-        Out::Jump(terminal) => state.clock.say(format!("tab {terminal} is closed")),
+        // Its tab closed (a finished run's closes by itself): its report, in the panel.
+        Out::Jump(_) => state.clock.open_report(),
         Out::Add => {
             let folder = state.clock_folder();
             state.clock.open_form(folder);

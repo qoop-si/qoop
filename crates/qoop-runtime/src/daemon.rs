@@ -5407,11 +5407,11 @@ async fn handle_control(
                             state: a.belief.state,
                             subagents,
                             background_tasks: background.saturating_sub(subagents),
-                            // A stage that waits on the person, unless they put that wait away (Done)
-                            // where it still stands; an open question always needs them.
-                            needs_you: asks_now
-                                || (task.as_ref().is_some_and(|t| t.stage == "waiting-human")
-                                    && !put_away),
+                            needs_you: crate::tasks::waits_on_owner(
+                                asks_now,
+                                task.as_ref().map(|t| t.stage.as_str()),
+                                put_away,
+                            ),
                             unseen_stop: agents.unseen_stop(terminal)
                                 && (qass_space.is_none() || space != qass_space),
                             parked,

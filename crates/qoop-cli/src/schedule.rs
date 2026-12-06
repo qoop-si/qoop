@@ -9,9 +9,9 @@
 use std::time::Duration;
 
 use qoop_runtime::control::{
-    ControlRequest, ControlResponse, ScheduleInfo, ScheduleOp, too_old_for,
+    ControlRequest, ControlResponse, RUNS_MOST, ScheduleInfo, ScheduleOp, ScheduleRun, too_old_for,
 };
-use qoop_runtime::schedule::{Cron, Zone, parse_at, system_zone};
+use qoop_runtime::schedule::{Cron, Zone, parse_at, run_words, system_zone};
 use qoop_tui::config;
 
 use crate::qass::{first_message_args, not_typed, own_server, program_of};
@@ -24,6 +24,7 @@ const USAGE: &str = "usage:
                     | --watch \"<command>\" [--every 1m..24h] [--quiet HH:MM-HH:MM]) [--to TAB]
                     [--agent NAME] [--cwd DIR] [--space NAME] [--json] -- <prompt>
   qoop schedule ls [--json]
+  qoop schedule runs <id|name> [--limit N] [--json]   its runs, newest first, with their reports
   qoop schedule edit <id|name> [--name NAME] [--cron \"...\" | --at ... | --watch \"...\"] [--every ...]
                     [--quiet ...] [--to TAB] [--agent NAME] [--cwd DIR] [--space NAME] [-- <prompt>]
   qoop schedule pause|resume|rm|run <id|name>
@@ -32,7 +33,9 @@ const USAGE: &str = "usage:
   a watch runs its command in the folder every 5 minutes (--every); lines its last check did not
   see start the agent, with them under the prompt; the first check only notes what is there
   --to sends every run to the agent of the tab with that name, woken or started when it has to
-  be; an empty --to or --quiet in an edit clears it";
+  be; an empty --to or --quiet in an edit clears it
+  a run done with nothing waiting on you closes the tab it opened a minute later; `runs` keeps
+  its report";
 
 /// How long the daemon has to answer.
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -42,6 +45,7 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     match rest.first().map(String::as_str) {
         Some("add") => add(&rest[1..]),
         Some("ls") => list(&rest[1..]),
+        Some("runs") => runs(&rest[1..]),
         Some("edit") => edit(&rest[1..]),
         Some(verb @ ("pause" | "resume" | "rm" | "run")) => change(verb, &rest[1..]),
         Some("fire") => fire(&rest[1..]),
@@ -453,6 +457,81 @@ fn list(args: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// `qoop schedule runs <id|name> [--limit N] [--json]`: its runs, newest first, each with its
+/// report, which stays here once a finished run's tab has closed.
+fn runs(args: &[String]) -> std::io::Result<()> {
+    let (mut wanted, mut limit, mut json) = (None, 10, false);
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        match word.as_str() {
+            "--json" => json = true,
+            "--limit" => {
+                limit = words
+                    .next()
+                    .and_then(|n| n.parse::<u32>().ok())
+                    .filter(|n| (1..=RUNS_MOST).contains(n))
+                    .ok_or_else(|| {
+                        usage(format!("--limit takes a number from 1 to {RUNS_MOST}"))
+                    })?;
+            }
+            _ if wanted.is_none() => wanted = Some(word.as_str()),
+            _ => return Err(usage(USAGE)),
+        }
+    }
+    let wanted = wanted.ok_or_else(|| usage(USAGE))?;
+    let schedule = resolve(wanted)?;
+    let ControlResponse::ScheduleRuns { runs, .. } = send(ControlRequest::ScheduleRuns {
+        id: crate::request_id("schedule"),
+        schedule,
+        before: None,
+        limit,
+    })?
+    else {
+        return Err(std::io::Error::other("unexpected answer to a runs read"));
+    };
+    if json {
+        println!(
+            "{}",
+            serde_json::to_string(&runs).map_err(std::io::Error::other)?
+        );
+    } else if runs.is_empty() {
+        println!("{wanted} has not run yet");
+    } else {
+        print!(
+            "{}",
+            runs_text(&runs, system_zone(), qoop_runtime::store::now())
+        );
+    }
+    Ok(())
+}
+
+/// The runs as `runs` prints them: a line each, `dec 5 03:00  done in 12m, tab 41`, and its
+/// report under it, indented, with a blank line between runs.
+fn runs_text(runs: &[ScheduleRun], zone: Zone, now: i64) -> String {
+    let mut out = String::new();
+    for (i, run) in runs.iter().enumerate() {
+        if i > 0 {
+            out.push('\n');
+        }
+        let mut line = format!(
+            "{}  {}",
+            clock_of(run.started_at, zone),
+            run_words(run, now)
+        );
+        if let Some(tab) = run.terminal {
+            line.push_str(&format!(", tab {tab}"));
+        }
+        out.push_str(&line);
+        out.push('\n');
+        for said in run.summary.as_deref().unwrap_or_default().lines() {
+            out.push_str("  ");
+            out.push_str(said);
+            out.push('\n');
+        }
+    }
+    out
+}
+
 /// A schedule named by its id, or by its name (a name is never only digits).
 fn resolve(wanted: &str) -> std::io::Result<i64> {
     let all = read_all()?;
@@ -845,5 +924,44 @@ mod tests {
         assert!(!is_run_of("morning-2 09:05", "morning"));
         assert!(!is_run_of("morning 9:05", "morning"));
         assert!(!is_run_of("morning review", "morning"));
+    }
+
+    /// `runs` prints each run with what became of it and its report under it, so a run whose
+    /// tab closed still reads in full.
+    #[test]
+    fn runs_print_what_became_of_each_and_its_report() {
+        let zone = Zone {
+            local: Naive::from_secs,
+            unix: |wall| wall.secs(),
+        };
+        let at = Naive::new(2026, 10, 22, 3, 0).secs();
+        let run = |id, result: &str, outcome: Option<&str>, ended: Option<i64>| ScheduleRun {
+            id,
+            schedule: 1,
+            slot: at,
+            started_at: at,
+            terminal: Some(41),
+            task: None,
+            result: result.into(),
+            ended_at: ended,
+            outcome: outcome.map(String::from),
+            summary: None,
+        };
+        let mut done = run(3, "started", Some("done"), Some(at + 12 * 60 + 5));
+        done.summary = Some("Merged #12.\nNothing waits on you.".into());
+        let mut skipped = run(
+            2,
+            "skipped: last run still working",
+            Some("skipped"),
+            Some(at),
+        );
+        skipped.terminal = None;
+        let going = run(1, "started", None, None);
+        assert_eq!(
+            runs_text(&[done, skipped, going], zone, at + 3900),
+            "oct 22 03:00  done in 12m, tab 41\n  Merged #12.\n  Nothing waits on you.\n\
+             \noct 22 03:00  skipped: last run still working\n\
+             \noct 22 03:00  running for 1h 5m, tab 41\n"
+        );
     }
 }

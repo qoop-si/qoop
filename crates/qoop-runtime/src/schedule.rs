@@ -17,6 +17,8 @@
 
 use qoop_store::ScheduleRow;
 
+use crate::control::ScheduleRun;
+
 /// A calendar minute on a wall clock, with no zone: what a cron field is compared with.
 /// Ordered as a clock reads: year, month, day, hour, minute.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -720,6 +722,30 @@ pub fn parse_at(text: &str, now: i64, zone: Zone) -> Result<i64, String> {
     Ok(at)
 }
 
+/// What became of a run, as every list of runs says it: `done in 12m`, `running for 1h 5m`,
+/// a skip or a failure to start as the start said it, or `starting`.
+pub fn run_words(run: &ScheduleRun, now: i64) -> String {
+    let at_start = run.result.starts_with("skipped") || run.result.starts_with("failed");
+    match (run.outcome.as_deref(), run.ended_at) {
+        _ if at_start => run.result.clone(),
+        (Some(outcome), Some(end)) => format!("{outcome} in {}", span(end - run.started_at)),
+        (Some(outcome), None) => outcome.to_string(),
+        (None, _) if run.result == "claimed" => "starting".to_string(),
+        (None, _) => format!("running for {}", span(now - run.started_at)),
+    }
+}
+
+/// A span of seconds in its largest units: `45s`, `12m`, `1h 5m`.
+pub fn span(seconds: i64) -> String {
+    let seconds = seconds.max(0);
+    match (seconds / 3600, seconds % 3600 / 60) {
+        (0, 0) => format!("{seconds}s"),
+        (0, minutes) => format!("{minutes}m"),
+        (hours, 0) => format!("{hours}h"),
+        (hours, minutes) => format!("{hours}h {minutes}m"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1341,5 +1367,14 @@ mod tests {
         let end = instant_of(zone, Naive::new(2026, 11, 1, 2, 30));
         assert_eq!(decide(&row, second, zone), Decision::Wait(end));
         assert!(end > second);
+    }
+
+    #[test]
+    fn a_span_is_said_in_its_largest_units() {
+        assert_eq!(span(-3), "0s");
+        assert_eq!(span(45), "45s");
+        assert_eq!(span(12 * 60 + 5), "12m");
+        assert_eq!(span(3600), "1h");
+        assert_eq!(span(3900), "1h 5m");
     }
 }
