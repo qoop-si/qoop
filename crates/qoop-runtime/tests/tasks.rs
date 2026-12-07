@@ -818,7 +818,7 @@ async fn a_close_from_qass_space_reads_qass_on_its_event() {
         )
         .await;
         let ControlResponse::TaskWritten { task, .. } = opened else {
-            panic!("not opened: {opened:?}")
+            panic!("not opened: {opened:?}; {}", worker_state(&d, worker))
         };
         let closed = write(
             &mut c,
@@ -880,7 +880,7 @@ async fn a_claims_record_keeps_what_the_owner_kept_from_qass() {
         ControlResponse::Workspaces { workspaces, .. } => workspaces[0].id,
         other => panic!("no spaces: {other:?}"),
     };
-    let open = claim(&mut c, terminal, &token, 0).await;
+    let open = claim(&d, &mut c, terminal, &token, 0).await;
     assert_eq!(open["terminal"], terminal);
     assert!(open.get("skipped").is_none(), "{open}");
     let skip = c
@@ -896,12 +896,28 @@ async fn a_claims_record_keeps_what_the_owner_kept_from_qass() {
         .await
         .expect("an answer");
     assert!(!matches!(skip, ControlResponse::Failed { .. }), "{skip:?}");
-    let kept = claim(&mut c, terminal, &token, 1).await;
+    let kept = claim(&d, &mut c, terminal, &token, 1).await;
     assert_eq!(kept["skipped"], true, "{kept}");
 }
 
+/// Why a terminal's request was refused, for a failure message: whether the terminal is
+/// still listed and whether its agent record still holds the token the test read.
+fn worker_state(d: &TestDaemon, terminal: u32) -> String {
+    format!(
+        "terminals now {:?}, token still held: {}",
+        d.terminals().streams(),
+        d.agents_arc().token_of(terminal).is_some()
+    )
+}
+
 /// Open a task in `terminal`, claim it done, and answer its `record`.
-async fn claim(c: &mut TestClient, terminal: u32, token: &str, n: usize) -> serde_json::Value {
+async fn claim(
+    d: &TestDaemon,
+    c: &mut TestClient,
+    terminal: u32,
+    token: &str,
+    n: usize,
+) -> serde_json::Value {
     let me = (Some(terminal), Some(token.to_string()));
     let new = TaskOp::New {
         goal: format!("part {n}"),
@@ -909,7 +925,7 @@ async fn claim(c: &mut TestClient, terminal: u32, token: &str, n: usize) -> serd
     };
     let opened = write(c, me.0, me.1.clone(), None, new).await;
     let ControlResponse::TaskWritten { task, .. } = opened else {
-        panic!("not opened: {opened:?}")
+        panic!("not opened: {opened:?}; {}", worker_state(d, terminal))
     };
     let done = TaskOp::Done {
         summary: "done".into(),

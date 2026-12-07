@@ -19,6 +19,29 @@ async fn agents_of(client: &mut qoop_testkit::TestClient, id: &str) -> Vec<Agent
     }
 }
 
+/// Wait until the daemon has read this terminal's screen once: its row leaves `unknown`. A
+/// screen read that lands later, after a hook report, is judged against that report; one
+/// that has already landed is the baseline the report is judged against. Without this the
+/// first read races the report and, on a loaded machine, can land after it and turn the
+/// reported blocker into the shell's idle.
+async fn wait_screen_read(client: &mut qoop_testkit::TestClient, terminal: u32) {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    let mut n = 0u32;
+    loop {
+        n += 1;
+        let rows = agents_of(client, &format!("w{n}")).await;
+        if row_of(&rows, terminal).state != "unknown" {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the daemon never read the shell's screen: {:?}",
+            row_of(&rows, terminal)
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 fn row_of(rows: &[AgentRow], terminal: u32) -> &AgentRow {
     rows.iter()
         .find(|r| r.terminal == terminal)
@@ -50,6 +73,7 @@ async fn hook_report_stamps_and_session_report_and_forgery_do_not() {
             .await,
         "the shell never started"
     );
+    wait_screen_read(&mut client, terminal).await;
 
     let before = row_of(&agents_of(&mut client, "l0").await, terminal).last_active_at_unix;
     let accepted = client

@@ -1073,6 +1073,26 @@ async fn a_refused_size_takes_effect_when_the_owner_leaves() {
     );
 }
 
+/// Ask the child for its size, optionally after (re)sending a resize, until `want` shows
+/// on the screen or `PATIENCE` runs out.
+async fn size_settles(
+    client: &mut qoop_testkit::TestClient,
+    resize: Option<(u16, u16)>,
+    want: &str,
+) -> bool {
+    let deadline = std::time::Instant::now() + PATIENCE;
+    while std::time::Instant::now() < deadline {
+        if let Some((cols, rows)) = resize {
+            client.resize(cols, rows).await;
+        }
+        client.input(b"stty size\n").await;
+        if client.wait_for_text(want, Duration::from_millis(250)).await {
+            return true;
+        }
+    }
+    false
+}
+
 /// The size owner releasing ownership must not depend on how its connection ended.
 ///
 /// The cleanup used to sit after the read loop and be reachable only by the `break` paths,
@@ -1102,12 +1122,12 @@ async fn an_owner_that_ends_on_an_error_still_releases_ownership() {
     )
     .expect("encode");
     owner_wr.write_all(&resize).await.expect("write");
-    tokio::time::sleep(Duration::from_millis(400)).await;
 
+    // The resize reaches the child when the daemon has applied it, which has no signal of
+    // its own: ask the child until it reports the size.
     let mut witness = d.attach("witness").await;
-    witness.input(b"stty size\n").await;
     assert!(
-        witness.wait_for_text("40 120", PATIENCE).await,
+        size_settles(&mut witness, None, "40 120").await,
         "the owner's resize never reached the child, so this proves nothing"
     );
 
@@ -1119,14 +1139,12 @@ async fn an_owner_that_ends_on_an_error_still_releases_ownership() {
     bad.extend_from_slice(&1u32.to_le_bytes());
     bad.extend_from_slice(&0u32.to_le_bytes());
     owner_wr.write_all(&bad).await.expect("write");
-    tokio::time::sleep(Duration::from_millis(600)).await;
 
     // The witness, which is writable and attached, must now be able to take the geometry.
-    witness.resize(90, 30).await;
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    witness.input(b"stty size\n").await;
+    // Until the daemon has seen the owner's connection end its resize is refused, so it is
+    // sent again with every look rather than once after a guessed delay.
     assert!(
-        witness.wait_for_text("30 90", PATIENCE).await,
+        size_settles(&mut witness, Some((90, 30)), "30 90").await,
         "ownership was stranded by a connection that ended on an error, so no later client \
          can ever resize this terminal"
     );
