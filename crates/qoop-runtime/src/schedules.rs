@@ -38,7 +38,7 @@ use crate::agents::AgentRegistry;
 use crate::asks::{Caller, QASS_SPACE, failed};
 use crate::control::{
     ControlResponse, RUN_SUMMARY_MOST, RUNS_MOST, SCHEDULE_PROMPT_MAX, SCHEDULES_MOST, SEEN_MOST,
-    ScheduleInfo, ScheduleOp, ScheduleRun,
+    ScheduleInfo, ScheduleOp, ScheduleRun, TaskRef,
 };
 use crate::daemon::{Bookkeeping, ConnectionRegistry, PROBE_DEADLINE, TerminalRegistry};
 use crate::schedule::{
@@ -981,8 +981,12 @@ async fn end_runs(
     let mut still = BTreeMap::new();
     // The turn end each run that ended now ended on, for its close.
     let mut stops = BTreeMap::new();
-    let open = match books.store.run(|s| s.open_runs()).await {
-        Ok(open) => open,
+    let read = books.store.run(|s| {
+        let tasks = crate::tasks::refs(s.open_tasks()?, &s.linked_steps()?);
+        Ok((s.open_runs()?, tasks, s.open_ask_terminals()?))
+    });
+    let (open, tasks, asking) = match read.await {
+        Ok(read) => read,
         Err(e) => {
             crate::say!("qoopd: schedules: {}", why(e));
             return going;
@@ -1003,7 +1007,19 @@ async fn end_runs(
                     .filter(|end| *end >= run.started_at)
                     .map(|end| at - end);
                 let quit = agent_quit(agents, tab);
-                let background = agents.background_of(tab).0;
+                let mut background = agents.background_of(tab).0;
+                // An agent that says it goes on is not finished either: held as background work.
+                if ended_for.is_some()
+                    && background == 0
+                    && goes_on(
+                        tasks.get(&tab),
+                        asking.contains(&i64::from(tab)) || agents.said(tab).is_some(),
+                        || crate::messages::wakes_later(terminals, agents, tab),
+                    )
+                    .await
+                {
+                    background = 1;
+                }
                 // What it looked like at the last look: an agent that quit since has no turn end.
                 let before = finished.get(&tab).cloned();
                 let looked = match agents.stop_of(tab) {
@@ -1063,6 +1079,24 @@ async fn end_runs(
     going
 }
 
+/// Whether the agent of a run whose turn ended goes on by its own word: its `task` is at work
+/// and not claimed done while it asked the owner nothing (`asked`: an open question, a last
+/// turn that asked him something; at that, or at `waiting-human`, it waits on him, which its
+/// close reads), or it armed a wake-up (`wakes`, read only when the task does not already say so).
+async fn goes_on<F: std::future::Future<Output = bool>>(
+    task: Option<&TaskRef>,
+    asked: bool,
+    wakes: impl FnOnce() -> F,
+) -> bool {
+    let works = task.is_some_and(|t| !t.claimed && t.stage != "waiting-human");
+    (works && !asked) || wakes().await
+}
+
+/// Whether closing its tab would close the open `task` in it abandoned: one not claimed done.
+fn abandons(task: Option<&TaskRef>) -> bool {
+    task.is_some_and(|t| !t.claimed)
+}
+
 /// How long a finished run's own tab stays open before it closes by itself: time to see it
 /// end, and for a question its last turn asked to reach the inbox.
 const CLOSE_GRACE: Duration = Duration::from_secs(60);
@@ -1094,10 +1128,10 @@ fn close_later(
                 let target = s.schedule(schedule)?.map(|row| row.trigger.target);
                 let asking = s.open_ask_terminals()?.contains(&i64::from(tab));
                 let tasks = crate::tasks::refs(s.open_tasks()?, &s.linked_steps()?);
-                Ok((target, asking, tasks.get(&tab).map(|t| t.stage.clone())))
+                Ok((target, asking, tasks.get(&tab).cloned()))
             })
             .await;
-        let (target, asking, stage) = match read {
+        let (target, asking, task) = match read {
             Ok(read) => read,
             Err(e) => return crate::say!("qoopd: schedules: {}", why(e)),
         };
@@ -1113,11 +1147,12 @@ fn close_later(
         let asked = agents.said(tab).is_some();
         let waits = crate::tasks::waits_on_owner(
             asking || asked,
-            stage.as_deref(),
+            task.as_ref().map(|t| t.stage.as_str()),
             agents.is_put_away(tab),
         );
+        let held = waits || abandons(task.as_ref());
         let background = agents.background_of(tab).0;
-        if !closes(target, same, background, waits) || books.stopping.load(Ordering::SeqCst) {
+        if !closes(target, same, background, held) || books.stopping.load(Ordering::SeqCst) {
             return;
         }
         if let Err(reason) = close_tab(&books, tab, generation).await {
@@ -1130,10 +1165,10 @@ fn close_later(
 /// no named tab (`target`, a long-lived agent's, is never closed), the agent is the one that
 /// finished, has not worked or failed since and nobody looked at its finish (`same`), nothing
 /// runs in the background, and
-/// nothing in it waits on the owner (`waits`: an open question, a last turn that asked him
-/// something, a task waiting on a human).
-fn closes(target: Option<Option<String>>, same: bool, background: usize, waits: bool) -> bool {
-    matches!(target, Some(None)) && same && background == 0 && !waits
+/// nothing holds it (`held`: an open question, a last turn that asked him something, a task
+/// waiting on a human, a task not claimed done, which its close would abandon).
+fn closes(target: Option<Option<String>>, same: bool, background: usize, held: bool) -> bool {
+    matches!(target, Some(None)) && same && background == 0 && !held
 }
 
 /// Close `tab` as `qoop close <tab> --generation <g>` does, through the daemon's own binary as a
@@ -2065,6 +2100,63 @@ mod tests {
             "something runs in the background"
         );
         assert!(!closes(Some(None), true, 0, true), "it waits on the owner");
+    }
+
+    fn task(stage: &str, claimed: bool) -> TaskRef {
+        TaskRef {
+            id: 1,
+            goal: "watch".into(),
+            stage: stage.into(),
+            claimed,
+            item: None,
+            steps_done: 0,
+            steps_total: 0,
+        }
+    }
+
+    /// The run that closed while it waited on its builds: its turn ended with its task at
+    /// `verifying` and a wake-up armed. Either one says it goes on; a task claimed done, one
+    /// waiting on the owner or asking him something (its close reads that) or none, with no
+    /// wake-up, does not.
+    #[tokio::test]
+    async fn a_run_whose_task_works_or_that_armed_a_wakeup_goes_on() {
+        let woken = || async { true };
+        let asleep = || async { false };
+        for stage in [
+            "investigating",
+            "planning",
+            "implementing",
+            "reviewing",
+            "verifying",
+        ] {
+            assert!(
+                goes_on(Some(&task(stage, false)), false, asleep).await,
+                "{stage}"
+            );
+        }
+        assert!(goes_on(None, false, woken).await, "a wake-up it armed");
+        assert!(goes_on(Some(&task("verifying", true)), false, woken).await);
+        assert!(
+            !goes_on(Some(&task("verifying", true)), false, asleep).await,
+            "claimed done"
+        );
+        assert!(!goes_on(Some(&task("waiting-human", false)), false, asleep).await);
+        assert!(!goes_on(None, false, asleep).await, "no task, no wake-up");
+        // A run that asked the owner something is done: its report reads, its tab waits.
+        assert!(!goes_on(Some(&task("implementing", false)), true, asleep).await);
+        assert!(goes_on(Some(&task("implementing", false)), true, woken).await);
+    }
+
+    /// qoop never closes a tab whose task is not claimed done: the close would abandon it.
+    #[test]
+    fn a_tab_whose_task_is_not_claimed_done_is_not_closed() {
+        assert!(abandons(Some(&task("verifying", false))));
+        assert!(abandons(Some(&task("waiting-human", false))));
+        assert!(
+            !abandons(Some(&task("verifying", true))),
+            "its claim waits for its check"
+        );
+        assert!(!abandons(None));
     }
 
     /// A tab waits on the owner with a question open for it, or a task waiting on a human that he
