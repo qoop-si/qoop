@@ -1741,8 +1741,99 @@ impl Desk {
                     cx,
                 )
             }
+            // A failed agent still takes a prompt: what it failed on, Try again (`continue`, as
+            // Home's card has it), words of one's own, and Open.
             (ItemKind::Failed, Some(row), _) => {
-                self.open_only(row, "It failed. Open the agent to see why.", place, t, cx)
+                let terminal = row.terminal;
+                let again = self.again(terminal);
+                let line = self
+                    .failed_rows
+                    .get(&terminal)
+                    .and_then(|(_, rows)| failure_line(rows));
+                let own_open = self
+                    .own
+                    .as_ref()
+                    .filter(|o| o.terminal == terminal && o.card.is_none());
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_start()
+                    .gap(px(8.))
+                    .child(
+                        self.note_line(
+                            line.unwrap_or_else(|| {
+                                "It failed. Its screen shows no reason yet.".into()
+                            }),
+                            t,
+                        )
+                        .debug_selector(move || format!("failed-line-{terminal}")),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .map(|d| match &again {
+                                crate::home::Again::Ready => d.child(
+                                    ui::pill(
+                                        ("failed-again", u64::from(terminal)),
+                                        "Try again: type continue and Enter",
+                                        t,
+                                    )
+                                    .debug_selector(move || format!("failed-again-{terminal}"))
+                                    .child("Try again")
+                                    .on_click(cx.listener(
+                                        move |this, _, _, cx| {
+                                            this.try_again(terminal);
+                                            cx.notify();
+                                        },
+                                    )),
+                                ),
+                                crate::home::Again::Off(why) => d.child(
+                                    ui::pill_off(
+                                        ("failed-again", u64::from(terminal)),
+                                        &format!("Try again, unavailable: {why}"),
+                                        t,
+                                    )
+                                    .debug_selector(move || format!("failed-again-off-{terminal}"))
+                                    .child("Try again"),
+                                ),
+                                crate::home::Again::Sent => d,
+                            })
+                            .child(
+                                ui::pill(("open-agent", u64::from(terminal)), "Open the agent", t)
+                                    .debug_selector(move || format!("open-agent-{terminal}"))
+                                    .child("Open the agent")
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.open(Page::Session(terminal), window, cx)
+                                    })),
+                            ),
+                    )
+                    .child(match own_open {
+                        Some(own) => div().id("own-answer").child(own.field.clone()),
+                        None => div().id("own-answer").child(
+                            extra_button(
+                                ("reply-open", u64::from(terminal)),
+                                if self.drafts.contains_key(&item.slot) {
+                                    "Write my own (your draft is kept)"
+                                } else {
+                                    "Write my own"
+                                },
+                                None,
+                                t,
+                            )
+                            .debug_selector(move || format!("reply-open-{terminal}"))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| {
+                                    this.open_own(terminal, None, window, cx)
+                                },
+                            )),
+                        ),
+                    })
+                    .children(done(terminal, cx))
+                    .when_some(said(&item.slot, cx), |d, line| d.child(line))
+                    .into_any_element()
             }
             (
                 ItemKind::Agent | ItemKind::Qass | ItemKind::Plan | ItemKind::Dialog,
@@ -2468,6 +2559,40 @@ pub(crate) fn extra_button(
         .child(label)
 }
 
+/// What a failed agent failed on, from the last rows of its screen: the newest row that reads as
+/// an error (an API drop, a timeout), else the newest row with words; none for a blank screen.
+/// Terminal frame rows (box edges, the prompt) are never words.
+pub(crate) fn failure_line(rows: &[String]) -> Option<String> {
+    const ERROR: [&str; 9] = [
+        "error",
+        "failed",
+        "failure",
+        "overloaded",
+        "timed out",
+        "timeout",
+        "disconnect",
+        "connection",
+        "refused",
+    ];
+    let words: Vec<String> = rows
+        .iter()
+        .map(|r| {
+            r.trim_matches(|ch: char| ch.is_whitespace() || "│┃>›❯⎿⏺●✗✘!*-".contains(ch))
+                .to_string()
+        })
+        .filter(|r| !r.is_empty() && !r.chars().all(|ch| "─━│┃┌┐└┘╭╮╰╯├┤┬┴┼>›❯$%# ".contains(ch)))
+        .collect();
+    let tail = &words[words.len().saturating_sub(30)..];
+    tail.iter()
+        .rev()
+        .find(|r| {
+            let low = r.to_lowercase();
+            ERROR.iter().any(|w| low.contains(w))
+        })
+        .or_else(|| tail.last())
+        .cloned()
+}
+
 /// A screen's rows as the agent drew them, light on the terminal's dark: a question's context,
 /// a failed agent's last rows. Every row whole, wrapping.
 pub(crate) fn screen_box(lines: &[String]) -> gpui::Div {
@@ -2650,6 +2775,28 @@ fn unresolved_title(card: Option<&AskInfo>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn failure_line_is_the_newest_error_row_else_the_last_words() {
+        let rows = |v: &[&str]| v.iter().map(|r| (*r).to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            failure_line(&rows(&[
+                "⏺ Reading logs",
+                "  ⎿  API Error: Connection error.",
+                "",
+                "Retrying",
+                "╭────╮",
+                "│ >  │",
+                "╰────╯"
+            ])),
+            Some("API Error: Connection error.".into())
+        );
+        assert_eq!(
+            failure_line(&rows(&["", "Done with the plan", "───"])),
+            Some("Done with the plan".into())
+        );
+        assert_eq!(failure_line(&rows(&["", "  ", "╭──╮"])), None);
+    }
 
     fn card(agent: Option<&str>) -> AskInfo {
         serde_json::from_value(serde_json::json!({
