@@ -10327,6 +10327,59 @@ fn home_try_again_types_continue_into_a_failed_agent(cx: &mut TestAppContext) {
     );
 }
 
+/// A failed agent's card in the Inbox says what it failed on and can be answered: Try again types
+/// `continue` and Enter into it, and Write my own is there, with Open.
+#[gpui::test]
+fn the_inbox_card_of_a_failed_agent_can_be_answered(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let mut rows = fixture().rows;
+    rows[1].status = Some("failed".into());
+    rows[1].state = "failed".into();
+    rows[1].last_active_at_unix = Some(1900);
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        },
+    );
+    desk.update(&mut vcx, |d, cx| {
+        d.failed_rows.insert(
+            2,
+            (
+                Some(1900),
+                vec!["API Error: Connection error.".into(), "│ >  │".into()],
+            ),
+        );
+        cx.notify();
+    });
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
+    vcx.run_until_parked();
+    for id in [
+        "inbox-card-t2",
+        "failed-line-2",
+        "failed-again-2",
+        "reply-open-2",
+        "open-agent-2",
+    ] {
+        assert!(vcx.debug_bounds(id).is_some(), "{id} is drawn");
+    }
+    sent(&mut rx);
+    click_on(&mut vcx, "failed-again-2");
+    let ups = sent(&mut rx);
+    let at = ups
+        .iter()
+        .position(|u| matches!(u, Up::Paste(2, b) if b == b"continue"))
+        .unwrap_or_else(|| panic!("continue typed: {ups:?}"));
+    assert!(
+        matches!(&ups[at + 1], Up::Input(2, b) if b == b"\r"),
+        "then Enter: {ups:?}"
+    );
+}
+
 /// Working now names each agent by its whole title, wrapped, never cut.
 #[gpui::test]
 fn home_working_now_names_are_whole(cx: &mut TestAppContext) {
