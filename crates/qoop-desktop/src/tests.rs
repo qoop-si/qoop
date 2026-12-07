@@ -10351,7 +10351,7 @@ fn the_inbox_card_of_a_failed_agent_can_be_answered(cx: &mut TestAppContext) {
             2,
             (
                 Some(1900),
-                vec!["API Error: Connection error.".into(), "│ >  │".into()],
+                vec!["API Error: Connection error.".into(), "| >  |".into()],
             ),
         );
         cx.notify();

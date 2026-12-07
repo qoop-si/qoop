@@ -2574,13 +2574,17 @@ pub(crate) fn failure_line(rows: &[String]) -> Option<String> {
         "connection",
         "refused",
     ];
+    // A frame row (box edges, the prompt) has no letter or digit: it is never words.
     let words: Vec<String> = rows
         .iter()
+        .filter(|r| r.chars().any(char::is_alphanumeric))
         .map(|r| {
-            r.trim_matches(|ch: char| ch.is_whitespace() || "│┃>›❯⎿⏺●✗✘!*-".contains(ch))
+            r.trim_start_matches(|ch: char| !ch.is_alphanumeric())
+                .trim_end_matches(|ch: char| {
+                    ch.is_whitespace() || (!ch.is_alphanumeric() && !ch.is_ascii_punctuation())
+                })
                 .to_string()
         })
-        .filter(|r| !r.is_empty() && !r.chars().all(|ch| "─━│┃┌┐└┘╭╮╰╯├┤┬┴┼>›❯$%# ".contains(ch)))
         .collect();
     let tail = &words[words.len().saturating_sub(30)..];
     tail.iter()
@@ -2792,10 +2796,10 @@ mod tests {
             Some("API Error: Connection error.".into())
         );
         assert_eq!(
-            failure_line(&rows(&["", "Done with the plan", "───"])),
+            failure_line(&rows(&["", "Done with the plan", "-----"])),
             Some("Done with the plan".into())
         );
-        assert_eq!(failure_line(&rows(&["", "  ", "╭──╮"])), None);
+        assert_eq!(failure_line(&rows(&["", "  ", "+--+"])), None);
     }
 
     fn card(agent: Option<&str>) -> AskInfo {
