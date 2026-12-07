@@ -7259,6 +7259,15 @@ fn slept_or_woken(spaces: &[qoop_runtime::control::WorkspaceRow], agents: &[Agen
     })
 }
 
+/// Whether news of `terminal` is about a tab the space list shows asleep. Such a tab has no
+/// row in the index, so a close made elsewhere (`qoop close`, another client) changes no
+/// count the index could be compared on: the news itself asks for the space list again.
+fn news_of_sleeping_tab(spaces: &[qoop_runtime::control::WorkspaceRow], terminal: u32) -> bool {
+    spaces
+        .iter()
+        .any(|s| s.sleeping.iter().any(|t| t.terminal == terminal))
+}
+
 /// Whether an index runs a tab the space list still calls asleep. A wake changes a space's
 /// count while its tab is still marked asleep, so the list that count asks for still names
 /// it; the mark coming off changes no count. Asked on this loop's own index answers only:
@@ -12437,6 +12446,11 @@ where
                                 // A resync may have missed a card too.
                                 if matches!(message, Incoming::Event(EventMessage::Resync)) {
                                     state.resynced();
+                                }
+                                if let Incoming::Event(EventMessage::AgentChanged { terminal }) = &message
+                                    && news_of_sleeping_tab(&state.spaces, *terminal)
+                                {
+                                    refresh_spaces = true;
                                 }
                                 // What changed is not in the message on purpose, so the
                                 // answer comes from the one place that has it. A resync
@@ -30231,6 +30245,15 @@ mod tests {
             !slept_or_woken(&[app], &[agent(1, 1, "claude", "idle"), tombstone]),
             "a slept row counted as a terminal"
         );
+    }
+
+    /// A sleeping tab closed elsewhere is told as news of that terminal, and only that news
+    /// asks for the space list: news of a running tab never does.
+    #[test]
+    fn news_of_a_sleeping_tab_asks_for_the_space_list() {
+        let listed = [space(1, "app"), asleep(2, "alpha", &[8])];
+        assert!(news_of_sleeping_tab(&listed, 8));
+        assert!(!news_of_sleeping_tab(&listed, 1));
     }
 
     /// An index is the only word of a sleep or wake made elsewhere: an awake space whose

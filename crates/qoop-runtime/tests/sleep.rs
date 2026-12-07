@@ -8,7 +8,9 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use qoop_runtime::control::{ControlRequest, ControlResponse, Pane, SplitDir, WorkspaceRow};
+use qoop_runtime::control::{
+    ControlRequest, ControlResponse, EventMessage, Pane, SplitDir, WorkspaceRow,
+};
 use qoop_testkit::{PATIENCE, TestClient, TestDaemon};
 
 async fn ask(c: &mut TestClient, request: ControlRequest) -> ControlResponse {
@@ -992,5 +994,51 @@ async fn a_task_tab_sleeping_and_waking_each_make_a_board_read_once() {
     assert!(
         task.is_some_and(|t| !t.status.is_empty() && t.status != "asleep"),
         "{tasks:?}"
+    );
+}
+
+/// A tab closed while its space sleeps has no terminal to end, so nothing else says it is
+/// gone: every other client has to be told, or its sidebar keeps listing the tab.
+#[tokio::test]
+async fn closing_a_sleeping_tab_tells_the_other_clients() {
+    let d = TestDaemon::start().await;
+    let mut c = d.attach("closer").await;
+    let mut watcher = d.attach("watcher").await;
+    let space = new_space(&mut c, "told").await;
+    let first = new_tab(&mut c, space, "t1").await;
+    let _second = new_tab(&mut c, space, "t2").await;
+    let asleep = sleep(&mut c, space).await;
+    assert!(
+        matches!(asleep, ControlResponse::WorkspaceAsleep { .. }),
+        "{asleep:?}"
+    );
+    // The sleep's own news is in before it is forgotten. Short windows on purpose: ten
+    // seconds after a tab leaves the agents the daemon announces it once more, and that
+    // announce must not be taken for the close's.
+    let _ = watcher
+        .wait_for_event(|_| false, Duration::from_secs(1))
+        .await;
+    watcher.forget_events();
+    let closed = ask(
+        &mut c,
+        ControlRequest::CloseTerminal {
+            id: "told-close".into(),
+            terminal: first,
+        },
+    )
+    .await;
+    assert!(
+        matches!(closed, ControlResponse::TerminalClosed { .. }),
+        "{closed:?}"
+    );
+    let news = watcher
+        .wait_for_event(
+            |e| matches!(e, EventMessage::AgentChanged { terminal } if *terminal == first),
+            Duration::from_secs(4),
+        )
+        .await;
+    assert!(
+        news.is_some(),
+        "no client heard that the sleeping tab closed"
     );
 }

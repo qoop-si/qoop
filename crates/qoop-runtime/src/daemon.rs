@@ -4499,6 +4499,9 @@ async fn handle_control(
                     agents.drop_parked(terminal);
                     // Its task closed with it, which can move the item it was on.
                     agents.tasks_changed();
+                    // A sleeping tab has no terminal to end, so nothing else tells the
+                    // other clients it is gone: they read the space list again on this.
+                    agents.announce(terminal);
                     record_close(store, &id, terminal).await;
                     return ControlResponse::TerminalClosed { id, terminal };
                 }
