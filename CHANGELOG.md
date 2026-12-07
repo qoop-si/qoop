@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.28.0](https://github.com/qoop-si/qoop/compare/v0.27.0...v0.28.0) (2026-12-07)
+
+
+### New
+
+* **runtime:** show an agent's menu to the phone bridge's watcher ([630431e](https://github.com/qoop-si/qoop/commit/630431ee997339df19cbd9bc6ad4c014ba467051))
+
+
+### Fixed
+
+* **runtime:** tell every client when a sleeping tab is closed ([ca9af77](https://github.com/qoop-si/qoop/commit/ca9af7740bb8079c338c459279ab160c83b07869))
+* **schedule:** keep a run open while its agent says it goes on ([eae12d1](https://github.com/qoop-si/qoop/commit/eae12d1773569a7db8a4d5b6741095b6b098696b))
+
 ## [0.27.0](https://github.com/qoop-si/qoop/compare/v0.26.0...v0.27.0) (2026-12-06)
 
 
