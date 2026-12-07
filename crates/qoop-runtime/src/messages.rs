@@ -810,6 +810,117 @@ pub(crate) async fn last_said(
     .flatten()
 }
 
+/// How much of the end of a session file [`wakes_later`] reads: the wake-up an agent armed is
+/// among its last calls before its turn ended.
+/// ponytail: a cron job armed earlier than this tail and still recurring is not seen.
+const WAKE_TAIL: u64 = 2 * 1024 * 1024;
+
+/// How long past its time a wake-up still counts as coming: the agent's harness fires it once
+/// its prompt is idle, a little after the time it gave.
+const WAKE_GRACE_MS: i64 = 5 * 60 * 1000;
+
+/// Whether the agent in `terminal` armed a wake-up that has not fired yet, from the end of its
+/// session file: an agent that ended its turn so is not finished, it comes back by itself.
+/// False for a tab with no agent or no session file, an agent that keeps none, and when the
+/// chat pool is not answering.
+pub(crate) async fn wakes_later(
+    terminals: &TerminalRegistry,
+    agents: &Arc<AgentRegistry>,
+    terminal: u32,
+) -> bool {
+    let Ok((program, session)) = who(terminals, agents, terminal) else {
+        return false;
+    };
+    crate::blocking::chat(DEADLINE, move || {
+        let Some(Source::File(path)) = locate(&agent_dirs(), &program, &session) else {
+            return false;
+        };
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        tail_of(&path, WAKE_TAIL).is_some_and(|tail| armed_wake(&tail, now))
+    })
+    .await
+    .unwrap_or(false)
+}
+
+/// The last `most` bytes of the file at `path`, as text; a line cut at the start does not parse
+/// and is skipped by its reader.
+fn tail_of(path: &std::path::Path, most: u64) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(most))).ok()?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// Whether a Claude session's lines `tail` leave a wake-up armed at `now` (unix ms): the newest
+/// `ScheduleWakeup` not stopped or fired since, due no more than [`WAKE_GRACE_MS`] ago, or a
+/// `CronCreate` job not deleted since, recurring or not fired yet. Claude records each fire as a
+/// `scheduled_task_fire` line naming the cron job it ran; one that names none is a wake-up's.
+fn armed_wake(tail: &str, now: i64) -> bool {
+    use serde_json::Value;
+    // The calls whose results say when they fire: their id and tool.
+    let mut calls: HashMap<String, &'static str> = HashMap::new();
+    let mut wake: Option<i64> = None;
+    let mut crons: HashMap<String, i64> = HashMap::new();
+    for line in tail.lines() {
+        let Ok(row) = serde_json::from_str::<Value>(line) else {
+            continue;
+        };
+        if row["subtype"] == "scheduled_task_fire" {
+            if !crons.contains_key(row["taskId"].as_str().unwrap_or_default()) {
+                wake = None;
+            }
+            continue;
+        }
+        let Some(parts) = row["message"]["content"].as_array() else {
+            continue;
+        };
+        for part in parts {
+            let id = part["id"].as_str().unwrap_or_default().to_string();
+            let input = &part["input"];
+            match (part["type"].as_str(), part["name"].as_str()) {
+                (Some("tool_use"), Some("ScheduleWakeup")) if input["stop"] == true => wake = None,
+                (Some("tool_use"), Some("ScheduleWakeup")) => {
+                    calls.insert(id, "ScheduleWakeup");
+                }
+                (Some("tool_use"), Some("CronCreate")) => {
+                    calls.insert(id, "CronCreate");
+                }
+                (Some("tool_use"), Some("CronDelete")) => {
+                    crons.remove(input["id"].as_str().unwrap_or_default());
+                }
+                (Some("tool_result"), _) => {
+                    let result = &row["toolUseResult"];
+                    match calls.get(part["tool_use_id"].as_str().unwrap_or_default()) {
+                        // A call that failed leaves the one before it standing.
+                        Some(&"ScheduleWakeup") => {
+                            wake = result["scheduledFor"].as_i64().or(wake);
+                        }
+                        Some(&"CronCreate") => {
+                            if let Some(job) = result["id"].as_str() {
+                                let at = if result["recurring"] == true {
+                                    i64::MAX
+                                } else {
+                                    result["nextFireAt"].as_i64().unwrap_or(0)
+                                };
+                                crons.insert(job.to_string(), at);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    wake.is_some_and(|at| at.saturating_add(WAKE_GRACE_MS) > now)
+        || crons.values().any(|at| *at > now)
+}
+
 /// One line at a time into the leads' terminals: the words and their Enter are two writes with
 /// a pause between, and another line landing in the pause would be sent glued to this one.
 /// ponytail: one lock for every terminal, per-terminal locks if sends ever queue behind it.
@@ -1533,5 +1644,80 @@ mod tests {
         let out = read("claude", "s1", Some(gone), None, &page);
         assert_eq!(out.result.err(), Some("no_session"));
         assert!(out.source.is_none() && out.revision.is_none());
+    }
+}
+
+#[cfg(test)]
+mod wake_tests {
+    use super::*;
+
+    /// The run that closed while it waited on its builds: the session ends on a turn that
+    /// called `ScheduleWakeup` for 25 minutes on, so it is armed until then (and a grace after),
+    /// and no longer once it is past.
+    #[test]
+    fn a_session_that_ends_on_a_scheduled_wakeup_comes_back() {
+        let tail = include_str!("../tests/schedule-wakeup.jsonl");
+        let due = 1_796_607_060_000;
+        assert!(
+            armed_wake(tail, due - 1_500_000),
+            "armed right after the call"
+        );
+        assert!(
+            armed_wake(tail, due + 60_000),
+            "a wake a little late still comes"
+        );
+        assert!(
+            !armed_wake(tail, due + WAKE_GRACE_MS),
+            "past its grace it is gone"
+        );
+        // Cut anywhere, a line cut short is skipped: the tail of a big file starts mid line.
+        assert!(armed_wake(&tail[40..], due - 1));
+        // Once it fired it is spent, though its grace has not run out: the turn it started is
+        // the one that finishes the run.
+        let fired = r#"{"type":"system","subtype":"scheduled_task_fire","content":"Claude resuming /loop wakeup (Dec 7 4:31am)","taskId":"464569e3","cron":"31 4 * * *","taskKind":"loop"}"#;
+        assert!(!armed_wake(&format!("{tail}{fired}\n"), due + 1_000));
+    }
+
+    /// A wake-up stopped since, one that failed with none before it, a cron job deleted or fired, and a session with
+    /// none are not armed; a recurring job and a one-shot not fired yet are.
+    #[test]
+    fn a_wakeup_stopped_deleted_or_fired_is_not_armed() {
+        let tail = include_str!("../tests/schedule-wakeup.jsonl");
+        let now = 1_796_607_000_000;
+        let stop = r#"{"message":{"content":[{"type":"tool_use","id":"t9","name":"ScheduleWakeup","input":{"stop":true}}]}}"#;
+        assert!(!armed_wake(&format!("{tail}{stop}\n"), now));
+        let failed = r#"{"message":{"content":[{"type":"tool_use","id":"t8","name":"ScheduleWakeup","input":{"delaySeconds":60}}]}}
+{"message":{"content":[{"type":"tool_result","tool_use_id":"t8","is_error":true,"content":"no"}]},"toolUseResult":"Error: no"}"#;
+        assert!(
+            armed_wake(&format!("{tail}{failed}\n"), now),
+            "a failed call keeps the one before"
+        );
+        assert!(!armed_wake(failed, now));
+        assert!(!armed_wake("", now));
+        assert!(!armed_wake("{\"type\":\"user\"}\nnot json\n", now));
+        let cron = |recurring: bool, next: i64| {
+            format!(
+                r#"{{"message":{{"content":[{{"type":"tool_use","id":"c1","name":"CronCreate","input":{{"cron":"*/5 * * * *"}}}}]}}}}
+{{"message":{{"content":[{{"type":"tool_result","tool_use_id":"c1","content":"ok"}}]}},"toolUseResult":{{"id":"afb58ff9","recurring":{recurring},"nextFireAt":{next}}}}}
+"#
+            )
+        };
+        assert!(
+            armed_wake(&cron(false, now + 1), now),
+            "a one-shot job not fired yet"
+        );
+        assert!(
+            !armed_wake(&cron(false, now - 1), now),
+            "a one-shot job that fired"
+        );
+        assert!(
+            armed_wake(&cron(true, now - 1), now),
+            "a recurring job goes on"
+        );
+        let delete = r#"{"message":{"content":[{"type":"tool_use","id":"d1","name":"CronDelete","input":{"id":"afb58ff9"}}]}}"#;
+        assert!(!armed_wake(
+            &format!("{}{delete}\n", cron(true, now - 1)),
+            now
+        ));
     }
 }
