@@ -3051,6 +3051,9 @@ pub(crate) fn menu_row_at(
 /// The menu's keys, said once for the box and for the width it needs.
 const MENU_HINT: &[(&str, &str)] = &[("j k", "move"), ("enter", "choose"), ("esc", "close")];
 
+/// The agents list is searched by typing, so its letters are never moves; the arrows are.
+const AGENTS_HINT: &[(&str, &str)] = &[("type", "find"), ("enter", "choose"), ("esc", "close")];
+
 /// The menu, centred over the pane like the palette.
 ///
 /// It used to sit low over the left column, above the row it was opened from,
@@ -3086,7 +3089,12 @@ fn paint_menu(frame: &Frame, selected: usize, kind: &crate::run::MenuKind, out: 
             format!("{ink}{}", width::fit(&cell, inner))
         })
         .collect();
-    body.push(hint_line(MENU_HINT, inner));
+    let hint = if matches!(kind, crate::run::MenuKind::Agents { .. }) {
+        AGENTS_HINT
+    } else {
+        MENU_HINT
+    };
+    body.push(hint_line(hint, inner));
     let (rule, ink) = spot_inks();
     // The title names what is open, the way the palette names its query.
     paint_boxed(
