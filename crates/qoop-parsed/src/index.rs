@@ -23,8 +23,10 @@ pub const BUCKET_MS: i64 = 1_800_000;
 const DAY_MS: i64 = 86_400_000;
 /// A title is one line of a list.
 const TITLE_MOST: usize = 120;
+/// The first thing a person typed, kept for a list to search in: longer than a title.
+const FIRST_MOST: usize = 240;
 /// Bumped when `Summary` changes meaning: an older file is then read again from scratch.
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 /// One session as the lists need it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -44,6 +46,13 @@ pub struct Summary {
     /// The product's title, else the first typed message; redacted, one line.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The first message a person typed (the title is often the product's own); redacted, one
+    /// line, cut at [`FIRST_MOST`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+    /// The git branch the session recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
     /// Messages a person typed.
     pub prompts: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -94,6 +103,19 @@ pub fn summarize(key: String, session: &Session, child: bool) -> Summary {
         headless: headless(session),
         cwd: session.cwd.clone(),
         title: session.title.as_deref().and_then(title),
+        first: session
+            .entries
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntryKind::Message(m) if m.is_human() => Some(m.text()),
+                _ => None,
+            })
+            .and_then(|text| line(&text, FIRST_MOST)),
+        branch: session
+            .git
+            .as_ref()
+            .and_then(|g| g.branch.as_deref())
+            .and_then(|b| line(b, TITLE_MOST)),
         prompts,
         started_at: session.started_at,
         updated_at: session.updated_at,
@@ -121,11 +143,16 @@ fn headless(session: &Session) -> bool {
 
 /// A title as a list shows it: secrets masked, on one line, cut at [`TITLE_MOST`].
 fn title(raw: &str) -> Option<String> {
+    line(raw, TITLE_MOST)
+}
+
+/// `raw` as one redacted line of at most `most` characters.
+fn line(raw: &str, most: usize) -> Option<String> {
     let line = crate::redact(raw)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    let cut: String = line.chars().take(TITLE_MOST).collect();
+    let cut: String = line.chars().take(most).collect();
     (!cut.is_empty()).then_some(cut)
 }
 
@@ -592,6 +619,39 @@ mod tests {
         );
     }
 
+    /// A session keeps the first thing a person typed and the git branch it recorded, for a list
+    /// to search in; the first message is masked like a title, and the title stays the product's.
+    #[test]
+    fn a_summary_keeps_the_first_message_and_the_branch() {
+        let first = user(
+            T0,
+            "/w/a",
+            "refactor the parser sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789",
+        )
+        .replace(
+            "\"isSidechain\":false",
+            "\"isSidechain\":false,\"gitBranch\":\"feat/oauth-login\"",
+        );
+        let root = claude_root(&[(
+            "-w-a",
+            "44444444-4444-4444-8444-444444444444",
+            vec![
+                first,
+                reply(T0 + 1000, "/w/a", 10),
+                user(T0 + 2000, "/w/a", "a later message"),
+            ],
+        )]);
+        let mut index = Index::default();
+        index.refresh(&roots(root.path()), 1);
+        let s = &index.summaries()[0];
+        let said = s.first.as_deref().unwrap();
+        assert!(
+            said.starts_with("refactor the parser") && !said.contains("abcdefghij"),
+            "{said}"
+        );
+        assert_eq!(s.branch.as_deref(), Some("feat/oauth-login"));
+    }
+
     #[test]
     fn a_headless_run_counts_its_tokens_but_is_never_listed() {
         let mut headless = user(T0, "/w/a", "review this diff");
@@ -683,6 +743,8 @@ mod tests {
             headless: false,
             cwd: Some(cwd.into()),
             title: None,
+            first: None,
+            branch: None,
             prompts: buckets.iter().map(|b| b.2).sum(),
             started_at: buckets.first().map(|b| b.0 * BUCKET_MS),
             updated_at: buckets.last().map(|b| b.0 * BUCKET_MS),

@@ -261,6 +261,8 @@ pub async fn list(
                     prompts: l.prompts,
                     resume: resume_line(s.agent.as_str(), &s.id),
                     gone: false,
+                    first: s.first.clone(),
+                    branch: s.branch.clone(),
                 }
             })
             .collect()
