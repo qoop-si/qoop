@@ -139,6 +139,7 @@ impl Desk {
             terminal: Some(terminal),
             token: None,
             before: None,
+            lost: false,
         });
     }
 

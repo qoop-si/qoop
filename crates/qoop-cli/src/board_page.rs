@@ -3487,6 +3487,7 @@ fn read_board() -> Result<Read, String> {
         terminal: None,
         token: None,
         before: None,
+        lost: false,
     };
     match crate::task::ask(request, Duration::from_secs(10)) {
         Ok(ControlResponse::Tasks {
@@ -3515,6 +3516,7 @@ fn read_card(item: i64) -> Result<(ItemCardInfo, bool), String> {
         terminal: None,
         token: None,
         before: None,
+        lost: false,
     };
     match crate::task::ask(request, Duration::from_secs(10)) {
         Ok(ControlResponse::Tasks {

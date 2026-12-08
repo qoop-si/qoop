@@ -289,6 +289,7 @@ fn read() -> Seen {
             terminal: None,
             token: None,
             before: None,
+            lost: false,
         },
         PATIENCE,
     ) {
@@ -306,6 +307,7 @@ fn read() -> Seen {
             terminal: None,
             token: None,
             before: None,
+            lost: false,
         },
         PATIENCE,
     ) {

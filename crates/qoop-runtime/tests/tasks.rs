@@ -268,6 +268,7 @@ async fn a_window_reads_a_tabs_open_task_without_its_token() {
         terminal: Some(terminal),
         token,
         before: None,
+        lost: false,
     };
     let mut window = d.attach("qoop-desktop").await;
     let answer = window
@@ -431,6 +432,7 @@ async fn board(c: &mut TestClient, board: bool) -> Option<Vec<qoop_runtime::cont
                 terminal: None,
                 token: None,
                 before: None,
+                lost: false,
             },
             PATIENCE,
         )
@@ -845,6 +847,7 @@ async fn a_close_from_qass_space_reads_qass_on_its_event() {
                     terminal: None,
                     token: None,
                     before: None,
+                    lost: false,
                 },
                 PATIENCE,
             )
@@ -940,6 +943,7 @@ async fn claim(
                 terminal: None,
                 token: None,
                 before: None,
+                lost: false,
             },
             PATIENCE,
         )

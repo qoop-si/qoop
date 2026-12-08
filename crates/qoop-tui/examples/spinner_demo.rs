@@ -42,6 +42,7 @@ fn agent(terminal: u32, workspace: i64, program: &str, state: &str) -> AgentRow 
         parked: false,
         background: 0,
         subagents: 0,
+        lost_background: 0,
         task: None,
         news: false,
         terminal,

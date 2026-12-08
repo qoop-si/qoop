@@ -385,6 +385,7 @@ impl Desk {
                 terminal: None,
                 token: None,
                 before: None,
+                lost: false,
             });
         }
         let newest = self

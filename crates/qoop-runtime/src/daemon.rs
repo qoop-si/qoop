@@ -5552,6 +5552,8 @@ async fn handle_control(
                         shell_pid,
                         background: u32::try_from(background).unwrap_or(u32::MAX),
                         subagents: u32::try_from(subagents).unwrap_or(u32::MAX),
+                        lost_background: u32::try_from(agents.lost_background_of(terminal))
+                            .unwrap_or(u32::MAX),
                         task,
                         command: agents.command(terminal),
                         clients: terminals
@@ -6195,6 +6197,7 @@ async fn handle_control(
             terminal,
             token,
             before,
+            lost,
         } => {
             // The asking terminal's space name, read in time or not at all: `qoop task rules`
             // stays quiet in qass's own space.
@@ -6211,7 +6214,10 @@ async fn handle_control(
             } else {
                 BTreeMap::new()
             };
-            Box::pin(crate::tasks::read(
+            // qass's own tab prints no rules, so it would take the notice and never show it.
+            let named = terminal.zip(token.as_ref()).is_some()
+                && space.as_deref() != Some(crate::tasks::QASS_SPACE);
+            let mut answer = Box::pin(crate::tasks::read(
                 id,
                 board,
                 task,
@@ -6224,7 +6230,27 @@ async fn handle_control(
                 agents,
                 store,
             ))
-            .await
+            .await;
+            // Told once, and only to the terminal that proved it is one (a read with a bad
+            // token came back `Failed` above): what a restart ended of its agent's background
+            // work. The marker on its row goes with the telling.
+            if lost
+                && named
+                && let (
+                    ControlResponse::Tasks {
+                        lost_background, ..
+                    },
+                    Some(t),
+                ) = (&mut answer, terminal)
+                && let Ok(jobs) = store.take_lost_background(i64::from(t)).await
+            {
+                // The marker goes whether or not a count was owed: it must never outlive it.
+                agents.set_lost_background(t, 0);
+                if jobs > 0 {
+                    *lost_background = Some(jobs as usize);
+                }
+            }
+            answer
         }
         ControlRequest::AskWrite {
             id,
@@ -7854,15 +7880,13 @@ fn spawn_agent_recorder(
         // What was last written for each terminal, so a rename or a state change, which
         // are announced through the same channel, does not write a row that says what the
         // row already says.
-        let mut written: BTreeMap<u32, Option<String>> = BTreeMap::new();
-        // When each tab's agent was first seen gone, while its row still names it.
-        let mut gone_since: BTreeMap<u32, std::time::Instant> = BTreeMap::new();
+        let mut recorded = Recorded::default();
         loop {
             match changes.recv().await {
                 Ok(stream) => {
                     record_stream(
                         (&agents, &terminals, &books, &connections),
-                        (&mut written, &mut gone_since),
+                        &mut recorded,
                         stream,
                     )
                     .await;
@@ -7874,7 +7898,7 @@ fn spawn_agent_recorder(
                     for stream in terminals.streams() {
                         record_stream(
                             (&agents, &terminals, &books, &connections),
-                            (&mut written, &mut gone_since),
+                            &mut recorded,
                             stream,
                         )
                         .await;
@@ -7940,12 +7964,15 @@ async fn record_stream(
         &Bookkeeping,
         &Arc<ConnectionRegistry>,
     ),
-    (written, gone_since): (
-        &mut BTreeMap<u32, Option<String>>,
-        &mut BTreeMap<u32, std::time::Instant>,
-    ),
+    recorded: &mut Recorded,
     stream: u32,
 ) {
+    let Recorded {
+        written,
+        gone_since,
+        background,
+        idle_since,
+    } = recorded;
     if books.stopping.load(std::sync::atomic::Ordering::SeqCst) {
         return;
     }
@@ -7955,14 +7982,44 @@ async fn record_stream(
     if terminals.workspace_of(stream).is_none() {
         written.remove(&stream);
         gone_since.remove(&stream);
+        background.remove(&stream);
+        idle_since.remove(&stream);
         return;
     }
     if books.is_marked(stream) {
-        // The sleep writes what the tab holds now; a wake starts any grace afresh.
+        // The sleep writes what the tab holds now; a wake starts any grace afresh, and its
+        // background count is written again from what the woken agent runs.
         gone_since.remove(&stream);
+        background.remove(&stream);
+        idle_since.remove(&stream);
         return;
     }
     let now = agent_program(agents, stream);
+    // Before the early return below: a count that moves says nothing about the agent's name.
+    if now.is_some() {
+        note_background(&books.store, agents, stream, (background, idle_since)).await;
+        // The row stops saying jobs were lost once the agent knows. A hooked agent is told at
+        // its session start, which takes the count from the store: the marker follows that. One
+        // with no such hook (cursor, goose, amp, opencode) is told by whoever prompts it, and
+        // its turn ends the wait. The store is never taken here for a hooked agent: a spinner
+        // drawn while it loads is no turn, and its session start has not asked yet.
+        if agents.lost_background_of(stream) > 0 {
+            let hooked = matches!(now.as_deref(), Some("claude" | "codex" | "gemini"));
+            if hooked {
+                if books
+                    .store
+                    .background_of(stream as i64)
+                    .await
+                    .is_ok_and(|(_, lost)| lost == 0)
+                {
+                    agents.set_lost_background(stream, 0);
+                }
+            } else if agents.is_working(stream) {
+                let _ = books.store.take_lost_background(stream as i64).await;
+                agents.set_lost_background(stream, 0);
+            }
+        }
+    }
     // Not yet known to be without an agent, and none there now: wait out the grace before
     // settling the conversation or writing the row. The tab is announced again once it is
     // over, so the write still happens when nothing else changes.
@@ -8024,7 +8081,79 @@ async fn record_stream(
         .await
         .is_ok()
     {
+        // The person quit the agent, so nothing it ran is owed an announcement; the row
+        // is not touched while the agent is only gone for the grace (a reboot keeps it).
+        if now.is_none() {
+            let _ = books.store.forget_background(stream as i64).await;
+            background.remove(&stream);
+            idle_since.remove(&stream);
+        }
         written.insert(stream, now);
+    }
+}
+
+/// What the recorder remembers between announcements, per terminal.
+#[derive(Default)]
+struct Recorded {
+    /// What was last written for each terminal's agent.
+    written: BTreeMap<u32, Option<String>>,
+    /// When each tab's agent was first seen gone, while its row still names it.
+    gone_since: BTreeMap<u32, std::time::Instant>,
+    /// The background count last written to the store.
+    background: BTreeMap<u32, i64>,
+    /// When the background count was first seen back at zero.
+    idle_since: BTreeMap<u32, std::time::Instant>,
+}
+
+/// Write down what the agent runs in the background (shells, monitors, sub agents), so a
+/// restart that ends it can be announced. A zero is written only once it has held for
+/// [`AGENT_GONE_GRACE`]: a screen without its footer (a dialog, a cleared screen) reads as
+/// nothing running, and must not erase what a reboot would need. The tab is announced again
+/// when the wait is over, so the zero is written even when nothing else changes.
+async fn note_background(
+    store: &crate::store::StoreHandle,
+    agents: &Arc<crate::agents::AgentRegistry>,
+    stream: u32,
+    (background, idle_since): (
+        &mut BTreeMap<u32, i64>,
+        &mut BTreeMap<u32, std::time::Instant>,
+    ),
+) {
+    let total = agents.background_of(stream).0 as i64;
+    if total > 0 {
+        idle_since.remove(&stream);
+        if background.get(&stream) != Some(&total)
+            && store
+                .set_background_live(stream as i64, total)
+                .await
+                .is_ok()
+        {
+            background.insert(stream, total);
+        }
+    } else if background.get(&stream).is_none_or(|n| *n > 0) {
+        // Not known yet (this daemon just started, or took the tab over in a live restart whose
+        // old daemon had a zero pending): the store may still say jobs run.
+        let first = !idle_since.contains_key(&stream);
+        if let Some(left) = gone_wait(idle_since, stream, std::time::Instant::now()) {
+            if first {
+                let agents = agents.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(left).await;
+                    agents.announce(stream);
+                });
+            }
+            return;
+        }
+        idle_since.remove(&stream);
+        // Written only when there is something to clear: one read per tab after a start.
+        let owed = background.contains_key(&stream)
+            || store
+                .background_of(stream as i64)
+                .await
+                .is_ok_and(|(live, _)| live > 0);
+        if !owed || store.set_background_live(stream as i64, 0).await.is_ok() {
+            background.insert(stream, 0);
+        }
     }
 }
 
@@ -9430,6 +9559,18 @@ async fn restore_rows(
         // The resume command is typed into the shell, and the send is what does
         // it: a tab whose send failed holds a shell, not a resumed agent, and the
         // report says so rather than counting an intent as a recovery.
+        // What the resumed agent ran in the background is over, and is written down before the
+        // resume line is typed: a fast agent's session start asks for it at once. Not resumed
+        // (no agent, its folder gone): nothing is owed to a tab with no agent in it, and a
+        // count kept would reach whatever starts there later. A sleep deleted the row already,
+        // so a wake finds nothing here.
+        let resuming = resume.is_some() && row.agent.is_some();
+        let lost = if resuming {
+            into.books.store.lose_background(row.id).await.unwrap_or(0)
+        } else {
+            let _ = into.books.store.forget_background(row.id).await;
+            0
+        };
         let mut sent = false;
         if let Some(argv) = resume {
             let mut line = shell_line(&argv);
@@ -9459,6 +9600,13 @@ async fn restore_rows(
                 })
                 .await;
             report.folder_gone.push(stream);
+        }
+        // Kept for the agent's first session start, and shown on its row meanwhile. A resume
+        // that was not typed leaves no agent to tell.
+        if resuming && !sent {
+            let _ = into.books.store.forget_background(row.id).await;
+        } else if lost > 0 {
+            into.agents.set_lost_background(stream, lost as usize);
         }
         match (&row.agent, sent) {
             _ if folder_gone.is_some() => {

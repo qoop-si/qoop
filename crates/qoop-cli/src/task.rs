@@ -457,12 +457,26 @@ pub(crate) struct Found {
     pub(crate) more: bool,
     space: Option<String>,
     item: Option<Box<ItemCardInfo>>,
+    /// Background jobs a restart ended, told once (only when `read_lost` asked).
+    lost_background: Option<usize>,
 }
 
 pub(crate) fn read(
     task: Option<i64>,
     before: Option<i64>,
     mine: bool,
+    patience: std::time::Duration,
+) -> std::io::Result<Found> {
+    read_lost(task, before, mine, false, patience)
+}
+
+/// [`read`], which with `lost` also takes what a restart ended of this terminal's background
+/// work: once, so only a session start asks.
+fn read_lost(
+    task: Option<i64>,
+    before: Option<i64>,
+    mine: bool,
+    lost: bool,
     patience: std::time::Duration,
 ) -> std::io::Result<Found> {
     let (terminal, token) = if mine { here() } else { (None, None) };
@@ -473,6 +487,7 @@ pub(crate) fn read(
         terminal,
         token,
         before,
+        lost,
     };
     match ask(request, patience)? {
         ControlResponse::Tasks {
@@ -481,6 +496,7 @@ pub(crate) fn read(
             more,
             space,
             item,
+            lost_background,
             ..
         } => Ok(Found {
             tasks,
@@ -488,6 +504,7 @@ pub(crate) fn read(
             more,
             space,
             item,
+            lost_background,
         }),
         ControlResponse::Failed { reason, .. } => Err(std::io::Error::other(reason)),
         other => Err(std::io::Error::other(format!(
@@ -1209,7 +1226,11 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             // Fast and quiet: a hook waits on this at every session start and request. No daemon in time
             // means the plain rules; qass's own space gets nothing.
             let (terminal, _) = here();
-            let found = terminal.and_then(|_| read(None, None, true, RULES_PATIENCE).ok());
+            // The session start (no `--turn`) also takes what a restart ended of this agent's
+            // background work, told once.
+            let at_start = !has("--turn");
+            let found =
+                terminal.and_then(|_| read_lost(None, None, true, at_start, RULES_PATIENCE).ok());
             if found.as_ref().and_then(|f| f.space.as_deref()) == Some(QASS_SPACE) {
                 return Ok(());
             }
@@ -1242,6 +1263,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                 return Ok(());
             }
             println!("{RULES}");
+            if let Some(jobs) = found.as_ref().and_then(|f| f.lost_background) {
+                println!("{}", lost_background_line(jobs));
+            }
             println!("{}", repo_rules(own.as_deref()));
             if let Some(block) = learned(here.as_deref(), false) {
                 println!("{block}");
@@ -1271,6 +1295,20 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
 }
 
+/// What an agent is told once at its first session start after a restart ended its background
+/// work: it still believes a watch is armed, and nothing says it is not.
+fn lost_background_line(jobs: usize) -> String {
+    let what = if jobs == 1 {
+        "1 background job".to_string()
+    } else {
+        format!("{jobs} background jobs")
+    };
+    format!(
+        "qoop restarted, and {what} of yours (shells, monitors, sub agents, background terminals) \
+         ended with it. Check what you still need, such as a CI watch or a sub agent, and start it again."
+    )
+}
+
 /// The op that writes an item's steps. Headers go as their own op: a daemon from before phases
 /// refuses it, and the refusal says it is older, rather than keeping the headers as steps to
 /// tick.
@@ -1288,6 +1326,15 @@ fn steps_op(steps: Vec<String>) -> TaskOp {
 #[cfg(test)]
 mod tests {
     const OWNER_MD: &str = "# What qass learned\n\n## Everywhere\n- Keep recaps short (said 3x: 10-18 blog, 10-21 shop; learned 10-25, new)\n\n## Repo qoop-si/qoop\n- Use the project formatter (said 2x)\n\n## Every prompt\n- Prove done with a real run (said 4x: 10-20 shop)\n\n## Every prompt acme/shop\n- Never name the vendor\n\n## Repo acme/shop\n- Use the fast tier\n";
+
+    #[test]
+    fn the_restart_notice_names_the_count_and_what_to_do() {
+        let one = super::lost_background_line(1);
+        assert!(one.contains("1 background job of yours"), "{one}");
+        assert!(super::lost_background_line(4).contains("4 background jobs of yours"));
+        assert!(one.contains("start it again"), "{one}");
+        assert!(!one.contains('\u{2014}'), "{one}");
+    }
 
     #[test]
     fn learned_rules_are_the_sections_for_here() {

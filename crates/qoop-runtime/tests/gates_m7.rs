@@ -465,6 +465,7 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             terminal: Some(terminal),
             token: None,
             before: None,
+            lost: false,
         },
         ControlRequest::AskLeft {
             id: "x30".into(),
