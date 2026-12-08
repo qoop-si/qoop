@@ -1663,14 +1663,15 @@ mod tests {
         assert!(said.contains("(older notes left out: Read"));
         assert!(said.contains("- note 1499\n") && !said.contains("- note 0000"));
         assert!(said.find("Your voice: captain") < said.find("Your notes"));
-        // A voice larger than any room is cut and the notes make way: still under the limit.
+        // A voice larger than any room is cut at 3,500 characters (the notes get what is left,
+        // or nothing, by the length of the paths): still under the limit.
         let big = start_with("9000");
         assert!(
             big.chars().count() < 10_000,
             "{} chars",
             big.chars().count()
         );
-        assert!(big.contains("Your voice: captain") && !big.contains("Your notes"));
+        assert!(big.contains("Your voice: captain") && !big.contains(&" ".repeat(3500)));
     }
 
     #[test]
