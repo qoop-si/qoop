@@ -1559,9 +1559,10 @@ mod tests {
     /// qass installs whole into its own folder, where every agent reads it, its programs
     /// runnable, changes nothing the second time, and uninstalls to its own state while a
     /// neighbour's file stays.
-    /// At every start and compaction qass is handed its lessons and its own notes, each cut at
-    /// 8,000 characters with a line that says so, and nothing for a file that is not there; then
-    /// its voice, as `qoop qass persona` prints it. Each message of theirs checks the voice too.
+    /// At every start and compaction qass is handed its lessons (cut at 4,500 characters with a
+    /// line that says so), its voice, as `qoop qass persona` prints it, and the newest of its own
+    /// notes in the room left under 9,500 characters, nothing for a file that is not there.
+    /// Each message of theirs checks the voice too.
     #[test]
     fn qass_starts_with_its_lessons_and_notes() {
         use std::os::unix::fs::PermissionsExt;
@@ -1571,7 +1572,8 @@ mod tests {
         std::fs::create_dir_all(&bin).expect("bin");
         std::fs::write(
             bin.join("qoop"),
-            "#!/bin/sh\n[ \"$1 $2\" = 'qass persona' ] && echo 'Your voice: captain'\ntrue\n",
+            // A long custom voice (about 2.9k), the worst case the start has to fit.
+            "#!/bin/sh\n[ \"$1 $2\" = 'qass persona' ] && { echo 'Your voice: captain'; printf \"%${PAD:-2900}s\\n\" x; }\ntrue\n",
         )
         .expect("write");
         std::fs::set_permissions(bin.join("qoop"), std::fs::Permissions::from_mode(0o755))
@@ -1595,15 +1597,17 @@ mod tests {
             prompt.ends_with("cardcheck.sh\" voice"),
             "each message checks the voice: {prompt}"
         );
-        let start = || {
+        let start_with = |pad: &str| {
             let out = std::process::Command::new("sh")
                 .args(["-c", &command])
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .env("PAD", pad)
                 .output()
                 .expect("sh");
             assert!(out.status.success(), "the hook exits 0");
             String::from_utf8(out.stdout).expect("utf-8")
         };
+        let start = || start_with("2900");
         let said = start();
         assert!(!said.contains("Lessons from the owner") && !said.contains("Your notes"));
         assert!(
@@ -1612,8 +1616,14 @@ mod tests {
         );
         std::fs::create_dir_all(&dirs.owner).expect("owner dir");
         std::fs::create_dir_all(&dirs.data).expect("data dir");
-        std::fs::write(dirs.owner.join("lessons.md"), "- a lesson -> do it\n").expect("lessons");
-        std::fs::write(dirs.data.join("memory.md"), "n".repeat(9000)).expect("memory");
+        std::fs::write(
+            dirs.owner.join("lessons.md"),
+            format!("- a lesson -> do it\n{}", "z".repeat(6000)),
+        )
+        .expect("lessons");
+        // Notes grow at the end: 1,500 lines, the newest last.
+        let notes: String = (0..1500).map(|i| format!("- note {i:04}\n")).collect();
+        std::fs::write(dirs.data.join("memory.md"), notes).expect("memory");
         // The start records the voice it loaded, so the first message is not told it again.
         let check = dirs.data.join(".claude/skills/qass/cardcheck.sh");
         std::fs::create_dir_all(check.parent().expect("dir")).expect("skill dir");
@@ -1639,13 +1649,27 @@ mod tests {
         assert!(again.stdout.is_empty(), "nothing new at the first message");
         assert!(said.contains("Lessons from the owner") && said.contains("- a lesson -> do it"));
         assert!(said.contains("Your notes"));
-        assert!(said.contains(&"n".repeat(8000)) && !said.contains(&"n".repeat(8001)));
-        assert!(said.contains("(cut at 8000 characters: the rest of"));
-        assert_eq!(
-            said.matches("cut at 8000").count(),
-            1,
-            "only the notes are cut"
+        // Claude Code keeps only 2,000 characters of a hook's output past 10,000, so the whole
+        // start stays under 9,500 whatever the files hold.
+        assert!(
+            said.chars().count() < 10_000,
+            "{} chars",
+            said.chars().count()
         );
+        assert!(said.contains("(cut at 4500 characters: the rest of"));
+        assert!(said.contains(&"z".repeat(4400)) && !said.contains(&"z".repeat(4501)));
+        // The notes keep their newest end, whole lines.
+        assert!(said.contains("(older notes left out: Read"));
+        assert!(said.contains("- note 1499\n") && !said.contains("- note 0000"));
+        assert!(said.find("Your voice: captain") < said.find("Your notes"));
+        // A voice larger than any room is cut and the notes make way: still under the limit.
+        let big = start_with("9000");
+        assert!(
+            big.chars().count() < 10_000,
+            "{} chars",
+            big.chars().count()
+        );
+        assert!(big.contains("Your voice: captain") && !big.contains("Your notes"));
     }
 
     #[test]
@@ -1700,13 +1724,9 @@ mod tests {
         // is an absolute path, Claude Code's own syntax; `Edit` covers every tool that writes a
         // file, and a deny wins over `dontAsk`). qass has no mode left to deny.
         let settings: serde_json::Value = serde_json::from_str(&folder).expect("settings json");
-        // qass keeps the model's own window: under a cap of its own it compacted every few
-        // turns and lost what it had learned about the owner.
-        assert!(
-            settings["env"]
-                .get("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
-                .is_none()
-        );
+        // A cap of 100k left 25k of room and compacted every few turns; 300k leaves about 225k,
+        // while no cap let the context reach 776k, every turn re-reading all of it.
+        assert_eq!(settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "300000");
         let deny: Vec<&str> = settings["permissions"]["deny"]
             .as_array()
             .expect("a deny list")
