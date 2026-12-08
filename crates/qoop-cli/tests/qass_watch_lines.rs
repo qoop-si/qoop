@@ -1120,9 +1120,10 @@ fn a_rest_with_background_work_is_said_once_none_runs() {
     assert!(w.read("data/bghold").is_empty());
 }
 
-/// Fewer running than when the hold began is said too, once.
+/// Fewer running than when the hold began is not news while some still run (2 to 1 woke qass
+/// for nothing 80 times in two days); once none runs it is said, once.
 #[test]
-fn a_background_count_that_drops_is_said_once() {
+fn a_background_count_that_drops_is_said_once_none_runs() {
     let w = Watch::new();
     w.snaps(&[
         rows(&[row(5, "working", "")]),
@@ -1130,9 +1131,12 @@ fn a_background_count_that_drops_is_said_once() {
         rows(&[resting("1.1", 1)]),
     ]);
     let (lines, _) = w.run(11, &[]);
-    assert_eq!(lines, [rest_line("1.1", 1)]);
-    // Held at its stop, so the one line is the drop.
+    assert!(lines.is_empty(), "{lines:?}");
     assert!(w.read("data/quiet.log").contains("bg: held 2"));
+    assert!(w.read("data/bghold").starts_with("5 1 2 "));
+    w.snaps(&[rows(&[resting("1.1", 0)])]);
+    let (lines, _) = w.run(11, &[]);
+    assert_eq!(lines, [rest_line("1.1", 0)]);
     assert!(w.read("data/bghold").is_empty());
 }
 
@@ -1180,6 +1184,58 @@ fn a_spent_hold_holds_no_later_stop() {
     );
     assert_eq!(w.read("data/quiet.log").matches("bg: held").count(), 1);
     assert!(w.read("data/bghold").ends_with(" spent\n"));
+}
+
+/// A spent hold goes only once none run: a stop with one job left (a dev server and another job,
+/// the other one ended) does not start a second 300 s hold at the stop after it.
+#[test]
+fn a_spent_hold_stays_while_some_job_runs() {
+    let w = Watch::new();
+    w.put(
+        "data/prompted.log",
+        &format!("{} {QASS} T5\n", now() + 3600),
+    );
+    w.snaps(&[
+        rows(&[row(5, "working", "")]),
+        rows(&[resting("1.1", 2)]),
+        "sleep 11".into(),
+        rows(&[row(5, "working", "")]),
+        rows(&[resting("1.2", 1)]),
+        rows(&[row(5, "working", "")]),
+        rows(&[resting("1.3", 1)]),
+    ]);
+    let (lines, _) = w.run(1, &[("QASS_BG_LIMIT", "2")]);
+    assert_eq!(
+        lines,
+        [
+            rest_line("1.1", 2),
+            rest_line("1.2", 1),
+            rest_line("1.3", 1)
+        ]
+    );
+    assert_eq!(w.read("data/quiet.log").matches("bg: held").count(), 1);
+    assert!(
+        w.read("data/bghold").starts_with("5 1 2 ") && w.read("data/bghold").ends_with(" spent\n")
+    );
+}
+
+/// A stop with no job left ends the hold and takes its usual class at once (not through the tick).
+#[test]
+fn a_stop_with_no_job_left_ends_the_hold() {
+    let w = Watch::new();
+    w.put(
+        "data/prompted.log",
+        &format!("{} {QASS} T5\n", now() + 3600),
+    );
+    w.snaps(&[
+        rows(&[row(5, "working", "")]),
+        rows(&[resting("1.1", 2)]),
+        rows(&[row(5, "working", "")]),
+        rows(&[resting("1.2", 0)]),
+    ]);
+    let (lines, _) = w.run(1, &[]);
+    assert_eq!(lines, [rest_line("1.2", 0)]);
+    assert!(w.read("data/bghold").is_empty());
 }
 
 /// A job that ends wakes the agent, which works and stops again: with the settle a real watcher

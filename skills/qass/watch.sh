@@ -78,11 +78,12 @@
 #   with routine on, a rest with no task; with routine silent such a rest stays routine. The tick
 #   lets it go, as its row is then (`bg:<n>` with some still running), into the short hold (or
 #   `again` for work in progress that is the rest said last again) when
-#   fewer run than when the hold began (none included) and it still rests, or once the hold has
-#   lasted QASS_BG_LIMIT seconds (300), whichever comes first. A stop in between keeps the first
-#   count and start (`bghold` in qass's folder); a stop with fewer running ends the hold and is
+#   none run any more and it still rests, or once the hold has
+#   lasted QASS_BG_LIMIT seconds (300), whichever comes first (one of two jobs ending is not
+#   news: 80 of 93 such lines needed nothing). A stop in between keeps the first
+#   count and start (`bghold` in qass's folder); a stop with none running ends the hold and is
 #   held as any line. Past its limit the hold is spent: a job that never ends (a dev server)
-#   holds none of the agent's later stops, until fewer run. Said, never stopped.
+#   holds none of the agent's later stops, until none run. Said, never stopped.
 #   The lines said at once above are never held so.
 # - A remote whose daemon left with no agent on it, and lines that went stale, go to
 #   quiet.log instead. Held lines and marks outlive a restart of this script.
@@ -197,18 +198,18 @@ settled="$defs"'
 again="$defs"'
 ($b | rows) as $new | $due[] | $new[.] // empty | select(.state | waits) | line(.; "hands-off")'
 
-# $b is a row array; the background hold of terminal $t, generation $g, begun with $n at work:
-# with the agent at rest, its line once fewer run, or `late <line>` once the hold ran out
+# $b is a row array; the background hold of terminal $t, generation $g:
+# with the agent at rest, its line once none run, or `late <line>` once the hold ran out
 # ($late); `keep` while it rests or works, else `drop` (gone, restarted, blocked, or on a claim
 # or the owner: those lines go their own way). A spent hold ($spent: its limit was said) says
-# nothing more and goes once fewer run.
+# nothing more and goes once none run.
 bgcheck="$defs"'
 ($b | rows)[$t] as $r
 | if $r == null or $r.generation != $g or $r.task.claimed == true
      or ($r.task.stage? // "") == "waiting-human" then "drop"
   elif ($r.state == "idle" or $r.state == "done") | not then
     (if $r.state == "working" or $r.state == "starting" then "keep" else "drop" end)
-  elif ($r.background // 0) < $n then (if $spent then "drop" else line($r; $from) end)
+  elif ($r.background // 0) == 0 then (if $spent then "drop" else line($r; $from) end)
   elif $spent then "keep"
   elif $late then "late " + line($r; $from)
   else "keep" end'
@@ -875,7 +876,7 @@ bghold_file() { if [ -z "$1" ]; then echo "$dir/bghold"; else echo "$dir/bghold-
 # the background (see the top of this file). A plain rest with no task stays routine while routine
 # is silent, and a line joins a short hold already there (one just let go). Whatever else was held
 # for the agent is older news and goes, a person hold too: the line let go meets the brief again.
-# A stop with fewer at work than the hold began with ends it, and takes its usual class. Fails for
+# A stop with none at work ends it, and takes its usual class. Fails for
 # a line it does not hold. Runs under the settle lock.
 bg_hold() { # label line
     local f h n o_g o_n o_s _
@@ -888,13 +889,13 @@ bg_hold() { # label line
     read -r _ o_g o_n _ _ o_s _ <<< "$(grep "^$L_T " "$f" 2>/dev/null | tail -1 || true)"
     [ "${o_g:-}" = "$L_G" ] || o_n=""
     # A spent hold (a job that never ends, a dev server): each stop takes its usual class at once.
-    [ -z "$o_n" ] || [ "$n" -lt "$o_n" ] || [ -n "${o_s:-}" ] || return 0
+    [ -z "$o_n" ] || [ "$n" -eq 0 ] || [ -n "${o_s:-}" ] || return 0
     [ -n "$o_n" ] || [ "$n" -gt 0 ] || return 1
     ! { routine_quiet && [ "$L_STAGE" = - ] && routine "$2"; } || return 1
     ! awk -v t="$L_T" '$1 == t && $3 == "short" { f = 1 } END { exit !f }' "$h" 2>/dev/null || return 1
-    # Fewer jobs than at the start: the line takes its own class, and the hold goes only once
+    # No jobs left (or a spent hold): the line takes its own class, and the hold goes only once
     # that line is held there (`bg_drop`), so a crash between the two loses nothing.
-    [ -z "$o_n" ] || { [ "$n" -ge "$o_n" ] || BG_DROP="$L_T"; return 1; }
+    [ -z "$o_n" ] || { [ "$n" -gt 0 ] || BG_DROP="$L_T"; return 1; }
     { grep -v "^$L_T " "$f" 2>/dev/null || true
       echo "$L_T $L_G $n $(date +%s) $L_FROM"; } > "$f.tmp"
     mv "$f.tmp" "$f"
@@ -935,7 +936,7 @@ bg_check() {
                 "$bgcheck" 2>/dev/null)"; then
                 r=keep; [ "$late" = false ] || { r=drop; note "bg: unreadable" "$t $g $n $since $from $spent"; }
             fi
-            # A stop with fewer jobs already went to its own class (`bg_hold`, `bg_drop`): the
+            # A stop with no jobs already went to its own class (`bg_hold`, `bg_drop`): the
             # hold is over, and handing it on again would say that stop twice. At the limit,
             # that line stands for it: the hold is spent.
             if [ "$r" != keep ] && [ -n "$r" ] && [ "$r" != drop ] &&
