@@ -4763,11 +4763,33 @@ async fn handle_control(
                     },
                 };
             };
-            if let Err(e) = terminals.set_session_title(session, title, store).await {
+            if let Err(e) = terminals
+                .set_session_title(session.clone(), title.clone(), store)
+                .await
+            {
                 return ControlResponse::Failed {
                     id,
                     reason: format!("the name could not be saved: {e}"),
                 };
+            }
+            // The agent's own list says the same: Claude Code and Codex are told, off the
+            // request's path (each is a program started). A clear has nothing to tell.
+            if let (Some(title), Some(agent)) = (title, agents.agent(terminal))
+                && let qoop_domain::AgentIdentity::Known { program, .. } = agent.identity
+            {
+                let cwd = terminals.cwd_of(terminal);
+                tokio::task::spawn_blocking(move || {
+                    let transcript = claude_transcript(&session);
+                    if let Err(e) = crate::agent_name::rename(
+                        &program,
+                        &session,
+                        &title,
+                        cwd.as_deref(),
+                        transcript,
+                    ) {
+                        crate::say!("qoopd: {program} was not told its new name: {e}");
+                    }
+                });
             }
             agents.announce(terminal);
             ControlResponse::Renamed { id }
