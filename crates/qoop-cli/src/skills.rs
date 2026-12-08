@@ -931,7 +931,8 @@ mod tests {
         // the owner hands to qass from its agent's tab (`<card> <handle> you decide`) and its relay.
         // Still 501 since 2026-11-26: the voice (`qoop qass persona`) rode on existing lines.
         // 503 since 2026-12-05: how to name an agent to the owner (space and name, as a link).
-        assert!(skill.lines().count() <= 503, "SKILL.md grew past 503 lines");
+        // 505 since 2026-12-09: a menu whose call the screen cuts is read whole from the session.
+        assert!(skill.lines().count() <= 505, "SKILL.md grew past 505 lines");
         for want in [
             "`qoop qass persona`",
             "He chose B: <option B>. Those are the words of the owner: do only what they allow, and ask before anything more.",
