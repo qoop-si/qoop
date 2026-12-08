@@ -1,6 +1,7 @@
 {
   "env": {
-    "SLASH_COMMAND_TOOL_CHAR_BUDGET": "3000"
+    "SLASH_COMMAND_TOOL_CHAR_BUDGET": "3000",
+    "CLAUDE_CODE_AUTO_COMPACT_WINDOW": "300000"
   },
   "bashOutputMaxChars": 15000,
   "disableClaudeAiConnectors": true,
@@ -26,7 +27,7 @@
       { "matcher": "", "hooks": [{ "type": "command", "command": "\"@QASS_DATA@/.claude/skills/qass/cardcheck.sh\" voice" }] }
     ],
     "SessionStart": [
-      { "matcher": "", "hooks": [{ "type": "command", "command": "show() { if [ -s \"$2\" ]; then echo \"$1 ($2):\"; head -c 8000 \"$2\"; [ \"$(wc -c < \"$2\")\" -gt 8000 ] && printf '\\n%s\\n' \"(cut at 8000 characters: the rest of $2 is not loaded)\"; fi; }; show \"Lessons from the owner\" \"@QASS_CONFIG@/lessons.md\"; show \"Your notes\" \"@QASS_DATA@/memory.md\"; qoop qass persona 2>/dev/null; \"@QASS_DATA@/.claude/skills/qass/cardcheck.sh\" voice >/dev/null 2>&1; echo \"qass: your skill is @QASS_DATA@/.claude/skills/qass (its scripts too), your notes @QASS_DATA@/memory.md, your scratch @QASS_DATA@/scratch/. After a wake or a resume the fleet watcher is not running; start it again (Start, step 3) from that dir before anything else.\"; true" }] }
+      { "matcher": "", "hooks": [{ "type": "command", "command": "l=\"@QASS_CONFIG@/lessons.md\"; m=\"@QASS_DATA@/memory.md\"; pre=\"$(if [ -s \"$l\" ]; then printf '%s\\n' \"Lessons from the owner ($l):\"; head -c 4500 \"$l\"; printf '\\n'; [ \"$(wc -c < \"$l\")\" -gt 4500 ] && printf '%s\\n' \"(cut at 4500 characters: the rest of $l is not loaded)\"; fi; qoop qass persona 2>/dev/null | head -c 3500; echo \"qass: your skill is @QASS_DATA@/.claude/skills/qass (its scripts too), your notes @QASS_DATA@/memory.md, your scratch @QASS_DATA@/scratch/. After a wake or a resume the fleet watcher is not running; start it again (Start, step 3) from that dir before anything else.\")\"; room=$((9200 - ${#pre})); printf '%s\\n' \"$pre\"; if [ -s \"$m\" ] && [ \"$room\" -ge 500 ]; then printf '%s\\n' \"Your notes ($m):\"; if [ \"$(wc -c < \"$m\")\" -gt \"$room\" ]; then printf '%s\\n' \"(older notes left out: Read $m for them)\"; tail -c $((room + 1)) \"$m\" | sed 1d; else cat \"$m\"; fi; fi; \"@QASS_DATA@/.claude/skills/qass/cardcheck.sh\" voice >/dev/null 2>&1; true" }] }
     ]
   }
 }

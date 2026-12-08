@@ -49,10 +49,11 @@ may ask for more, never allow more.
 ## Learning
 
 When you correct it or say how you want things, it keeps the rule in
-`$(qoop paths qass-config)/lessons.md` (8,000 characters at most, loaded at every start and
+`$(qoop paths qass-config)/lessons.md` (4,500 characters at most, loaded at every start and
 after every compaction, with its own notes in `memory.md`). A lesson can let it settle a kind of
-reversible step at once, never anything that always asks. qass keeps its conversation in the
-model's full window, so it compacts rarely and keeps what it learned.
+reversible step at once, never anything that always asks. qass compacts its conversation
+at 300,000 tokens, so every wake re-reads less, and what it learned stays in the
+lessons and notes it is handed again.
 
 Each night at 04:30 a run in `$(qoop paths data)/learn` reads what you typed to every agent that
 day (`qoop history --since <when>`, which leaves out what qoop and qass typed for you, other
