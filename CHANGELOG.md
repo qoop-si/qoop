@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.28.1](https://github.com/qoop-si/qoop/compare/v0.28.0...v0.28.1) (2026-12-08)
+
+
+### Fixed
+
+* **desktop:** a failed agent's Inbox card can be answered ([351fccc](https://github.com/qoop-si/qoop/commit/351fccc7e882974a93e59fccaa525d3a229bf1d6))
+* **desktop:** read a failure row without drawing unmeasured glyphs ([77f6f2a](https://github.com/qoop-si/qoop/commit/77f6f2a6b34d7dd3cc3049062760e83412e0d5f5))
+* **runtime:** a sidebar rename reaches the agent's own session name ([4d2e0ee](https://github.com/qoop-si/qoop/commit/4d2e0ee0a75c7984c1505b513c05ac40cd4a757e))
+* **tui:** keep the New agent search and its pick in step ([7c6251b](https://github.com/qoop-si/qoop/commit/7c6251b257bb8e0b0b8fc43d554e5ed801bdc2a8))
+* **tui:** list every earlier conversation in New agent and search them ([88cc246](https://github.com/qoop-si/qoop/commit/88cc24662bf68879b303982f90d6f3e04edef4d9))
+
 ## [0.28.0](https://github.com/qoop-si/qoop/compare/v0.27.0...v0.28.0) (2026-12-07)
 
 
