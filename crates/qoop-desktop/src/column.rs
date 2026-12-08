@@ -95,9 +95,12 @@ impl Tally<'_> {
 pub enum EditFor {
     Rename(i64),
     New,
+    /// The name of the conversation in this terminal, in the agent page.
+    Agent(u32),
 }
 
-/// The rename field in a space's heading, or the new-space field under the strip.
+/// The rename field in a space's heading, the new-space field under the strip, or the agent
+/// page's rename field.
 pub struct SpaceEdit {
     pub target: EditFor,
     pub field: Entity<Field>,
@@ -376,6 +379,7 @@ impl Desk {
     pub(crate) fn space_answered(
         &mut self,
         answer: &ControlResponse,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some((target, _)) = self.space_writes.remove(answer.request_id()) else {
@@ -385,10 +389,26 @@ impl Desk {
         match answer {
             ControlResponse::Failed { reason, .. } => {
                 if ours && let Some(edit) = self.space_edit.as_mut() {
-                    edit.said = Some(reason.clone());
+                    edit.said = Some(match target {
+                        // A conversation's refusal read as a sentence.
+                        EditFor::Agent(_) => capital_first(reason),
+                        _ => reason.clone(),
+                    });
                 }
             }
             other => {
+                // A conversation's name is in the agent rows, which the daemon announces: the field
+                // closes on the answer, and a held row shows the live title again.
+                if let EditFor::Agent(terminal) = target {
+                    if let Some(held) = self.held.as_mut() {
+                        held.titles.remove(&terminal);
+                    }
+                    if ours {
+                        self.close_space_edit(window, cx);
+                    }
+                    cx.notify();
+                    return true;
+                }
                 match (other, target) {
                     (ControlResponse::WorkspaceCreated { workspace, .. }, _) => {
                         self.made.push(*workspace)
@@ -433,6 +453,11 @@ impl Desk {
                     .space(id)
                     .map_or_else(|| "This Mac".to_string(), state::machine_name),
                 EditFor::New => "This Mac".to_string(),
+                EditFor::Agent(terminal) => self
+                    .model
+                    .row(terminal)
+                    .and_then(|r| self.model.space(r.workspace))
+                    .map_or_else(|| "This Mac".to_string(), state::machine_name),
             };
             edit.said = Some(format!("No answer from {machine}. Try again."));
         }
@@ -472,6 +497,28 @@ impl Desk {
             f
         });
         self.open_space_edit(EditFor::Rename(space), field, window, cx);
+    }
+
+    /// Open the rename field of the agent page for the conversation in `terminal`, its name
+    /// selected. Empty gives the conversation its agent's own title back.
+    pub(crate) fn open_agent_rename(
+        &mut self,
+        terminal: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(row) = self.model.row(terminal) else {
+            return;
+        };
+        let name = state::title_of(row);
+        let field = cx.new(|cx| {
+            let mut f = Field::new("Empty gives it its own title back", cx);
+            f.label = Some(format!("New name for {name}").into());
+            f.set_text(&name);
+            f.select_all();
+            f
+        });
+        self.open_space_edit(EditFor::Agent(terminal), field, window, cx);
     }
 
     /// Open the new-space field under the strip, its placeholder the name an empty Enter makes.
@@ -528,6 +575,7 @@ impl Desk {
             let to = match edit.target {
                 EditFor::Rename(space) => self.name_handle(space, cx),
                 EditFor::New => self.new_space_focus.clone(),
+                EditFor::Agent(_) => self.rename_focus.clone(),
             };
             window.focus(&to, cx);
         }
@@ -561,6 +609,10 @@ impl Desk {
                 .space(space)
                 .is_some_and(|w| state::short_space(w) == typed),
             EditFor::New => false,
+            EditFor::Agent(terminal) => self
+                .model
+                .row(terminal)
+                .is_some_and(|r| state::title_of(r) == typed),
         };
         if typed.is_empty() || same {
             // The keys stay where the click put them.
@@ -595,6 +647,30 @@ impl Desk {
                         id: link::fresh_id("rename"),
                         workspace: space,
                         name: typed,
+                    },
+                    "Renaming",
+                )
+            }
+            EditFor::Agent(terminal) => {
+                if out {
+                    return;
+                }
+                // The name it has: sent as it is, it would only pin the agent's own title.
+                let same = self
+                    .model
+                    .row(terminal)
+                    .is_some_and(|r| state::title_of(r) == typed);
+                if same {
+                    self.space_edit = None;
+                    cx.notify();
+                    return;
+                }
+                (
+                    ControlRequest::RenameSession {
+                        id: link::fresh_id("rename"),
+                        terminal,
+                        // Empty gives the conversation its agent's own title back.
+                        title: Some(typed).filter(|t| !t.is_empty()),
                     },
                     "Renaming",
                 )
@@ -1570,7 +1646,12 @@ impl Desk {
     }
 
     /// A space field and the line under it.
-    fn edit_box(&self, edit: &SpaceEdit, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn edit_box(
+        &self,
+        edit: &SpaceEdit,
+        t: &Theme,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         div()
             .id("side-edit")
             .debug_selector(|| "side-edit".to_string())
@@ -1824,4 +1905,10 @@ fn icon_button(id: impl Into<ElementId>, label: &str, icon: Icon, t: &Theme) -> 
         .rounded(px(6.))
         .hover(|s| ui::paint(s, t.hover()))
         .child(ui::icon(icon, 14., c(t.t1)))
+}
+
+/// `text` with its first letter capital: a daemon's refusal ("its agent has not said which
+/// conversation this is yet") read as a sentence.
+fn capital_first(text: &str) -> String {
+    capital(text.trim())
 }

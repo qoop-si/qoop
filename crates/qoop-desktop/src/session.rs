@@ -751,6 +751,13 @@ impl Desk {
             .flex_col()
             .gap(px(10.))
             .child(self.tab_row(term.terminal, inbox, t, cx))
+            // The conversation's rename field, under the row of the Rename button that opened it.
+            .when_some(
+                self.space_edit
+                    .as_ref()
+                    .filter(|e| e.target == crate::column::EditFor::Agent(term.terminal)),
+                |d, edit| d.child(div().max_w(px(480.)).child(self.edit_box(edit, t, cx))),
+            )
             .child(
                 div()
                     .flex_1()
@@ -928,6 +935,25 @@ impl Desk {
                     &format!("on {}: open it there", state::machine_name(w)),
                     t,
                 ))
+            })
+            .when(row.is_some_and(|r| r.agent), |d| {
+                d.child(
+                    ui::control("rename-agent", Role::Button, "Rename agent", t)
+                        .track_focus(&self.rename_focus)
+                        .debug_selector(|| "rename-agent".to_string())
+                        .flex()
+                        .items_center()
+                        .h(px(30.))
+                        .px(px(10.))
+                        .rounded(px(9.))
+                        .text_size(px(12.5))
+                        .text_color(c(t.t1))
+                        .hover(|s| ui::paint(s, t.hover()))
+                        .child("Rename")
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_agent_rename(shown, window, cx)
+                        })),
+                )
             })
             .child(
                 ui::control(

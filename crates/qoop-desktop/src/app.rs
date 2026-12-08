@@ -180,6 +180,8 @@ pub struct Desk {
     pub(crate) more_focus: std::cell::RefCell<HashMap<i64, FocusHandle>>,
     pub(crate) name_focus: std::cell::RefCell<HashMap<i64, FocusHandle>>,
     pub(crate) new_space_focus: FocusHandle,
+    /// The agent page's Rename button: the keys come back to it when its field closes.
+    pub(crate) rename_focus: FocusHandle,
     /// The pointer is on the open menu, which covers the column (and blocks its hover).
     pub(crate) menu_hovered: bool,
     /// The menu a press outside it just closed: that press on its own `...` only closes it.
@@ -480,6 +482,7 @@ impl Desk {
             menu_items: std::array::from_fn(|_| cx.focus_handle()),
             name_focus: Default::default(),
             new_space_focus: cx.focus_handle().tab_stop(true),
+            rename_focus: cx.focus_handle().tab_stop(true),
             menu_hovered: false,
             menu_closed_by_press: None,
             more_focus: Default::default(),
@@ -681,7 +684,7 @@ impl Desk {
     }
 
     fn answer(&mut self, answer: ControlResponse, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space_answered(&answer, cx)
+        if self.space_answered(&answer, window, cx)
             || self.answer_reply(&answer, cx)
             || self.report_came(&answer, window, cx)
             || self.remote_setting_came(&answer)

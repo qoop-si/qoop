@@ -10950,3 +10950,159 @@ fn enter_sends_the_pick_the_panel_shows(cx: &mut TestAppContext) {
         "the card's waits"
     );
 }
+
+/// Open the agent page of terminal 1 and its Rename: the field holds the conversation's name,
+/// selected, with a label that names it.
+fn rename_agent_field(
+    desk: &Entity<Desk>,
+    vcx: &mut VisualTestContext,
+) -> (String, std::ops::Range<usize>) {
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(1), window, cx)));
+    vcx.run_until_parked();
+    click_on(vcx, "rename-agent");
+    desk.read_with(vcx, |d, cx| {
+        let f = d.space_edit.as_ref().expect("editing").field.read(cx);
+        (f.text.clone(), f.selection())
+    })
+}
+
+/// Rename on an agent's page opens a field with the conversation's name selected; what is typed
+/// goes as `RenameSession` for that terminal, trimmed. It says Renaming until the answer, then
+/// closes, and the title the daemon announces is the one drawn.
+#[gpui::test]
+fn rename_on_the_agent_page_renames_the_conversation(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let (text, selection) = rename_agent_field(&desk, &mut vcx);
+    assert_eq!(
+        (text.as_str(), selection),
+        ("Bun test suite status", 0.."Bun test suite status".len()),
+        "the name, selected"
+    );
+    assert!(vcx.debug_bounds("side-edit").is_some(), "the field");
+    vcx.simulate_input("  Billing fix  ");
+    sent(&mut rx);
+    vcx.simulate_keystrokes("enter");
+    let asked = sent_request(&mut rx, |r| {
+        matches!(r, ControlRequest::RenameSession { .. })
+    })
+    .expect("a session rename");
+    assert!(
+        matches!(&asked, ControlRequest::RenameSession { terminal: 1, title: Some(t), .. } if t == "Billing fix"),
+        "{asked:?}"
+    );
+    let said = |desk: &Entity<Desk>, vcx: &VisualTestContext| {
+        desk.read_with(vcx, |d, _| {
+            d.space_edit.as_ref().and_then(|e| e.said.clone())
+        })
+    };
+    assert_eq!(said(&desk, &vcx).as_deref(), Some("Renaming"));
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Renamed {
+            id: asked.request_id().to_string(),
+        },
+    );
+    assert!(
+        desk.read_with(&vcx, |d, _| d.space_edit.is_none()),
+        "answered: the field closes"
+    );
+}
+
+/// A refusal is said under the field in plain words and the typed name stays; Escape cancels
+/// and sends nothing; the name as it is sends nothing either; an empty name is sent, which
+/// gives the conversation its agent's own title back.
+#[gpui::test]
+fn the_agent_rename_says_a_refusal_keeps_the_name_and_cancels_cleanly(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let _ = rename_agent_field(&desk, &mut vcx);
+    vcx.simulate_input("Billing fix");
+    sent(&mut rx);
+    vcx.simulate_keystrokes("enter");
+    let asked = sent_request(&mut rx, |r| {
+        matches!(r, ControlRequest::RenameSession { .. })
+    })
+    .expect("sent");
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Failed {
+            id: asked.request_id().to_string(),
+            reason: "its agent has not said which conversation this is yet".into(),
+        },
+    );
+    let (said, typed) = desk.read_with(&vcx, |d, cx| {
+        let e = d.space_edit.as_ref().expect("still open");
+        (e.said.clone(), e.field.read(cx).text.clone())
+    });
+    assert_eq!(
+        said.as_deref(),
+        Some("Its agent has not said which conversation this is yet")
+    );
+    assert_eq!(typed, "Billing fix", "what was typed stays");
+    assert!(vcx.debug_bounds("side-edit-said").is_some());
+    vcx.simulate_keystrokes("escape");
+    assert!(
+        desk.read_with(&vcx, |d, _| d.space_edit.is_none()),
+        "escape"
+    );
+    assert!(
+        sent_request(&mut rx, |r| matches!(
+            r,
+            ControlRequest::RenameSession { .. }
+        ))
+        .is_none()
+    );
+    // The same name is no rename.
+    let _ = rename_agent_field(&desk, &mut vcx);
+    sent(&mut rx);
+    vcx.simulate_keystrokes("enter");
+    assert!(
+        sent_request(&mut rx, |r| matches!(
+            r,
+            ControlRequest::RenameSession { .. }
+        ))
+        .is_none(),
+        "the same name is not sent"
+    );
+    assert!(desk.read_with(&vcx, |d, _| d.space_edit.is_none()));
+    // Empty: the agent's own title again.
+    let _ = rename_agent_field(&desk, &mut vcx);
+    vcx.simulate_keystrokes("backspace");
+    sent(&mut rx);
+    vcx.simulate_keystrokes("enter");
+    let asked = sent_request(&mut rx, |r| {
+        matches!(r, ControlRequest::RenameSession { .. })
+    })
+    .expect("an empty name is sent");
+    assert!(
+        matches!(
+            asked,
+            ControlRequest::RenameSession {
+                terminal: 1,
+                title: None,
+                ..
+            }
+        ),
+        "{asked:?}"
+    );
+}
+
+/// A tab that is not an agent has no Rename: a name is of a conversation.
+#[gpui::test]
+fn a_shell_tab_has_no_rename(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            d.model
+                .rows
+                .iter_mut()
+                .find(|r| r.terminal == 1)
+                .expect("row")
+                .agent = false;
+            d.open(Page::Session(1), window, cx);
+        })
+    });
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("rename-agent").is_none());
+}
