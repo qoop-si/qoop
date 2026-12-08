@@ -30,7 +30,7 @@ const SERVE_STALE: Duration = Duration::from_secs(120);
 /// stopped, so the index before it is answered again rather than every ask waiting on it.
 const REFRESH_MOST: Duration = Duration::from_secs(900);
 /// Sessions a list holds at most.
-const MOST: u32 = 200;
+const MOST: u32 = 2000;
 /// Days an activity covers at most.
 const MOST_DAYS: u32 = 366;
 /// How long one look at a directory may take: a dead mount answers late or never.

@@ -4984,6 +4984,23 @@ enum MenuOutcome {
     Passthrough(Vec<u8>),
 }
 
+/// Change the search of the agents list, and pick the first match, else the first row: the person
+/// typing is after a conversation, and enter takes it.
+fn edit_search(state: &mut State, edit: impl FnOnce(&mut String)) {
+    let MenuKind::Agents {
+        agents,
+        earlier,
+        query,
+        ..
+    } = &mut state.menu_kind
+    else {
+        return;
+    };
+    edit(query);
+    let found = !query.is_empty() && !earlier_shown(earlier, query).is_empty();
+    state.menu = Some(if found { agents.len() + 1 } else { 0 });
+}
+
 /// Decide what one read of stdin meant while the menu is open.
 ///
 /// Up and down move, as do `k` and `j`; enter chooses, esc closes; a row's own
@@ -5028,6 +5045,31 @@ fn menu_key(state: &mut State, selected: usize, bytes: &[u8]) -> MenuOutcome {
             byte if byte == state.config.prefix || byte == crate::keys::DETACH => {
                 state.menu = None;
                 return MenuOutcome::Passthrough(bytes[at - 1..].to_vec());
+            }
+            0x7f | 0x08 if matches!(state.menu_kind, MenuKind::Agents { .. }) => {
+                edit_search(state, |q| {
+                    q.pop();
+                });
+            }
+            0x15 if matches!(state.menu_kind, MenuKind::Agents { .. }) => {
+                edit_search(state, String::clear)
+            }
+            lead if matches!(state.menu_kind, MenuKind::Agents { .. }) => {
+                // Typing finds an earlier conversation, so a letter is never a move there; the
+                // arrows move. A multi-byte character is read whole.
+                let len = match lead {
+                    0xf0.. => 4,
+                    0xe0.. => 3,
+                    0xc0.. => 2,
+                    _ => 1,
+                };
+                let end = (at - 1 + len).min(bytes.len());
+                if let Ok(text) = std::str::from_utf8(&bytes[at - 1..end])
+                    && text.chars().all(|c| !c.is_control())
+                {
+                    edit_search(state, |q| q.push_str(text));
+                }
+                at = end;
             }
             letter => {
                 if letter == b'k' || letter == b'j' {
@@ -5142,6 +5184,9 @@ pub enum MenuKind {
         /// The daemon answered: an empty list then says so in the title, rather than
         /// leaving the person to wonder whether anything is still coming.
         heard: bool,
+        /// What was typed to find an earlier conversation: each word must be in its title,
+        /// its agent or where it ran. Empty lists them all.
+        query: String,
     },
     /// What a right press on a row of the column offers: qass leaving that tab or space alone,
     /// or watching it again. `name` is the row's, for the title.
@@ -5183,7 +5228,10 @@ pub fn menu_rows(kind: &MenuKind) -> Vec<(String, String)> {
             ("terminal".to_string(), String::new()),
         ],
         MenuKind::Agents {
-            agents, earlier, ..
+            agents,
+            earlier,
+            query,
+            ..
         } => agents
             .iter()
             .map(|a| {
@@ -5200,7 +5248,7 @@ pub fn menu_rows(kind: &MenuKind) -> Vec<(String, String)> {
                 (a.name.clone(), right)
             })
             .chain([("other command".to_string(), String::new())])
-            .chain(earlier.iter().map(|row| {
+            .chain(earlier_shown(earlier, query).into_iter().map(|row| {
                 let title = row.title.as_deref().unwrap_or("untitled");
                 let title = if crate::width::width(title) > MENU_TITLE {
                     format!(
@@ -5238,9 +5286,31 @@ pub fn menu_rows(kind: &MenuKind) -> Vec<(String, String)> {
 const MENU_COMMAND: usize = 30;
 /// The most columns an earlier conversation's title takes in the agents list.
 const MENU_TITLE: usize = 44;
-/// Earlier conversations the agents list offers at most; a list longer than the window
-/// scrolls with the pick.
-const EARLIER: usize = 50;
+/// The most earlier conversations one ask for a space brings back: the list scrolls with the pick
+/// and is narrowed by typing, so none is left out for the list being long.
+const EARLIER: u32 = 2000;
+
+/// The earlier conversations a typed `query` leaves: every word in the title, the agent or the
+/// place it ran, in any case; all of them for an empty query.
+fn earlier_shown<'a>(
+    earlier: &'a [qoop_runtime::control::SessionRow],
+    query: &str,
+) -> Vec<&'a qoop_runtime::control::SessionRow> {
+    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
+    earlier
+        .iter()
+        .filter(|row| {
+            let hay = format!(
+                "{} {} {}",
+                row.title.as_deref().unwrap_or_default(),
+                row.agent,
+                row.cwd.as_deref().unwrap_or_default()
+            )
+            .to_lowercase();
+            words.iter().all(|w| hay.contains(w.as_str()))
+        })
+        .collect()
+}
 
 /// The directories `space`'s tabs are in, each once: where its earlier conversations were.
 fn space_dirs(state: &State, space: i64) -> Vec<String> {
@@ -5250,6 +5320,15 @@ fn space_dirs(state: &State, space: i64) -> Vec<String> {
         .filter(|row| row.workspace == space)
         .filter_map(usable_cwd)
         .collect();
+    // The space's own folder: where a new tab starts, and where its conversations are first looked for.
+    dirs.extend(
+        state
+            .spaces
+            .iter()
+            .filter(|w| w.id == space)
+            .filter_map(|w| w.dir.clone())
+            .filter(|dir| std::path::Path::new(dir).is_absolute()),
+    );
     // And where its sleeping tabs were: a space asleep but one tab worked in every one of them.
     dirs.extend(
         state
@@ -5278,8 +5357,7 @@ fn ask_earlier(state: &mut State, space: i64) {
         dirs,
         from_ms: None,
         to_ms: None,
-        // Room for the ones already open, which are left out.
-        limit: (EARLIER * 2) as u32,
+        limit: EARLIER,
     });
 }
 
@@ -5390,7 +5468,7 @@ fn take_earlier(
     if reading {
         return false;
     }
-    *earlier = resumable(&state.rows, sessions, EARLIER);
+    *earlier = resumable(&state.rows, sessions, usize::MAX);
     *heard = true;
     true
 }
@@ -5470,12 +5548,23 @@ pub fn menu_title(kind: &MenuKind) -> String {
             name,
             earlier,
             heard,
+            query,
             ..
         } => {
-            if *heard && earlier.is_empty() {
+            let found = earlier_shown(earlier, query).len();
+            if !query.is_empty() && found == 0 {
+                format!(" new agent in {name}, nothing earlier matches \"{query}\"")
+            } else if !query.is_empty() {
+                format!(
+                    " new agent in {name}, find \"{query}\", {found} of {}",
+                    earlier.len()
+                )
+            } else if !*heard {
+                format!(" new agent in {name}, reading earlier chats")
+            } else if earlier.is_empty() {
                 format!(" new agent in {name}, nothing earlier here")
             } else {
-                format!(" new agent in {name}")
+                format!(" new agent in {name}, {} earlier", earlier.len())
             }
         }
         // As root said out loud: every agent started there will run as root.
@@ -5695,6 +5784,7 @@ fn apply_menu_choice(state: &mut State, item: usize, request: &mut u64) -> MenuS
                     earlier: Vec::new(),
                     again: false,
                     heard: false,
+                    query: String::new(),
                 };
                 state.menu = Some(0);
                 ask_earlier(state, space);
@@ -5714,13 +5804,15 @@ fn apply_menu_choice(state: &mut State, item: usize, request: &mut u64) -> MenuS
             space,
             agents,
             earlier,
+            query,
             ..
         } => {
             // An earlier conversation is carried on in a new tab where it ran, with the line its
             // agent resumes by, and no name asked: it has one.
+            let shown = earlier_shown(&earlier, &query);
             if let Some(row) = item
                 .checked_sub(agents.len() + 1)
-                .and_then(|n| earlier.get(n))
+                .and_then(|n| shown.get(n).copied())
                 && let Some(line) = row.resume.as_deref()
             {
                 *request += 1;
@@ -19751,6 +19843,139 @@ mod tests {
         assert!(s.prompt.is_none(), "no name is asked");
     }
 
+    /// The agents list lists every earlier conversation the daemon sent, not the newest few, and
+    /// typing finds one among them: every word, in any case, in its title, agent or place. The
+    /// first match is picked, enter carries that one on (not the row that sat at that place in
+    /// the whole list), backspace widens the list again, and a title says how many are left.
+    #[test]
+    fn typing_in_the_agents_list_finds_among_every_earlier_conversation() {
+        use qoop_runtime::control::SessionRow;
+        let dir = std::env::temp_dir().display().to_string();
+        let mut s = state();
+        s.rows
+            .iter_mut()
+            .find(|r| r.terminal == 1)
+            .expect("space 1 row")
+            .cwd = Some(dir);
+        let mut request = 0;
+        open_new(&mut s, 1);
+        let _ = apply_menu_choice(&mut s, 0, &mut request);
+        let session = |n: usize, title: &str| SessionRow {
+            key: format!("/k/{n}"),
+            agent: if n.is_multiple_of(2) {
+                "claude"
+            } else {
+                "codex"
+            }
+            .to_string(),
+            id: format!("id-{n}"),
+            cwd: Some(format!("/w/{}", if n < 100 { "app" } else { "web" })),
+            title: Some(title.to_string()),
+            started_at: None,
+            updated_at: Some((crate::sidebar::now_unix() - 3600 - n as i64) * 1000),
+            tokens: 1,
+            prompts: 1,
+            resume: Some(format!("agent --resume id-{n}")),
+            gone: false,
+        };
+        let mut sessions: Vec<SessionRow> =
+            (0..120).map(|n| session(n, &format!("task {n}"))).collect();
+        sessions[110] = session(110, "Fix the LOGIN form");
+        let mut dirty = false;
+        apply(
+            &mut s,
+            ControlResponse::AgentSessions {
+                id: "earlier-1".into(),
+                reading: false,
+                sessions,
+            },
+            &mut request,
+            &mut dirty,
+        );
+        let first = menu_rows(&s.menu_kind)
+            .iter()
+            .position(|(name, _)| name == "other command")
+            .expect("other command")
+            + 1;
+        assert_eq!(
+            menu_rows(&s.menu_kind).len() - first,
+            120,
+            "none is cut off the end"
+        );
+        assert!(menu_title(&s.menu_kind).ends_with("120 earlier"));
+
+        // Words in any order, any case; the first match is picked.
+        let _ = menu_key(&mut s, 0, b"login FIX");
+        assert_eq!(s.menu, Some(first));
+        let rows = menu_rows(&s.menu_kind);
+        assert_eq!(rows.len() - first, 1);
+        assert_eq!(rows[first].0, "Fix the LOGIN form");
+        assert!(menu_title(&s.menu_kind).ends_with("find \"login FIX\", 1 of 120"));
+        // A letter typed is never a move.
+        let _ = menu_key(&mut s, first, b"j");
+        assert_eq!(
+            menu_rows(&s.menu_kind).len() - first,
+            0,
+            "no match for 'login FIXj'"
+        );
+        assert_eq!(s.menu, Some(0), "nothing found: back on the first row");
+        let _ = menu_key(&mut s, 0, b"\x7f");
+        assert_eq!(menu_rows(&s.menu_kind).len() - first, 1);
+
+        // Enter carries the found one on, in the directory it ran in.
+        match apply_menu_choice(&mut s, first, &mut request) {
+            MenuSend::Control(ControlRequest::CreateTerminal { id, cwd, .. }) => {
+                assert_eq!(cwd.as_deref(), Some("/w/web"));
+                assert_eq!(
+                    s.pending_agents.get(&id).map(|(c, _)| c.as_str()),
+                    Some("agent --resume id-110")
+                );
+            }
+            _ => panic!("carrying on is a create"),
+        }
+
+        // The agent and the place are searched too, and ctrl-u clears the search.
+        open_new(&mut s, 1);
+        let _ = apply_menu_choice(&mut s, 0, &mut request);
+        s.menu_kind = match std::mem::take(&mut s.menu_kind) {
+            MenuKind::Agents {
+                space,
+                name,
+                agents,
+                ..
+            } => MenuKind::Agents {
+                space,
+                name,
+                agents,
+                earlier: (0..120).map(|n| session(n, &format!("task {n}"))).collect(),
+                again: false,
+                heard: true,
+                query: String::new(),
+            },
+            other => other,
+        };
+        let _ = menu_key(&mut s, 0, "codex /w/web".as_bytes());
+        let rows = menu_rows(&s.menu_kind);
+        assert_eq!(rows.len() - first, 10, "odd tasks of 100 to 119");
+        let _ = menu_key(&mut s, first, b"\x15");
+        assert_eq!(menu_rows(&s.menu_kind).len() - first, 120);
+    }
+
+    /// A space's own folder is where its earlier conversations are looked for first, tab or no
+    /// tab there.
+    #[test]
+    fn the_agents_list_looks_in_the_spaces_own_folder() {
+        let home = tempfile::tempdir().expect("dir");
+        let mut s = state();
+        let space = 1;
+        s.spaces
+            .iter_mut()
+            .find(|w| w.id == space)
+            .expect("space")
+            .dir = Some(home.path().display().to_string());
+        assert!(space_dirs(&s, space).contains(&home.path().display().to_string()));
+    }
+
     /// The palette asks for every earlier conversation when it opens, takes the answer while it
     /// is open, and carries one on in the space that works in its directory.
     #[test]
@@ -19949,8 +20174,12 @@ mod tests {
             earlier: Vec::new(),
             again: false,
             heard: false,
+            query: String::new(),
         };
-        assert_eq!(menu_title(&s.menu_kind), " new agent in app");
+        assert_eq!(
+            menu_title(&s.menu_kind),
+            " new agent in app, reading earlier chats"
+        );
         assert_eq!(
             menu_rows(&s.menu_kind),
             vec![
@@ -19992,6 +20221,7 @@ mod tests {
             earlier: Vec::new(),
             again: false,
             heard: false,
+            query: String::new(),
         };
         assert!(matches!(
             apply_menu_choice(&mut s, 1, &mut request),
