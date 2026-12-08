@@ -271,6 +271,10 @@ pub struct AgentRegistry {
     /// Each terminal's last [`Coarse`] state: what tells a change a board shows from one it does
     /// not. A terminal's entry goes when it closes, so a number handed out again starts clean.
     tokens: Mutex<BTreeMap<u32, Coarse>>,
+    /// How many background jobs a restart ended in each terminal whose agent was resumed, until
+    /// the agent is told (`lost_background` of its row). Memory only: the store holds the
+    /// count the notice reads, so a second restart loses this marker and not the notice.
+    lost_background: Mutex<BTreeMap<u32, usize>>,
     /// The terminals that hold an open task, read from the store at start and after every task
     /// write: a plain shell, or qass's tab, never makes a board read again.
     task_terminals: Mutex<BTreeSet<u32>>,
@@ -826,6 +830,44 @@ impl AgentRegistry {
         }
     }
 
+    /// A restart ended this many background jobs of the resumed agent in `stream`; zero clears
+    /// the marker. Announced, so its row and every client hear it.
+    pub fn set_lost_background(&self, stream: u32, jobs: usize) {
+        {
+            let mut lost = self.lost_background.lock().unwrap();
+            let before = if jobs == 0 {
+                lost.remove(&stream)
+            } else {
+                lost.insert(stream, jobs)
+            };
+            if before.unwrap_or(0) == jobs {
+                return;
+            }
+        }
+        self.announce(stream);
+    }
+
+    /// Whether the agent in `stream` is in a turn of its own (not merely starting). An agent
+    /// that never calls `qoop task rules` is told by being prompted, so its turn ends the wait.
+    pub fn is_working(&self, stream: u32) -> bool {
+        self.terminals
+            .lock()
+            .unwrap()
+            .get(&stream)
+            .is_some_and(|a| matches!(a.belief.state, AgentRuntimeState::Working))
+    }
+
+    /// How many background jobs a restart ended in `stream`, until its agent is told; zero when
+    /// none, and for a terminal that was not restored.
+    pub fn lost_background_of(&self, stream: u32) -> usize {
+        self.lost_background
+            .lock()
+            .unwrap()
+            .get(&stream)
+            .copied()
+            .unwrap_or(0)
+    }
+
     /// What runs in the background, all kinds together (the footer's shells and monitors, and
     /// the sub-agents), and how many of those are sub-agents: read under one lock, so the two
     /// agree.
@@ -987,6 +1029,7 @@ impl AgentRegistry {
         Ok(Self {
             watch: ProcWatch::new()?,
             tokens: Mutex::new(BTreeMap::new()),
+            lost_background: Mutex::new(BTreeMap::new()),
             task_terminals: Mutex::new(BTreeSet::new()),
             tasks_due: Arc::new(AtomicBool::new(false)),
             by_pid: Mutex::new(HashMap::new()),
@@ -1538,6 +1581,7 @@ impl AgentRegistry {
         self.person_draft.lock().unwrap().remove(&stream);
         self.commands.lock().unwrap().remove(&stream);
         self.typed_by.lock().unwrap().remove(&stream);
+        self.lost_background.lock().unwrap().remove(&stream);
         self.drop_expectations_touching(stream);
         // A terminal that is gone is a change like any other. Closing one answers as soon
         // as the request is accepted, but the terminal itself lives until its teardown

@@ -984,6 +984,7 @@ async fn a_task_tab_sleeping_and_waking_each_make_a_board_read_once() {
             terminal: None,
             token: None,
             before: None,
+            lost: false,
         },
     )
     .await;

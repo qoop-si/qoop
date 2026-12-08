@@ -1250,6 +1250,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 terminal: Some(terminal),
                 token,
                 before,
+                lost,
             } => {
                 let (link, terminal) = terminal_in(terminal);
                 let request = R::TaskRead {
@@ -1259,6 +1260,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                     terminal: Some(terminal),
                     token,
                     before,
+                    lost,
                 };
                 self.send_one(link, request).await
             }
@@ -2310,6 +2312,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 items,
                 item,
                 loose,
+                lost_background,
             } => {
                 for t in &mut tasks {
                     t.terminal = t
@@ -2331,6 +2334,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                     items,
                     item,
                     loose,
+                    lost_background,
                 };
                 self.respond(&tasks).await
             }
@@ -3380,6 +3384,7 @@ mod tests {
                     terminal: None,
                     token: None,
                     before: None,
+                    lost: false,
                 },
             ),
         ];
@@ -3723,6 +3728,7 @@ mod tests {
             terminal: None,
             token: None,
             before: None,
+            lost: false,
         }
     }
 
@@ -3739,6 +3745,7 @@ mod tests {
             items,
             item: None,
             loose: None,
+            lost_background: None,
         }
     }
 
@@ -3772,6 +3779,7 @@ mod tests {
                 terminal: None,
                 token: None,
                 before: None,
+                lost: false,
             },
             ControlRequest::TaskRead {
                 id: "c".into(),
@@ -3780,6 +3788,7 @@ mod tests {
                 terminal: Some(5),
                 token: None,
                 before: None,
+                lost: false,
             },
         ] {
             mux.control(ControlRequest::Via {
@@ -3989,6 +3998,7 @@ mod tests {
             terminal,
             token: None,
             before: None,
+            lost: false,
         };
         mux.control(read("t1", Some(terminal_out(1, 1).expect("fits"))))
             .await
@@ -4000,6 +4010,46 @@ mod tests {
         assert!(remote_rx.try_recv().is_err(), "the remote was asked");
         let asked: ControlRequest = body_of(&home_rx.try_recv().expect("home was asked"));
         assert_eq!(asked, read("t2", None));
+        // A session start's read for the notice of a restart's lost jobs reaches the
+        // machine that runs the tab with its ask kept, and its answer comes back with the count.
+        let mut ask_lost = read("t3", Some(terminal_out(1, 1).expect("fits")));
+        if let ControlRequest::TaskRead { lost, .. } = &mut ask_lost {
+            *lost = true;
+        }
+        mux.control(ask_lost).await.expect("sent");
+        let asked: ControlRequest = body_of(&remote_rx.try_recv().expect("the remote was asked"));
+        assert!(
+            matches!(asked, ControlRequest::TaskRead { lost: true, .. }),
+            "the relay dropped the ask: {asked:?}"
+        );
+        mux.answer(
+            1,
+            ControlResponse::Tasks {
+                id: "t3".into(),
+                tasks: Vec::new(),
+                events: Vec::new(),
+                more: false,
+                space: None,
+                items: None,
+                item: None,
+                loose: None,
+                lost_background: Some(2),
+            },
+        )
+        .await
+        .expect("answered");
+        let told: ControlResponse = body_of(&mux.down);
+        assert!(
+            matches!(
+                told,
+                ControlResponse::Tasks {
+                    lost_background: Some(2),
+                    ..
+                }
+            ),
+            "the relay dropped the count: {told:?}"
+        );
+        mux.down.clear();
 
         let task = |terminal: i64| -> qoop_runtime::control::TaskInfo {
             serde_json::from_value(serde_json::json!({
@@ -4019,6 +4069,7 @@ mod tests {
                 items: None,
                 item: None,
                 loose: None,
+                lost_background: None,
             },
         )
         .await

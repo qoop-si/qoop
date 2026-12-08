@@ -1325,6 +1325,7 @@ fn the_task_strip_is_the_tabs_own_task(cx: &mut TestAppContext) {
         items: None,
         item: None,
         loose: None,
+        lost_background: None,
     };
     answer(&desk, &mut vcx, tasks("someone-else", vec![task.clone()]));
     assert!(

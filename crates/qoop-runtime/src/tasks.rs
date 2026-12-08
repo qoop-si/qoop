@@ -19,7 +19,7 @@ use crate::control::{
 use crate::store::{HandleError, StoreHandle, now};
 
 /// The space qass works in: nothing there opens a task on its own.
-const QASS_SPACE: &str = "qass";
+pub(crate) const QASS_SPACE: &str = "qass";
 
 /// The most a `Tasks` answer carries, serialized, under the 65,536 byte frame.
 const ANSWER_BYTES: usize = 60_000;
@@ -967,6 +967,7 @@ pub(crate) async fn read(
         items: items.as_ref().map(|_| Vec::new()),
         item: card.clone().map(Box::new),
         loose: loose.map(|_| 0),
+        lost_background: None,
     })
     .map_or(ANSWER_BYTES, |v| v.len() + 64);
     let mut budget = ANSWER_BYTES.saturating_sub(envelope);
@@ -1015,6 +1016,7 @@ pub(crate) async fn read(
         items,
         item,
         loose,
+        lost_background: None,
     }
 }
 

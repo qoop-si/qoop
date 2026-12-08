@@ -73,6 +73,7 @@ impl Board {
             terminal: None,
             token: None,
             before: None,
+            lost: false,
         };
         Some(match via {
             Some(workspace) => ControlRequest::Via {
@@ -410,6 +411,7 @@ mod tests {
             items: None,
             item: None,
             loose: None,
+            lost_background: None,
         };
         assert!(board.answered(&said));
         assert_eq!(board.read, Read::Old);

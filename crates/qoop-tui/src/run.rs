@@ -4282,6 +4282,7 @@ impl State {
             terminal: Some(terminal),
             token: None,
             before: None,
+            lost: false,
         })
     }
 
@@ -17850,6 +17851,7 @@ mod tests {
             qass_skip: false,
             background: 0,
             subagents: 0,
+            lost_background: 0,
             task: None,
             news: false,
             terminal,

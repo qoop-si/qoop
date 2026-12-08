@@ -757,6 +757,11 @@ pub enum ControlRequest {
         token: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         before: Option<i64>,
+        /// Also take what a restart ended of this terminal's background work, once, into
+        /// `Tasks::lost_background`: `qoop task rules` at a session start asks, nothing else
+        /// does. Needs `terminal` with its token. A daemon from before it ignores the key.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        lost: bool,
     },
     /// Write to the owner's question inbox. `Add` and `Close` come from qass, with the token
     /// of a terminal in qass's own space; `Answer` and `Dismiss` are the owner's, from a
@@ -2464,6 +2469,11 @@ pub enum ControlResponse {
         /// task with no status: a client then draws no row of them.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         loose: Option<usize>,
+        /// How many background jobs a restart ended in the asking terminal's agent, when the
+        /// read asked (`lost`) and some were owed: told once. Absent otherwise, and from an
+        /// older daemon.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        lost_background: Option<usize>,
     },
     /// An `AskWrite` landed on `card`.
     AskWritten {
@@ -3031,6 +3041,12 @@ pub struct AgentRow {
     /// Written only when above zero, and zero from a daemon that predates it.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub subagents: u32,
+    /// How many background jobs (shells, monitors, sub agents) a restart ended in this resumed
+    /// agent, until the agent is told on its session start. The agent believes its watches are
+    /// armed when they are not, so a client shows it and qass re-prompts it. Written only when
+    /// above zero, and zero from a daemon that predates it: an older client ignores the key.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub lost_background: u32,
     /// The task the agent in this terminal opened and has not had closed (`qoop task`).
     /// Absent when there is none, and from a daemon that predates tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3777,6 +3793,94 @@ mod tests {
         assert!(matches!(ignored, ControlRequest::ListWorkspaces { .. }));
     }
 
+    /// The background work a restart ended crosses old clients and daemons both ways: written
+    /// only when there is some, absent from an older daemon, and a client from before it (the
+    /// phone, an older `qoop`) parses the new daemon's answers and ignores the new keys.
+    #[test]
+    fn lost_background_work_crosses_old_clients_both_ways() {
+        // A row from an older daemon parses with it absent; a new one skips it at zero.
+        let old: AgentRow =
+            serde_json::from_str(r#"{"terminal":1,"workspace":1,"state":"idle"}"#).expect("decode");
+        assert_eq!(old.lost_background, 0);
+        let none = serde_json::to_string(&old).expect("encode");
+        assert!(!none.contains("lost_background"), "{none}");
+        let mut row = old;
+        row.lost_background = 3;
+        let json = serde_json::to_string(&row).expect("encode");
+        assert!(json.contains(r#""lost_background":3"#), "{json}");
+        // An old client: a row type that knows none of it still reads everything else.
+        #[derive(serde::Deserialize)]
+        struct OldRow {
+            terminal: u32,
+            workspace: i64,
+            state: String,
+        }
+        let seen: OldRow = serde_json::from_str(&json).expect("an old client parses the row");
+        assert_eq!(
+            (seen.terminal, seen.workspace, seen.state.as_str()),
+            (1, 1, "idle")
+        );
+
+        // The answer: the key is written only when something was owed.
+        let tasks = |lost_background| ControlResponse::Tasks {
+            id: "t".into(),
+            tasks: Vec::new(),
+            events: Vec::new(),
+            more: false,
+            space: None,
+            items: None,
+            item: None,
+            loose: None,
+            lost_background,
+        };
+        let plain = serde_json::to_string(&tasks(None)).expect("encode");
+        assert!(!plain.contains("lost_background"), "{plain}");
+        let told = serde_json::to_string(&tasks(Some(2))).expect("encode");
+        assert!(told.contains(r#""lost_background":2"#), "{told}");
+        #[derive(serde::Deserialize)]
+        struct OldTasks {
+            id: String,
+            tasks: Vec<serde_json::Value>,
+            #[serde(default)]
+            more: bool,
+        }
+        let seen: OldTasks = serde_json::from_str(&told).expect("an old client parses the answer");
+        assert_eq!(
+            (seen.id.as_str(), seen.tasks.len(), seen.more),
+            ("t", 0, false)
+        );
+        // And the new client reads an old daemon's answer, which has no such key.
+        let back: ControlResponse = serde_json::from_str(&plain).expect("decode");
+        assert!(matches!(
+            back,
+            ControlResponse::Tasks {
+                lost_background: None,
+                ..
+            }
+        ));
+
+        // The request: the key is written only when asked, and an old daemon ignores it.
+        let ask = |lost| ControlRequest::TaskRead {
+            id: "r".into(),
+            board: false,
+            task: None,
+            terminal: Some(1),
+            token: Some("t".into()),
+            before: None,
+            lost,
+        };
+        let quiet = serde_json::to_string(&ask(false)).expect("encode");
+        assert!(!quiet.contains("lost"), "{quiet}");
+        let asked = serde_json::to_string(&ask(true)).expect("encode");
+        assert!(asked.contains(r#""lost":true"#), "{asked}");
+        let old_daemon: ControlRequest =
+            serde_json::from_str(&quiet.replace("}", r#","future_key":1}"#)).expect("decode");
+        assert!(matches!(
+            old_daemon,
+            ControlRequest::TaskRead { lost: false, .. }
+        ));
+    }
+
     /// A sleeping row carries when it slept; a row from an older daemon
     /// parses with it absent, and an older client ignores what it does not
     /// know (no `deny_unknown_fields` on the struct).
@@ -3804,6 +3908,7 @@ mod tests {
             qass_skip: false,
             background: 0,
             subagents: 0,
+            lost_background: 0,
             task: None,
             terminal: 3,
             workspace: 1,

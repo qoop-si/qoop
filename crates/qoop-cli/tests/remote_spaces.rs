@@ -641,6 +641,7 @@ async fn a_remote_tabs_task_comes_back_in_its_merged_number(tui: &mut Tui, termi
             terminal: Some(terminal),
             token: None,
             before: None,
+            lost: false,
         })
         .await;
         let tasks = tui

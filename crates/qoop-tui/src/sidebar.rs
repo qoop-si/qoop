@@ -2904,7 +2904,17 @@ fn said(agent: &AgentRow) -> Option<(String, crate::theme::Role)> {
         // quietly, so a person does not take a busy agent for a free one.
         _ if shown_state(agent) == "idle" => {
             let n = agent.background.saturating_sub(agent.subagents) as usize;
-            (n > 0).then(|| format!("{n} background task{}", if n == 1 { "" } else { "s" }))
+            let lost = agent.lost_background as usize;
+            // A restart ended its jobs and it has not been told yet: it reads idle and
+            // believes its watches are armed, so the row says they are not.
+            if lost > 0 {
+                Some(format!(
+                    "restart ended {lost} job{}",
+                    if lost == 1 { "" } else { "s" }
+                ))
+            } else {
+                (n > 0).then(|| format!("{n} background task{}", if n == 1 { "" } else { "s" }))
+            }
         }
         _ => None,
     };
@@ -5177,6 +5187,7 @@ mod tests {
             qass_skip: false,
             background: 0,
             subagents: 0,
+            lost_background: 0,
             task: None,
             news: false,
             terminal,
@@ -5222,6 +5233,7 @@ mod tests {
             qass_skip: false,
             background: 0,
             subagents: 0,
+            lost_background: 0,
             task: None,
             news: false,
             terminal,
@@ -6068,6 +6080,7 @@ mod tests {
             qass_skip: false,
             background: 0,
             subagents: 0,
+            lost_background: 0,
             task: None,
             news: false,
             terminal,
@@ -6344,6 +6357,7 @@ mod tests {
             qass_skip: false,
             background: 0,
             subagents: 0,
+            lost_background: 0,
             task: None,
             news: false,
             terminal: 5,
@@ -6399,6 +6413,7 @@ mod tests {
             qass_skip: false,
             background: 0,
             subagents: 0,
+            lost_background: 0,
             task: None,
             news: false,
             terminal: 5,
@@ -8806,6 +8821,24 @@ mod tests {
         assert!(item_row(&column, &item(3)).text.contains("bg:3"));
         assert!(!item_row(&column, &item(0)).text.contains("bg:"));
     }
+    /// A resumed agent whose background jobs a restart ended, and that has not been told yet,
+    /// reads idle: its row says the jobs are gone, in words, and goes back to normal once told.
+    #[test]
+    fn an_idle_agent_whose_jobs_a_restart_ended_says_so() {
+        use crate::theme::Role;
+        let with = |state: &str, lost: u32| {
+            let mut a = agent(1, 1, "claude", state);
+            a.lost_background = lost;
+            said(&a)
+        };
+        let faint = |text: &str| Some((text.to_string(), Role::Faint));
+        assert_eq!(with("idle", 3), faint("restart ended 3 jobs"));
+        assert_eq!(with("idle", 1), faint("restart ended 1 job"));
+        assert_eq!(with("idle", 0), None);
+        // A working agent is busy with its own turn, and the notice reaches it at its start.
+        assert_eq!(with("working", 3), None);
+    }
+
     /// An agent running sub-agents leads its second row with how many, in its turn and after
     /// it, so a cut never takes the count; starting one more is the count's own news. What it
     /// wants or what failed is said alone, in its own colour.

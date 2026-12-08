@@ -719,6 +719,7 @@ fn actions() -> Vec<Action> {
                     terminal: None,
                     token: None,
                     before: None,
+                    lost: false,
                 })
             },
         },
@@ -905,6 +906,7 @@ fn actions() -> Vec<Action> {
                     terminal: None,
                     token: None,
                     before: None,
+                    lost: false,
                 })
             },
         },
@@ -1243,6 +1245,7 @@ fn every_control_method_is_reachable_from_some_action() {
             terminal: None,
             token: None,
             before: None,
+            lost: false,
         },
         ControlRequest::AskWrite {
             id: String::new(),

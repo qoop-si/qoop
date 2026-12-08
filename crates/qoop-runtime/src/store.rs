@@ -322,6 +322,31 @@ impl StoreHandle {
         self.run(move |s| s.checkpoint(&checkpoints)).await
     }
 
+    /// What the agent in a terminal runs in the background now (see `Store::set_background_live`).
+    pub async fn set_background_live(&self, id: i64, live: i64) -> Result<(), HandleError> {
+        self.run(move |s| s.set_background_live(id, live)).await
+    }
+
+    /// The agent in a terminal is gone for good: its background work is not owed an announcement.
+    pub async fn forget_background(&self, id: i64) -> Result<bool, HandleError> {
+        self.run(move |s| s.forget_background(id)).await
+    }
+
+    /// A cold restore resumed the agent: what it ran is lost. Answers the total now lost.
+    pub async fn lose_background(&self, id: i64) -> Result<i64, HandleError> {
+        self.run(move |s| s.lose_background(id)).await
+    }
+
+    /// The `(live, lost)` background counts of a terminal.
+    pub async fn background_of(&self, id: i64) -> Result<(i64, i64), HandleError> {
+        self.run(move |s| s.background_of(id)).await
+    }
+
+    /// What a terminal lost and was not yet told, once.
+    pub async fn take_lost_background(&self, id: i64) -> Result<i64, HandleError> {
+        self.run(move |s| s.take_lost_background(id)).await
+    }
+
     /// Record an agent's own id for the conversation in a terminal.
     pub async fn set_agent_session(&self, id: i64, session: String) -> Result<(), HandleError> {
         self.run(move |s| s.set_agent_session(id, &session)).await

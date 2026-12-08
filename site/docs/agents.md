@@ -18,6 +18,14 @@ started still runs), `done` (a finish nobody has looked at yet), `parked`, `idle
 window in front, with a key or a touch there in the last minute, for a moment; typing in it;
 or putting it away on the phone.
 
+A restart or a reboot ends what an agent ran in the background (shells, monitors, sub agents),
+and the agent does not know. qoop writes down how many each agent has running, and when it
+resumes the agent after a restart it keeps that number: the agent's row reads
+`restart ended N jobs` and `lost_background` in `qoop agents --json` carries it, so qass or
+you can prompt the agent. The agent is also told once, in the rules its hook prints at its
+next session start, to check what it still needs and start it again. A tab that went to sleep
+on purpose, or an agent you quit, has nothing owed.
+
 The desktop app, the phone and the notch count what needs you the same way: agents that are
 `blocked` or `failed`, plus the other things waiting on you in the Inbox. An agent whose question
 you handed to qass is held under With qass and leaves the count, and a `done` nobody has looked at

@@ -290,6 +290,16 @@ impl Store {
                  terminal INTEGER PRIMARY KEY REFERENCES terminal(id) ON DELETE CASCADE,
                  since INTEGER NOT NULL
              );
+             -- What an agent had running in the background (shells, monitors, sub agents), so a
+             -- restart that ends them can say so. `live` is what the agent runs now and is
+             -- written only by the recorder; `lost` is what a cold restore moved out of
+             -- `live`, held until the resumed agent is told once. New table, no version bump,
+             -- for the reason the ones above give: an older binary ignores it.
+             CREATE TABLE IF NOT EXISTS background_terminal (
+                 terminal INTEGER PRIMARY KEY REFERENCES terminal(id) ON DELETE CASCADE,
+                 live INTEGER NOT NULL DEFAULT 0,
+                 lost INTEGER NOT NULL DEFAULT 0
+             );
              -- What a mutating command with this key already produced, so a retry after an
              -- ambiguous failure returns the original answer instead of doing the work
              -- again. The same reasoning as split_tree and asleep: the table is new and the
@@ -1210,6 +1220,11 @@ impl Store {
             "DELETE FROM qass_skip_terminal WHERE terminal = ?1",
             params![id],
         )?;
+        // Nor owed an announcement of the jobs it ran: its agent is gone with it.
+        tx.execute(
+            "DELETE FROM background_terminal WHERE terminal = ?1",
+            params![id],
+        )?;
         // Nor parked: nobody will answer it.
         tx.execute(
             "DELETE FROM parked_terminal WHERE terminal = ?1",
@@ -1624,9 +1639,111 @@ impl Store {
                  SELECT id, ?2 FROM terminal WHERE id = ?1 AND closed_at IS NULL",
                 params![c.terminal, since],
             )?;
+            // A sleep ends the agent's background work on purpose (a watcher that is safe to
+            // end, a shell the sleep vetted), so a wake has nothing to announce. Not in
+            // `checkpoint`, which a live hand over shares and which ends nothing.
+            tx.execute(
+                "DELETE FROM background_terminal WHERE terminal = ?1",
+                params![c.terminal],
+            )?;
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// What the agent in a terminal runs in the background now: shells, monitors and sub
+    /// agents together. Zero clears `live`, and the row goes when `lost` is empty too.
+    pub fn set_background_live(&mut self, terminal: i64, live: i64) -> Result<(), StoreError> {
+        let tx = self.conn.transaction()?;
+        if live > 0 {
+            tx.execute(
+                "INSERT INTO background_terminal (terminal, live) \
+                 SELECT id, ?2 FROM terminal WHERE id = ?1 \
+                 ON CONFLICT(terminal) DO UPDATE SET live = excluded.live",
+                params![terminal, live],
+            )?;
+        } else {
+            tx.execute(
+                "UPDATE background_terminal SET live = 0 WHERE terminal = ?1",
+                params![terminal],
+            )?;
+            tx.execute(
+                "DELETE FROM background_terminal WHERE terminal = ?1 AND lost = 0",
+                params![terminal],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The agent in a terminal is gone for good (the person quit it): nothing it ran is owed
+    /// an announcement. Answers whether a row went.
+    pub fn forget_background(&mut self, terminal: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM background_terminal WHERE terminal = ?1",
+            params![terminal],
+        )? > 0)
+    }
+
+    /// A cold restore resumed the agent: what it ran is over. `live` joins `lost` (a second
+    /// restart before the first notice keeps what the first one lost) and `live` starts at
+    /// zero. Answers the total that is now lost.
+    pub fn lose_background(&mut self, terminal: i64) -> Result<i64, StoreError> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE background_terminal SET lost = lost + live, live = 0 WHERE terminal = ?1",
+            params![terminal],
+        )?;
+        tx.execute(
+            "DELETE FROM background_terminal WHERE terminal = ?1 AND lost = 0",
+            params![terminal],
+        )?;
+        let lost = tx
+            .query_row(
+                "SELECT lost FROM background_terminal WHERE terminal = ?1",
+                params![terminal],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        tx.commit()?;
+        Ok(lost)
+    }
+
+    /// What a terminal lost and has not been told, once: read and cleared in one transaction.
+    pub fn take_lost_background(&mut self, terminal: i64) -> Result<i64, StoreError> {
+        let tx = self.conn.transaction()?;
+        let lost: i64 = tx
+            .query_row(
+                "SELECT lost FROM background_terminal WHERE terminal = ?1",
+                params![terminal],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        tx.execute(
+            "UPDATE background_terminal SET lost = 0 WHERE terminal = ?1",
+            params![terminal],
+        )?;
+        tx.execute(
+            "DELETE FROM background_terminal WHERE terminal = ?1 AND live = 0",
+            params![terminal],
+        )?;
+        tx.commit()?;
+        Ok(lost)
+    }
+
+    /// The `(live, lost)` counts of a terminal; zeros when there is no row.
+    pub fn background_of(&self, terminal: i64) -> Result<(i64, i64), StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT live, lost FROM background_terminal WHERE terminal = ?1",
+                params![terminal],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .unwrap_or((0, 0)))
     }
 
     /// Take the sleep marks off these terminals. Answers how many had one.
@@ -1727,6 +1844,77 @@ mod tests {
         let open = s.open_terminals(ws).unwrap();
         assert_eq!(open.iter().map(|t| t.id).collect::<Vec<_>>(), vec![a, b]);
         assert_eq!(open[0].cwd, "/tmp");
+    }
+
+    /// What the agent ran in the background survives to a cold restore, is announced once, and
+    /// a second restart before the announcement keeps it.
+    #[test]
+    fn lost_background_work_is_kept_until_it_is_told_once() {
+        let mut s = store();
+        let ws = s.create_workspace("work", 100).unwrap();
+        let t = s.create_terminal(1, ws, "/tmp", "/bin/sh", 101).unwrap();
+        assert_eq!(s.background_of(t).unwrap(), (0, 0));
+        s.set_background_live(t, 3).unwrap();
+        assert_eq!(s.background_of(t).unwrap(), (3, 0));
+        // Cold restore: live becomes lost; the resumed agent's own zero must not erase it.
+        assert_eq!(s.lose_background(t).unwrap(), 3);
+        s.set_background_live(t, 0).unwrap();
+        assert_eq!(s.background_of(t).unwrap(), (0, 3));
+        // A second restart before the first notice keeps what the first lost.
+        assert_eq!(s.lose_background(t).unwrap(), 3);
+        // New jobs of the resumed agent do not overwrite the pending notice.
+        s.set_background_live(t, 1).unwrap();
+        assert_eq!(s.background_of(t).unwrap(), (1, 3));
+        // Told once: read and cleared together; the live count stays.
+        assert_eq!(s.take_lost_background(t).unwrap(), 3);
+        assert_eq!(s.take_lost_background(t).unwrap(), 0);
+        assert_eq!(s.background_of(t).unwrap(), (1, 0));
+        // Nothing live and nothing lost: no row is left behind.
+        s.set_background_live(t, 0).unwrap();
+        assert_eq!(s.background_of(t).unwrap(), (0, 0));
+    }
+
+    /// A person who quit the agent, a sleep and a closed tab leave nothing to announce; the
+    /// checkpoint a live hand over writes leaves it alone.
+    #[test]
+    fn background_work_is_forgotten_when_it_stops_being_owed() {
+        let mut s = store();
+        let ws = s.create_workspace("work", 100).unwrap();
+        let t = s.create_terminal(1, ws, "/tmp", "/bin/sh", 101).unwrap();
+        let u = s.create_terminal(2, ws, "/tmp", "/bin/sh", 101).unwrap();
+        let checkpoint = |terminal| Checkpoint {
+            terminal,
+            agent: Some("claude".into()),
+            agent_session: None,
+        };
+        for tab in [t, u] {
+            s.set_background_live(tab, 2).unwrap();
+        }
+        s.checkpoint(&[checkpoint(t)]).unwrap();
+        assert_eq!(
+            s.background_of(t).unwrap(),
+            (2, 0),
+            "a hand over ends nothing"
+        );
+        s.sleep_terminals(200, &[checkpoint(t)]).unwrap();
+        assert_eq!(
+            s.background_of(t).unwrap(),
+            (0, 0),
+            "a sleep ends it on purpose"
+        );
+        assert!(s.forget_background(u).unwrap());
+        assert!(!s.forget_background(u).unwrap());
+        // A closed tab owes nothing: its agent went with it.
+        s.set_background_live(u, 2).unwrap();
+        s.close_terminal(u, 300).unwrap();
+        assert_eq!(s.background_of(u).unwrap(), (0, 0));
+        // A terminal that is not there gets no row.
+        s.set_background_live(99, 1).unwrap();
+        assert_eq!(
+            s.background_of(99).unwrap(),
+            (0, 0),
+            "no row for a terminal that is not there"
+        );
     }
 
     #[test]
