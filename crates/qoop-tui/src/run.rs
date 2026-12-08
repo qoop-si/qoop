@@ -4996,9 +4996,25 @@ fn edit_search(state: &mut State, edit: impl FnOnce(&mut String)) {
     else {
         return;
     };
+    let was = query.clone();
     edit(query);
-    let found = !query.is_empty() && !earlier_shown(earlier, query).is_empty();
-    state.menu = Some(if found { agents.len() + 1 } else { 0 });
+    if *query != was {
+        state.menu = Some(first_match(agents.len(), earlier, query));
+    }
+}
+
+/// The row to pick for a search: the first match, else the first row.
+fn first_match(agents: usize, earlier: &[qoop_runtime::control::SessionRow], query: &str) -> usize {
+    if !query.is_empty() && !earlier_shown(earlier, query).is_empty() {
+        agents + 1
+    } else {
+        0
+    }
+}
+
+/// The pick and the rows after the search changed, for the rest of the read to go by.
+fn searched(state: &State, selected: usize) -> (usize, Vec<(String, String)>) {
+    (state.menu.unwrap_or(selected), menu_rows(&state.menu_kind))
 }
 
 /// Decide what one read of stdin meant while the menu is open.
@@ -5008,7 +5024,8 @@ fn edit_search(state: &mut State, edit: impl FnOnce(&mut String)) {
 /// A prefix or a bare detach closes the menu and hands the bytes on, so `ctrl-a d` still
 /// detaches out of it.
 fn menu_key(state: &mut State, selected: usize, bytes: &[u8]) -> MenuOutcome {
-    let rows = menu_rows(&state.menu_kind);
+    let mut selected = selected;
+    let mut rows = menu_rows(&state.menu_kind);
     let mut at = 0;
     while at < bytes.len() {
         let byte = bytes[at];
@@ -5035,6 +5052,13 @@ fn menu_key(state: &mut State, selected: usize, bytes: &[u8]) -> MenuOutcome {
         at += 1;
         match byte {
             b'\r' | b'\n' => {
+                // Nothing matches what was typed: enter has nothing to take.
+                if let MenuKind::Agents { earlier, query, .. } = &state.menu_kind
+                    && !query.is_empty()
+                    && earlier_shown(earlier, query).is_empty()
+                {
+                    return MenuOutcome::Moved;
+                }
                 state.menu = None;
                 return MenuOutcome::Chose(selected);
             }
@@ -5050,9 +5074,11 @@ fn menu_key(state: &mut State, selected: usize, bytes: &[u8]) -> MenuOutcome {
                 edit_search(state, |q| {
                     q.pop();
                 });
+                (selected, rows) = searched(state, selected);
             }
             0x15 if matches!(state.menu_kind, MenuKind::Agents { .. }) => {
-                edit_search(state, String::clear)
+                edit_search(state, String::clear);
+                (selected, rows) = searched(state, selected);
             }
             lead if matches!(state.menu_kind, MenuKind::Agents { .. }) => {
                 // Typing finds an earlier conversation, so a letter is never a move there; the
@@ -5063,11 +5089,17 @@ fn menu_key(state: &mut State, selected: usize, bytes: &[u8]) -> MenuOutcome {
                     0xc0.. => 2,
                     _ => 1,
                 };
-                let end = (at - 1 + len).min(bytes.len());
+                // Only continuation bytes belong to it: a stray lead byte never swallows the
+                // enter or the escape that follows.
+                let mut end = at;
+                while end < bytes.len() && end - (at - 1) < len && bytes[end] & 0xc0 == 0x80 {
+                    end += 1;
+                }
                 if let Ok(text) = std::str::from_utf8(&bytes[at - 1..end])
                     && text.chars().all(|c| !c.is_control())
                 {
                     edit_search(state, |q| q.push_str(text));
+                    (selected, rows) = searched(state, selected);
                 }
                 at = end;
             }
@@ -5312,6 +5344,12 @@ fn earlier_shown<'a>(
         .collect()
 }
 
+/// Whether a directory is the home or the root, which hold every conversation there is.
+fn is_wide(dir: &str) -> bool {
+    let dir = dir.trim_end_matches('/');
+    dir.is_empty() || std::env::var("HOME").is_ok_and(|h| h.trim_end_matches('/') == dir)
+}
+
 /// The directories `space`'s tabs are in, each once: where its earlier conversations were.
 fn space_dirs(state: &State, space: i64) -> Vec<String> {
     let mut dirs: Vec<String> = state
@@ -5327,7 +5365,8 @@ fn space_dirs(state: &State, space: i64) -> Vec<String> {
             .iter()
             .filter(|w| w.id == space)
             .filter_map(|w| w.dir.clone())
-            .filter(|dir| std::path::Path::new(dir).is_absolute()),
+            // Home and the root are around everything: a space homed there lists nothing of its own.
+            .filter(|dir| std::path::Path::new(dir).is_absolute() && !is_wide(dir)),
     );
     // And where its sleeping tabs were: a space asleep but one tab worked in every one of them.
     dirs.extend(
@@ -5347,10 +5386,11 @@ fn space_dirs(state: &State, space: i64) -> Vec<String> {
 
 /// Asks this computer's daemon for `space`'s earlier conversations, for the agents list. Not
 /// for a space on another computer: its conversations are in that computer's files.
-fn ask_earlier(state: &mut State, space: i64) {
+/// Whether it asked: when not, nothing is coming and the list says so.
+fn ask_earlier(state: &mut State, space: i64) -> bool {
     let dirs = space_dirs(state, space);
     if dirs.is_empty() || crate::mux::is_remote_workspace(space) {
-        return;
+        return false;
     }
     state.modes.outbox.push(ControlRequest::AgentSessions {
         id: format!("earlier-{space}"),
@@ -5359,6 +5399,7 @@ fn ask_earlier(state: &mut State, space: i64) {
         to_ms: None,
         limit: EARLIER,
     });
+    true
 }
 
 /// The id the palette asks for every earlier conversation by.
@@ -5409,7 +5450,7 @@ fn earlier_again(state: &mut State) {
         if let MenuKind::Agents { again, .. } = &mut state.menu_kind {
             *again = false;
         }
-        ask_earlier(state, space);
+        let _ = ask_earlier(state, space);
     }
 }
 
@@ -5453,9 +5494,11 @@ fn take_earlier(
     }
     let MenuKind::Agents {
         space,
+        agents,
         earlier,
         again,
         heard,
+        query,
         ..
     } = &mut state.menu_kind
     else {
@@ -5469,6 +5512,10 @@ fn take_earlier(
         return false;
     }
     *earlier = resumable(&state.rows, sessions, usize::MAX);
+    // What was typed while they were read picks the first of them, as typing after would.
+    if !query.is_empty() {
+        state.menu = Some(first_match(agents.len(), earlier, query));
+    }
     *heard = true;
     true
 }
@@ -5787,7 +5834,11 @@ fn apply_menu_choice(state: &mut State, item: usize, request: &mut u64) -> MenuS
                     query: String::new(),
                 };
                 state.menu = Some(0);
-                ask_earlier(state, space);
+                if !ask_earlier(state, space)
+                    && let MenuKind::Agents { heard, .. } = &mut state.menu_kind
+                {
+                    *heard = true;
+                }
                 return MenuSend::Nothing;
             }
             *request += 1;
@@ -19959,6 +20010,80 @@ mod tests {
         assert_eq!(rows.len() - first, 10, "odd tasks of 100 to 119");
         let _ = menu_key(&mut s, first, b"\x15");
         assert_eq!(menu_rows(&s.menu_kind).len() - first, 120);
+    }
+
+    /// What was typed in one read, or while the list was still read, acts on the match: a pasted
+    /// `login` and enter carries the found conversation on; the late answer picks it; enter with
+    /// nothing found takes nothing; a space nobody can ask for says so; the home is no folder.
+    #[test]
+    fn a_search_typed_in_one_read_or_before_the_answer_takes_the_match() {
+        use qoop_runtime::control::SessionRow;
+        let dir = std::env::temp_dir().display().to_string();
+        let mut s = state();
+        s.rows
+            .iter_mut()
+            .find(|r| r.terminal == 1)
+            .expect("space 1 row")
+            .cwd = Some(dir);
+        let mut request = 0;
+        open_new(&mut s, 1);
+        let _ = apply_menu_choice(&mut s, 0, &mut request);
+        let session = |n: usize, title: &str| SessionRow {
+            key: format!("/k/{n}"),
+            agent: "claude".to_string(),
+            id: format!("id-{n}"),
+            cwd: Some("/w/app".to_string()),
+            title: Some(title.to_string()),
+            started_at: None,
+            updated_at: Some(1),
+            tokens: 1,
+            prompts: 1,
+            resume: Some(format!("claude --resume id-{n}")),
+            gone: false,
+        };
+        // Typed before the answer: nothing to find yet, enter takes nothing.
+        let _ = menu_key(&mut s, 0, b"login");
+        assert!(matches!(menu_key(&mut s, 0, b"\r"), MenuOutcome::Moved));
+        assert!(s.menu.is_some(), "the list stays open");
+        let mut dirty = false;
+        apply(
+            &mut s,
+            ControlResponse::AgentSessions {
+                id: "earlier-1".into(),
+                reading: false,
+                sessions: vec![session(1, "other"), session(2, "fix the login")],
+            },
+            &mut request,
+            &mut dirty,
+        );
+        let first = menu_rows(&s.menu_kind)
+            .iter()
+            .position(|(name, _)| name == "other command")
+            .expect("other command")
+            + 1;
+        assert_eq!(s.menu, Some(first), "the answer picks the match");
+        // One read: the search, then enter. The pick is the match, not the row before typing.
+        let _ = menu_key(&mut s, first, b"\x15");
+        match menu_key(&mut s, 0, b"login\r") {
+            MenuOutcome::Chose(item) => assert_eq!(item, first),
+            _ => panic!("enter takes the match"),
+        }
+        // A stray lead byte does not swallow the enter after it.
+        s.menu = Some(0);
+        let _ = menu_key(&mut s, 0, b"\x15");
+        assert!(matches!(
+            menu_key(&mut s, 0, b"\xe2\r"),
+            MenuOutcome::Chose(0)
+        ));
+        // A space nobody can ask for: nothing is coming.
+        let mut s = state();
+        s.rows.iter_mut().for_each(|r| r.cwd = None);
+        open_new(&mut s, 1);
+        let _ = apply_menu_choice(&mut s, 0, &mut request);
+        assert!(menu_title(&s.menu_kind).ends_with("nothing earlier here"));
+        // The home is around everything: not a folder of the space.
+        let home = std::env::var("HOME").unwrap_or_default();
+        assert!(is_wide(&home) && is_wide("/") && !is_wide("/w/app"));
     }
 
     /// A space's own folder is where its earlier conversations are looked for first, tab or no
