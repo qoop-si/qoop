@@ -354,6 +354,25 @@ impl TestDaemon {
         self.agents.agent(stream)
     }
 
+    /// Waits until the daemon has read the terminal's shell: its first foreground look, which
+    /// starts a new generation with a fresh belief, and then the shell's idle prompt on the screen.
+    /// Either one landing after a hook report overwrites it, so a test that reports and then reads
+    /// the state waits here first, before its first report.
+    pub async fn shell_read(&self, stream: u32) {
+        let deadline = Instant::now() + PATIENCE;
+        // Past the first generation (GenerationId::FIRST is 1), with the screen's reading
+        // accepted into it: nothing else is reported before this is called.
+        // ponytail: the first reading, not the last; a prompt drawn in two bursts could still
+        // be read again later. Wait for the screen to go quiet if that ever shows up.
+        while self
+            .agent(stream)
+            .is_none_or(|a| a.belief.generation.0 == 1 || a.belief.sequence == 0)
+        {
+            assert!(Instant::now() < deadline, "the shell was never read");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
     /// Warnings the daemon has recorded.
     pub fn warnings(&self) -> Vec<qoop_runtime::daemon::Warning> {
         self.warnings.lock().unwrap().clone()
