@@ -270,6 +270,8 @@ how important the question feels.
 | Stopped on a usage limit with a reset time, no `cswap` | `hands off until <reset + 120>` (its clock time as unix through `date`); said again and still idle: prompt it to resume |
 | `->limited` (its usage limit, this Mac, only with `cswap` installed) | `cswap auto --once >/dev/null 2>&1; echo $?` once per wake, even when you may not write to them (never `cswap switch`, its config or accounts). 0 or 2, or 1 while `pgrep -f "[c]swap auto"` finds its loop: prompt each limited agent you may write to, 5 s apart: `The usage limit that stopped you is cleared; resume the task you were on.` plus the fence. A line ending `again`, exit 3, or exit 1 with no loop: tell the owner once, with its reset time, and how many you could not prompt |
 
+A menu whose tool call the screen cuts or folds (`ctrl+o to expand`, scrolled off) is read whole from the session, not by re-reading the screen (a Claude tab on this Mac; else `qoop context`; a subagent's dialog shows only as a running subagent row): the oldest running tool is the one asked first, `id=$(qoop messages <n> --limit 8 --json | jq -r '[.items[] | select(.type == "tool" and .status == "running")][0].id')`, then `qoop messages detail <n> "$id" | head -c 6000` is its whole input; the keys still follow the screen's dialog and carry their `--seal`, and the same id as one you handled needs no second card.
+
 ## Writing to a worker
 
 ```
