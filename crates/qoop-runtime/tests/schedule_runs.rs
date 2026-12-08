@@ -538,16 +538,8 @@ async fn a_run_whose_agent_failed_ends_failed_with_no_turn_end() {
         .to_string();
     let mut c = d.attach("schedules").await;
     let mut hook = d.attach("hook").await;
-    // The shell's first foreground reading starts a new generation with a fresh belief: one
-    // that lands after the reports below wipes their `failed`, and the run reads as working.
-    let deadline = Instant::now() + PATIENCE;
-    while d
-        .agent(terminal)
-        .is_none_or(|a| a.belief.generation == qoop_domain::GenerationId::FIRST)
-    {
-        assert!(Instant::now() < deadline, "the shell was never read");
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    // A first shell reading after the reports below would wipe their `failed`.
+    d.shell_read(terminal).await;
     let s = store(&d);
     let schedule = s.add_schedule(&row("failed")).expect("a schedule");
     let run = s

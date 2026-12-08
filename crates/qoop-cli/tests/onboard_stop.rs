@@ -66,9 +66,11 @@ fn ctrl_c_in_onboarding_says_the_next_step_and_exits_130() {
     assert_eq!(read("code").trim(), "130", "{said}");
     assert!(!read("before").is_empty());
     assert_eq!(
-        read("before"),
-        read("after"),
-        "the terminal as it was found"
+        settings(&read("before")),
+        settings(&read("after")),
+        "the terminal as it was found: {} then {}",
+        read("before").trim(),
+        read("after").trim()
     );
     assert!(
         said.contains("onboarding stopped; run `qoop onboard` to finish"),
@@ -78,5 +80,37 @@ fn ctrl_c_in_onboarding_says_the_next_step_and_exits_130() {
     assert!(
         !at("ran").exists(),
         "qass was started on the installed agent"
+    );
+}
+
+/// A `stty -g` line without PENDIN (0x20000000 in lflag): the kernel sets that bit itself when a
+/// terminal goes back to canonical mode and clears it at the next read, so whether it shows depends
+/// on when the wizard's input thread last read, not on what the wizard restored.
+#[cfg(target_os = "macos")]
+fn settings(gfmt: &str) -> String {
+    gfmt.trim()
+        .split(':')
+        .map(|field| match field.strip_prefix("lflag=") {
+            Some(hex) => {
+                let lflag = u64::from_str_radix(hex, 16).expect("a hex lflag");
+                format!("lflag={:x}", lflag & !0x2000_0000)
+            }
+            None => field.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(":")
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn settings_drop_only_pendin() {
+    let found = "gfmt1:cflag=4b00:lflag=5cb:intr=3";
+    assert_eq!(
+        settings(found),
+        settings("gfmt1:cflag=4b00:lflag=200005cb:intr=3")
+    );
+    assert_ne!(
+        settings(found),
+        settings("gfmt1:cflag=4b00:lflag=5c3:intr=3")
     );
 }

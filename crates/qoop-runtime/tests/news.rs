@@ -119,6 +119,7 @@ async fn a_finish_reads_done_everywhere_until_a_person_sees_it() {
     let d = TestDaemon::start().await;
     let terminal = d.terminals().streams()[0];
     let token = token_of(&d, terminal);
+    d.shell_read(terminal).await;
     let mut hook = d.attach("hook").await;
     let mut asker = d.attach("qoop-agents").await;
 
@@ -168,6 +169,7 @@ async fn a_task_waiting_on_the_owner_needs_you_at_once_on_every_row() {
     let d = TestDaemon::start().await;
     let terminal = d.terminals().streams()[0];
     let token = token_of(&d, terminal);
+    d.shell_read(terminal).await;
     let mut hook = d.attach("hook").await;
     let mut asker = d.attach("qoop-agents").await;
     report(&mut hook, terminal, &token, "working", "user").await;
@@ -243,6 +245,7 @@ async fn qass_own_turns_are_never_done() {
     let d = TestDaemon::start().await;
     let terminal = d.terminals().streams()[0];
     let token = token_of(&d, terminal);
+    d.shell_read(terminal).await;
     d.store()
         .rename_workspace(d.workspace(), "qass".into())
         .await
@@ -261,6 +264,7 @@ async fn done_lets_a_failure_or_a_dialog_be_until_the_next_one() {
     let d = TestDaemon::start().await;
     let terminal = d.terminals().streams()[0];
     let token = token_of(&d, terminal);
+    d.shell_read(terminal).await;
     let mut hook = d.attach("hook").await;
     let mut asker = d.attach("qoop-agents").await;
     let mut ui = d.attach(qoop_proto::INTERFACE_ID).await;
