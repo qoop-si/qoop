@@ -5322,8 +5322,8 @@ const MENU_TITLE: usize = 44;
 /// and is narrowed by typing, so none is left out for the list being long.
 const EARLIER: u32 = 2000;
 
-/// The earlier conversations a typed `query` leaves: every word in the title, the agent or the
-/// place it ran, in any case; all of them for an empty query.
+/// The earlier conversations a typed `query` leaves: every word in the title, the first message,
+/// the branch, the agent or the place it ran, in any case; all of them for an empty query.
 fn earlier_shown<'a>(
     earlier: &'a [qoop_runtime::control::SessionRow],
     query: &str,
@@ -5333,10 +5333,12 @@ fn earlier_shown<'a>(
         .iter()
         .filter(|row| {
             let hay = format!(
-                "{} {} {}",
+                "{} {} {} {} {}",
                 row.title.as_deref().unwrap_or_default(),
                 row.agent,
-                row.cwd.as_deref().unwrap_or_default()
+                row.cwd.as_deref().unwrap_or_default(),
+                row.first.as_deref().unwrap_or_default(),
+                row.branch.as_deref().unwrap_or_default()
             )
             .to_lowercase();
             words.iter().all(|w| hay.contains(w.as_str()))
@@ -19802,6 +19804,8 @@ mod tests {
             prompts: 1,
             resume: resume.map(String::from),
             gone,
+            first: None,
+            branch: None,
         };
         let sessions = vec![
             session(
@@ -19928,10 +19932,14 @@ mod tests {
             prompts: 1,
             resume: Some(format!("agent --resume id-{n}")),
             gone: false,
+            first: None,
+            branch: None,
         };
         let mut sessions: Vec<SessionRow> =
             (0..120).map(|n| session(n, &format!("task {n}"))).collect();
         sessions[110] = session(110, "Fix the LOGIN form");
+        sessions[7].first = Some("please refactor the parser module".into());
+        sessions[7].branch = Some("feat/oauth-flow".into());
         let mut dirty = false;
         apply(
             &mut s,
@@ -19962,6 +19970,14 @@ mod tests {
         assert_eq!(rows.len() - first, 1);
         assert_eq!(rows[first].0, "Fix the LOGIN form");
         assert!(menu_title(&s.menu_kind).ends_with("find \"login FIX\", 1 of 120"));
+        // The first message and the branch are searched too.
+        let _ = menu_key(&mut s, first, b"\x15");
+        let _ = menu_key(&mut s, 0, b"PARSER oauth");
+        let rows = menu_rows(&s.menu_kind);
+        assert_eq!(rows.len() - first, 1, "found by first message and branch");
+        assert_eq!(rows[first].0, "task 7");
+        let _ = menu_key(&mut s, first, b"\x15");
+        let _ = menu_key(&mut s, 0, b"login FIX");
         // A letter typed is never a move.
         let _ = menu_key(&mut s, first, b"j");
         assert_eq!(
@@ -20040,6 +20056,8 @@ mod tests {
             prompts: 1,
             resume: Some(format!("claude --resume id-{n}")),
             gone: false,
+            first: None,
+            branch: None,
         };
         // Typed before the answer: nothing to find yet, enter takes nothing.
         let _ = menu_key(&mut s, 0, b"login");
@@ -20136,6 +20154,8 @@ mod tests {
             prompts: 1,
             resume: Some("claude --resume a".into()),
             gone: false,
+            first: None,
+            branch: None,
         };
         apply(
             &mut s,

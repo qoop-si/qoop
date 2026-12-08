@@ -392,7 +392,12 @@ impl Palette {
                     state: None,
                     // Its place by the last two parts, as drawn: the whole path would match
                     // every conversation under a home directory on `pat` or `coding`.
-                    program: Some(format!("{} {place}", row.agent)),
+                    program: Some(format!(
+                        "{} {place} {} {}",
+                        row.agent,
+                        row.branch.as_deref().unwrap_or_default(),
+                        row.first.as_deref().unwrap_or_default()
+                    )),
                 });
             }
         }
@@ -634,6 +639,8 @@ mod tests {
             prompts: 1,
             resume: Some("codex resume a".into()),
             gone: false,
+            first: None,
+            branch: None,
         }];
         let earlier = |p: &Palette| {
             p.items(

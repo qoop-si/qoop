@@ -1169,6 +1169,12 @@ pub struct SessionRow {
     /// The directory it ran in is no longer there.
     #[serde(default)]
     pub gone: bool,
+    /// The first message a person typed in it, and the git branch it recorded: what a list
+    /// searches in besides the title. Absent from a daemon that predates them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch: Option<String>,
 }
 
 /// A result as the phone lists it.
@@ -4290,6 +4296,8 @@ mod tests {
                 prompts: 2,
                 resume: Some("claude --resume x".into()),
                 gone: false,
+                first: Some("fix it in the parser".into()),
+                branch: Some("fix/parser".into()),
             }],
         });
         back(ControlResponse::AgentActivity {
