@@ -5318,72 +5318,11 @@ pub fn menu_rows(kind: &MenuKind) -> Vec<(String, String)> {
 const MENU_COMMAND: usize = 30;
 /// The most columns an earlier conversation's title takes in the agents list.
 const MENU_TITLE: usize = 44;
-/// The most earlier conversations one ask for a space brings back: the list scrolls with the pick
-/// and is narrowed by typing, so none is left out for the list being long.
-const EARLIER: u32 = 2000;
-
-/// The earlier conversations a typed `query` leaves: every word in the title, the first message,
-/// the branch, the agent or the place it ran, in any case; all of them for an empty query.
-fn earlier_shown<'a>(
-    earlier: &'a [qoop_runtime::control::SessionRow],
-    query: &str,
-) -> Vec<&'a qoop_runtime::control::SessionRow> {
-    let words: Vec<String> = query.split_whitespace().map(str::to_lowercase).collect();
-    earlier
-        .iter()
-        .filter(|row| {
-            let hay = format!(
-                "{} {} {} {} {}",
-                row.title.as_deref().unwrap_or_default(),
-                row.agent,
-                row.cwd.as_deref().unwrap_or_default(),
-                row.first.as_deref().unwrap_or_default(),
-                row.branch.as_deref().unwrap_or_default()
-            )
-            .to_lowercase();
-            words.iter().all(|w| hay.contains(w.as_str()))
-        })
-        .collect()
-}
-
-/// Whether a directory is the home or the root, which hold every conversation there is.
-fn is_wide(dir: &str) -> bool {
-    let dir = dir.trim_end_matches('/');
-    dir.is_empty() || std::env::var("HOME").is_ok_and(|h| h.trim_end_matches('/') == dir)
-}
+use crate::earlier::{MOST as EARLIER, shown as earlier_shown};
 
 /// The directories `space`'s tabs are in, each once: where its earlier conversations were.
 fn space_dirs(state: &State, space: i64) -> Vec<String> {
-    let mut dirs: Vec<String> = state
-        .rows
-        .iter()
-        .filter(|row| row.workspace == space)
-        .filter_map(usable_cwd)
-        .collect();
-    // The space's own folder: where a new tab starts, and where its conversations are first looked for.
-    dirs.extend(
-        state
-            .spaces
-            .iter()
-            .filter(|w| w.id == space)
-            .filter_map(|w| w.dir.clone())
-            // Home and the root are around everything: a space homed there lists nothing of its own.
-            .filter(|dir| std::path::Path::new(dir).is_absolute() && !is_wide(dir)),
-    );
-    // And where its sleeping tabs were: a space asleep but one tab worked in every one of them.
-    dirs.extend(
-        state
-            .spaces
-            .iter()
-            .filter(|w| w.id == space)
-            .flat_map(|w| w.sleeping.iter())
-            .map(|tab| tab.cwd.clone())
-            // No look at the disk here: a gone directory comes back marked gone.
-            .filter(|cwd| std::path::Path::new(cwd).is_absolute()),
-    );
-    dirs.sort();
-    dirs.dedup();
-    dirs
+    crate::earlier::dirs(&state.rows, &state.spaces, space)
 }
 
 /// Asks this computer's daemon for `space`'s earlier conversations, for the agents list. Not
@@ -5463,15 +5402,9 @@ fn resumable(
     sessions: Vec<qoop_runtime::control::SessionRow>,
     most: usize,
 ) -> Vec<qoop_runtime::control::SessionRow> {
-    let open: Vec<&str> = rows
-        .iter()
-        .filter_map(|row| row.agent_session.as_deref())
-        .collect();
-    sessions
-        .into_iter()
-        .filter(|row| row.resume.is_some() && !row.gone && !open.contains(&row.id.as_str()))
-        .take(most)
-        .collect()
+    let mut kept = crate::earlier::resumable(rows, sessions);
+    kept.truncate(most);
+    kept
 }
 
 /// The earlier conversations from the daemon's answer, for the agents list or the palette that
@@ -5632,15 +5565,6 @@ enum MenuSend {
     /// Flip zoom on the focused pane. The tree flips and the follow-up bytes
     /// go out at the call sites, because they own the sequence numbers.
     Zoom,
-}
-
-/// A row's last reported directory, when a new tab can start there.
-fn usable_cwd(row: &AgentRow) -> Option<String> {
-    let cwd = row.cwd.clone()?;
-    // A remote terminal's directory is on its own machine, so this one cannot check it;
-    // the mux carries it only to that same machine.
-    let here = crate::mux::is_remote_terminal(row.terminal) || std::path::Path::new(&cwd).is_dir();
-    (!cwd.is_empty() && std::path::Path::new(&cwd).is_absolute() && here).then_some(cwd)
 }
 
 /// Remember a create aimed at a space that is not on screen, so its tab is shown with its
@@ -20101,7 +20025,11 @@ mod tests {
         assert!(menu_title(&s.menu_kind).ends_with("nothing earlier here"));
         // The home is around everything: not a folder of the space.
         let home = std::env::var("HOME").unwrap_or_default();
-        assert!(is_wide(&home) && is_wide("/") && !is_wide("/w/app"));
+        assert!(
+            crate::earlier::is_wide(&home)
+                && crate::earlier::is_wide("/")
+                && !crate::earlier::is_wide("/w/app")
+        );
     }
 
     /// A space's own folder is where its earlier conversations are looked for first, tab or no

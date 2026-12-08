@@ -359,9 +359,10 @@ pub struct Desk {
     /// The agents a scheduled run or qass can start, qass's own first, as the TUI's form lists
     /// them (`qoop_tui::schedules::agents`): the schedule sheet and "qass runs on" read it.
     pub(crate) agent_names: Vec<String>,
-    /// New work asked for: the create's id, the line its terminal gets, and the space. Kept
+    /// New work asked for: the create's id, the line its terminal gets, the space, and the folder
+    /// an earlier chat is carried on in (none for a new agent). Kept
     /// here, not on the sheet, so a sheet closed while it starts still gets its line.
-    pub pending: Option<(String, String, Option<i64>)>,
+    pub pending: Option<(String, String, Option<i64>, Option<String>)>,
 }
 
 /// What the status line says once Start qoop is pressed, until the window is connected.
@@ -685,6 +686,7 @@ impl Desk {
 
     fn answer(&mut self, answer: ControlResponse, window: &mut Window, cx: &mut Context<Self>) {
         if self.space_answered(&answer, window, cx)
+            || self.earlier_came(&answer, cx)
             || self.answer_reply(&answer, cx)
             || self.report_came(&answer, window, cx)
             || self.remote_setting_came(&answer)
@@ -1179,7 +1181,10 @@ impl Desk {
                 .as_ref()
                 .is_some_and(|a| on(&a.field, window, cx))
             || self.own.as_ref().is_some_and(|o| on(&o.field, window, cx))
-            || self.sheet.as_ref().is_some_and(|s| on(&s.task, window, cx))
+            || self
+                .sheet
+                .as_ref()
+                .is_some_and(|s| on(&s.task, window, cx) || on(&s.find, window, cx))
             || self
                 .settings
                 .find
@@ -1745,6 +1750,7 @@ impl Desk {
         self.ping_machines();
         self.keep_beating(window, cx);
         let board_moved = self.board_tick(now);
+        self.earlier_tick();
         let states: Vec<state::MachineState> = state::machines(&self.model.spaces)
             .into_iter()
             .map(|(m, _, _)| self.machine_state(m))

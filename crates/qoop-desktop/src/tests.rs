@@ -11106,3 +11106,273 @@ fn a_shell_tab_has_no_rename(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("rename-agent").is_none());
 }
+
+/// A chat as the daemon lists it for a folder.
+fn earlier_chat(
+    id: &str,
+    title: &str,
+    first: &str,
+    branch: &str,
+) -> qoop_runtime::control::SessionRow {
+    qoop_runtime::control::SessionRow {
+        key: format!("/k/{id}"),
+        agent: "claude".into(),
+        id: id.into(),
+        cwd: Some("/w/app".into()),
+        title: Some(title.into()),
+        started_at: None,
+        updated_at: Some(1_000_000),
+        tokens: 1,
+        prompts: 1,
+        resume: Some(format!("claude --resume {id}")),
+        gone: false,
+        first: Some(first.into()),
+        branch: Some(branch.into()),
+    }
+}
+
+/// The ask for earlier chats the open sheet sent last: its id and the folders it names.
+fn earlier_ask(rx: &mut UnboundedReceiver<Up>) -> Option<(String, Vec<String>)> {
+    sent(rx)
+        .into_iter()
+        .filter_map(|u| match u {
+            Up::Request(r) => match *r {
+                ControlRequest::AgentSessions {
+                    id, dirs, limit, ..
+                } => {
+                    assert_eq!(limit, qoop_tui::earlier::MOST, "every chat, not the newest");
+                    Some((id, dirs))
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+        .next_back()
+}
+
+/// New agent lists the space's earlier chats under the fields (from the folders of its tabs and
+/// its own folder), says it is still reading while the daemon is and asks again, finds one by
+/// what was typed (title, first message, branch), and carries the picked one on in the folder it
+/// ran in, typing its resume line: no task, branch or name.
+#[gpui::test]
+fn new_agent_lists_earlier_chats_finds_one_and_carries_it_on(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    desk.update(&mut vcx, |d, _| {
+        d.model
+            .spaces
+            .iter_mut()
+            .find(|w| w.id == 1)
+            .expect("space 1")
+            .dir = Some("/w/app".into());
+    });
+    vcx.simulate_keystrokes("ctrl-a c");
+    let (first, dirs) = earlier_ask(&mut rx).expect("the sheet asks for earlier chats");
+    assert!(dirs.contains(&"/w/app".to_string()), "{dirs:?}");
+    assert!(
+        vcx.debug_bounds("earlier-list").is_none(),
+        "nothing listed before the answer"
+    );
+
+    // Still reading: said, and asked again after two seconds, not before.
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::AgentSessions {
+            id: first,
+            reading: true,
+            sessions: Vec::new(),
+        },
+    );
+    desk.update(&mut vcx, |d, _| d.earlier_tick());
+    assert!(earlier_ask(&mut rx).is_none(), "not asked again at once");
+    desk.update(&mut vcx, |d, _| {
+        d.sheet.as_mut().expect("open").earlier.asked_at -= 3;
+        d.earlier_tick();
+    });
+    let (again, _) = earlier_ask(&mut rx).expect("asked again while it reads");
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::AgentSessions {
+            id: again,
+            reading: false,
+            sessions: vec![
+                earlier_chat(
+                    "aa",
+                    "Fix the login form",
+                    "make the login work",
+                    "fix/login",
+                ),
+                earlier_chat(
+                    "bb",
+                    "Refactor",
+                    "split the parser module",
+                    "feat/oauth-flow",
+                ),
+                earlier_chat("cc", "Docs", "write the readme", "docs/readme"),
+            ],
+        },
+    );
+    for row in ["earlier-row-0", "earlier-row-1", "earlier-row-2"] {
+        assert!(vcx.debug_bounds(row).is_some(), "{row}");
+    }
+    assert!(vcx.debug_bounds("earlier-row-3").is_none());
+
+    // The search is a stop of the sheet; typing narrows the list at once, by the first message
+    // and the branch as well as the title.
+    vcx.update(|window, cx| {
+        let stop = desk.read(cx).sheet.as_ref().expect("open").stops[8].clone();
+        window.focus(&stop, cx);
+    });
+    vcx.simulate_input("PARSER oauth");
+    assert!(vcx.debug_bounds("earlier-row-0").is_some());
+    assert!(
+        vcx.debug_bounds("earlier-row-1").is_none(),
+        "one chat matches"
+    );
+    assert!(
+        vcx.debug_bounds("earlier-clear").is_some(),
+        "the search can be cleared"
+    );
+
+    // Enter carries the picked chat on: a terminal in its folder, never a worktree.
+    sent(&mut rx);
+    vcx.simulate_keystrokes("enter");
+    let asked = sent(&mut rx)
+        .into_iter()
+        .find_map(|u| match u {
+            Up::Request(r) => match *r {
+                ControlRequest::CreateTerminal {
+                    id, cwd, workspace, ..
+                } => Some((id, cwd, workspace)),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("a terminal asked for");
+    assert_eq!(asked.1.as_deref(), Some("/w/app"), "where it ran");
+    assert_eq!(asked.2, Some(1));
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            d.apply(
+                Down::Answer(Box::new(ControlResponse::TerminalCreated {
+                    id: asked.0.clone(),
+                    terminal: 12,
+                })),
+                window,
+                cx,
+            )
+        })
+    });
+    let typed = sent(&mut rx)
+        .into_iter()
+        .find_map(|u| match u {
+            Up::Input(12, bytes) => Some(String::from_utf8(bytes).expect("utf8")),
+            _ => None,
+        })
+        .expect("the resume line typed");
+    assert_eq!(typed, "claude --resume bb\r");
+    // Once its terminal is listed the person is in it, and the sheet is gone.
+    let mut shell = crate::state::tests::row(12, 1, "idle", "zsh", "zsh");
+    shell.agent = false;
+    answer(&desk, &mut vcx, agents_with(vec![shell]));
+    vcx.run_until_parked();
+    assert!(
+        desk.read_with(&vcx, |d, _| d.sheet.is_none()),
+        "the sheet closed"
+    );
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(12));
+}
+
+/// A search that matches nothing says so and offers to clear it; the Tab order passes through
+/// the search between the branch and Cancel; chats already open in a tab and chats that cannot be
+/// carried on are not offered; and a space on another computer asks for nothing.
+#[gpui::test]
+fn new_agent_earlier_chats_say_why_there_are_none(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    desk.update(&mut vcx, |d, _| {
+        d.model
+            .spaces
+            .iter_mut()
+            .find(|w| w.id == 1)
+            .expect("space 1")
+            .dir = Some("/w/app".into());
+        d.model.rows[0].agent_session = Some("open".into());
+    });
+    vcx.simulate_keystrokes("ctrl-a c");
+    let (id, _) = earlier_ask(&mut rx).expect("asked");
+    let mut gone = earlier_chat("dd", "Gone folder", "x", "y");
+    gone.gone = true;
+    gone.resume = None;
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::AgentSessions {
+            id,
+            reading: false,
+            sessions: vec![
+                earlier_chat("open", "Already in a tab", "x", "y"),
+                gone,
+                earlier_chat("ee", "The only one", "x", "y"),
+            ],
+        },
+    );
+    assert!(vcx.debug_bounds("earlier-row-0").is_some());
+    assert!(
+        vcx.debug_bounds("earlier-row-1").is_none(),
+        "an open chat and one without a way back are left out"
+    );
+    vcx.update(|window, cx| {
+        let stop = desk.read(cx).sheet.as_ref().expect("open").stops[8].clone();
+        window.focus(&stop, cx);
+    });
+    vcx.simulate_input("zzz");
+    assert!(vcx.debug_bounds("earlier-row-0").is_none());
+    let at = vcx
+        .debug_bounds("earlier-clear")
+        .expect("Clear search")
+        .center();
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    assert!(
+        vcx.debug_bounds("earlier-row-0").is_some(),
+        "cleared: the list is back"
+    );
+
+    // Tab goes from the branch to the search, then Cancel.
+    let at = |vcx: &mut VisualTestContext| {
+        vcx.update(|window, cx| {
+            desk.read(cx)
+                .sheet
+                .as_ref()
+                .and_then(|s| s.stops.iter().position(|h| h.is_focused(window)))
+        })
+    };
+    vcx.update(|window, cx| {
+        let stop = desk.read(cx).sheet.as_ref().expect("open").stops[4].clone();
+        window.focus(&stop, cx);
+    });
+    vcx.simulate_keystrokes("tab");
+    assert_eq!(at(&mut vcx), Some(8), "the search follows the branch");
+    vcx.simulate_keystrokes("tab");
+    assert_eq!(at(&mut vcx), Some(5), "then Cancel");
+
+    // A space on another computer: nothing asked, and it says so.
+    vcx.simulate_keystrokes("escape");
+    desk.update(&mut vcx, |d, _| d.work_draft = None);
+    let remote = 1i64 << 40 | 1;
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| d.open(Page::Session(0x8100_0001), window, cx))
+    });
+    vcx.run_until_parked();
+    sent(&mut rx);
+    vcx.simulate_keystrokes("ctrl-a c");
+    assert!(
+        earlier_ask(&mut rx).is_none(),
+        "another computer's chats are in its own files"
+    );
+    desk.read_with(&vcx, |d, _| {
+        let sheet = d.sheet.as_ref().expect("open");
+        assert_eq!(sheet.space, Some(remote));
+        assert!(!sheet.earlier.here);
+    });
+}
