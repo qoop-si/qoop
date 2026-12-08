@@ -6,15 +6,21 @@
 //! sheet then waits for that agent: when a new agent row appears in the space it lands there,
 //! else it says "Started in qoop" and stays until it is closed.
 //!
+//! Under them the space's earlier chats are listed, as the terminal interface's agents list does
+//! (`qoop_tui::earlier`): a search field filters them at once, and one picked (arrows and Enter in
+//! the search field, or a click) is carried on in a terminal in the folder it ran in, typing its
+//! agent's resume line, with no task, branch or name asked.
+//!
 //! The sheet holds the keyboard: Tab and Shift-Tab go round its own controls, Escape closes
 //! it, Enter in the task or the branch field starts.
 
 use std::collections::BTreeSet;
 
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Role, Window, div,
-    prelude::*, px,
+    AnyElement, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Role, ScrollHandle, Window,
+    div, prelude::*, px,
 };
+use qoop_runtime::control::{ControlRequest, ControlResponse, SessionRow};
 
 use crate::app::{Desk, Page};
 use crate::field::Field;
@@ -23,10 +29,42 @@ use crate::state;
 use crate::theme::{MONO_FONT, Theme, c, ca};
 use crate::ui::{self, Icon};
 
+/// The space's earlier chats as the daemon last listed them for the sheet.
+#[derive(Default)]
+pub struct Earlier {
+    /// The id the ask went out under; empty while none was made.
+    pub id: String,
+    /// The daemon answered with the list (not "still reading").
+    pub heard: bool,
+    /// Whether the space is on this computer: another computer's chats are in its own files.
+    pub here: bool,
+    /// Carried on and not open in a tab already, newest first.
+    pub rows: Vec<SessionRow>,
+    /// When the ask went out, in unix seconds: a daemon still reading is asked again after two.
+    pub asked_at: i64,
+}
+
+/// The search field's place in `NewWork::stops`: after the branch in Tab order, before Cancel.
+const SEARCH: usize = 8;
+/// Seconds before a daemon that was still reading the sessions is asked again.
+const REASK: i64 = 2;
+/// The height of the list on screen before it scrolls.
+const LIST_HEIGHT: f32 = 232.;
+
 pub struct NewWork {
     pub task: Entity<Field>,
     /// The branch as typed; empty while it follows the task.
     pub branch: Entity<Field>,
+    /// Searches the earlier chats of the space.
+    pub find: Entity<Field>,
+    pub earlier: Earlier,
+    /// The row of the shown list that Enter carries on.
+    pub pick: usize,
+    /// The search as last seen, so a changed one puts the pick back on the first match.
+    pub find_seen: String,
+    pub list_scroll: ScrollHandle,
+    /// The earlier chat being carried on, once asked: what the started sheet says back.
+    pub resume: Option<SessionRow>,
     /// Index into `Desk::offers`.
     pub agent: usize,
     pub space: Option<i64>,
@@ -45,9 +83,9 @@ pub struct NewWork {
     pub started: bool,
     /// The shell the line was typed into: where a refused `qoop worktree new` says why.
     pub shell: Option<u32>,
-    /// The sheet's own stops, in Tab order: task, computer, space, agent, branch, Cancel, Start,
-    /// Close.
-    pub stops: [FocusHandle; 8],
+    /// The sheet's own stops: task, computer, space, agent, branch, Cancel, Start, Close, and
+    /// the search of the earlier chats (Tab order puts it after the branch).
+    pub stops: [FocusHandle; 9],
     /// What had the focus when the sheet opened: it gets it back on close.
     pub back: Option<FocusHandle>,
 }
@@ -97,6 +135,8 @@ impl Desk {
             }
             window.focus(&draft.stops[0], cx);
             self.sheet = Some(draft);
+            // What was listed when it was put away may be old: asked again.
+            self.ask_earlier(false);
             cx.notify();
             return;
         }
@@ -110,6 +150,21 @@ impl Desk {
             field.label = Some("Branch".into());
             field
         });
+        let find = cx.new(|cx| {
+            let mut field = Field::new("Find an earlier chat", cx);
+            field.label = Some("Find an earlier chat".into());
+            field
+        });
+        cx.observe(&find, |this, find, cx| {
+            let text = find.read(cx).text.clone();
+            if let Some(sheet) = this.sheet.as_mut().filter(|s| s.find_seen != text) {
+                sheet.find_seen = text;
+                sheet.pick = 0;
+            }
+            cx.notify();
+        })
+        .detach();
+        let find_focus = find.read(cx).focus.clone();
         let field_focus = task.read(cx).focus.clone();
         let branch_focus = branch.read(cx).focus.clone();
         let (space, moved) = state::work_space(
@@ -124,6 +179,12 @@ impl Desk {
         self.sheet = Some(NewWork {
             task,
             branch,
+            find,
+            earlier: Earlier::default(),
+            pick: 0,
+            find_seen: String::new(),
+            list_scroll: ScrollHandle::new(),
+            resume: None,
             agent: 0,
             space,
             machine_open: false,
@@ -143,9 +204,11 @@ impl Desk {
                 cx.focus_handle(),
                 cx.focus_handle(),
                 cx.focus_handle(),
+                find_focus,
             ],
             back,
         });
+        self.ask_earlier(false);
         cx.notify();
     }
 
@@ -171,6 +234,7 @@ impl Desk {
             sheet.moved = None;
             sheet.machine_open = false;
         }
+        self.ask_earlier(false);
     }
 
     /// After a new agent list: an agent that started in the sheet's space is where the person
@@ -179,6 +243,14 @@ impl Desk {
         let Some(sheet) = self.sheet.as_ref().filter(|s| s.started) else {
             return;
         };
+        // A chat carried on runs in the terminal made for it: there it is once that is listed.
+        if sheet.resume.is_some() {
+            if let Some(shell) = sheet.shell.filter(|t| self.model.row(*t).is_some()) {
+                self.close_sheet(false, window, cx);
+                self.open(Page::Session(shell), window, cx);
+            }
+            return;
+        }
         let Some(space) = sheet.space else { return };
         let Some((_, command)) = self.offers.get(sheet.agent) else {
             return;
@@ -246,7 +318,7 @@ impl Desk {
         };
         sheet.refused = None;
         sheet.before = before;
-        self.pending = Some((fresh_id("new-work"), line, sheet.space));
+        self.pending = Some((fresh_id("new-work"), line, sheet.space, None));
         self.ask_pending();
         cx.notify();
     }
@@ -254,10 +326,10 @@ impl Desk {
     /// Ask for New work's terminal: when Start is pressed, and again under the same id after
     /// a reconnect, which the daemon answers with the first answer when it already made it.
     pub fn ask_pending(&self) {
-        if let Some((id, _, workspace)) = &self.pending {
+        if let Some((id, _, workspace, cwd)) = &self.pending {
             self.ask(qoop_runtime::control::ControlRequest::CreateTerminal {
                 id: id.clone(),
-                cwd: None,
+                cwd: cwd.clone(),
                 workspace: *workspace,
                 name: None,
             });
@@ -280,7 +352,7 @@ impl Desk {
         {
             return;
         }
-        let Some((_, line, _)) = self.pending.take() else {
+        let Some((_, line, ..)) = self.pending.take() else {
             return;
         };
         let _ = self.up.send(crate::link::Up::Input(
@@ -310,9 +382,113 @@ impl Desk {
             self.pending = None;
             // Said in the sheet, or in the draft it was closed into.
             if let Some(sheet) = self.sheet.as_mut().or(self.work_draft.as_mut()) {
+                sheet.resume = None;
                 sheet.refused = Some(reason);
             }
         }
+    }
+
+    /// Ask this computer's daemon for the chats of the space's folders, and again after
+    /// `REASK` seconds while it is still reading (`earlier_tick`). Not for a space on another
+    /// computer, and a space with no folder known has none. `again`: the same ask repeated, so
+    /// what is listed and picked stays.
+    pub(crate) fn ask_earlier(&mut self, again: bool) {
+        let Some(space) = self.sheet.as_ref().map(|s| s.space) else {
+            return;
+        };
+        let here = space.is_some_and(|s| state::machine_of(s) == 0);
+        let dirs = match space {
+            Some(space) if here => {
+                qoop_tui::earlier::dirs(&self.model.rows, &self.model.spaces, space)
+            }
+            _ => Vec::new(),
+        };
+        let Some(sheet) = self.sheet.as_mut() else {
+            return;
+        };
+        if !again {
+            sheet.earlier = Earlier::default();
+            sheet.pick = 0;
+        }
+        sheet.earlier.here = here;
+        if dirs.is_empty() {
+            // Nothing to ask for: nothing is coming, and the list says so.
+            sheet.earlier.id.clear();
+            sheet.earlier.heard = true;
+            return;
+        }
+        let id = fresh_id("earlier");
+        sheet.earlier.id = id.clone();
+        sheet.earlier.asked_at = crate::app::unix_now();
+        self.ask(ControlRequest::AgentSessions {
+            id,
+            dirs,
+            from_ms: None,
+            to_ms: None,
+            limit: qoop_tui::earlier::MOST,
+        });
+    }
+
+    /// Every second: a daemon that said it was still reading is asked again.
+    pub(crate) fn earlier_tick(&mut self) {
+        let waiting = self.sheet.as_ref().is_some_and(|s| {
+            !s.started
+                && !s.earlier.heard
+                && !s.earlier.id.is_empty()
+                && crate::app::unix_now() - s.earlier.asked_at >= REASK
+        });
+        if waiting {
+            self.ask_earlier(true);
+        }
+    }
+
+    /// The daemon's list of earlier chats for the open sheet. Whether it was one.
+    pub(crate) fn earlier_came(
+        &mut self,
+        answer: &ControlResponse,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let ControlResponse::AgentSessions {
+            id,
+            reading,
+            sessions,
+        } = answer
+        else {
+            return false;
+        };
+        let Some(sheet) = self.sheet.as_mut().filter(|s| s.earlier.id == *id) else {
+            return false;
+        };
+        if !*reading {
+            sheet.earlier.rows = qoop_tui::earlier::resumable(&self.model.rows, sessions.clone());
+            sheet.earlier.heard = true;
+            sheet.pick = 0;
+            cx.notify();
+        }
+        true
+    }
+
+    /// The earlier chats the search leaves.
+    fn earlier_shown<'a>(&self, sheet: &'a NewWork, cx: &gpui::App) -> Vec<&'a SessionRow> {
+        qoop_tui::earlier::shown(&sheet.earlier.rows, &sheet.find.read(cx).text)
+    }
+
+    /// Carry `row` on: a terminal in the folder it ran in, typing its agent's resume line.
+    pub fn carry_on(&mut self, row: SessionRow, cx: &mut Context<Self>) {
+        let (Some(line), Some(cwd)) = (row.resume.clone(), row.cwd.clone()) else {
+            return;
+        };
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(sheet) = self.sheet.as_mut().filter(|s| !s.started) else {
+            return;
+        };
+        sheet.refused = None;
+        sheet.resume = Some(row);
+        self.pending = Some((fresh_id("new-work"), line, sheet.space, Some(cwd)));
+        self.ask_pending();
+        cx.notify();
     }
 
     /// Keys while the sheet is open, heard before anything inside it.
@@ -338,7 +514,7 @@ impl Desk {
                 let ring: Vec<usize> = if sheet.started {
                     vec![5, 6, 7]
                 } else {
-                    (0..sheet.stops.len()).collect()
+                    vec![0, 1, 2, 3, 4, SEARCH, 5, 6, 7]
                 };
                 let here = at.and_then(|i| ring.iter().position(|r| *r == i));
                 let n = ring.len();
@@ -350,6 +526,28 @@ impl Desk {
                 window.focus(&sheet.stops[next], cx);
             }
             "enter" if matches!(at, Some(0 | 4)) && !crate::keys::newline(k) => self.start(cx),
+            "enter" if at == Some(SEARCH) => {
+                let row = self.sheet.as_ref().and_then(|sheet| {
+                    let shown = self.earlier_shown(sheet, cx);
+                    shown
+                        .get(sheet.pick.min(shown.len().saturating_sub(1)))
+                        .map(|r| (*r).clone())
+                });
+                if let Some(row) = row {
+                    self.carry_on(row, cx);
+                }
+            }
+            "up" | "down" if at == Some(SEARCH) => {
+                let n =
+                    qoop_tui::earlier::shown(&sheet.earlier.rows, &sheet.find.read(cx).text).len();
+                let sheet = self.sheet.as_mut().expect("open");
+                sheet.pick = if k.key == "down" {
+                    (sheet.pick + 1).min(n.saturating_sub(1))
+                } else {
+                    sheet.pick.saturating_sub(1)
+                };
+                sheet.list_scroll.scroll_to_item(sheet.pick);
+            }
             "left" | "right" if at == Some(3) => {
                 let n = self.offers.len().max(1);
                 sheet.agent = if k.key == "right" {
@@ -401,11 +599,171 @@ impl Desk {
                     (i + n - 1) % n
                 };
                 sheet.space = ids.get(next).copied();
+                self.ask_earlier(false);
             }
             _ => return,
         }
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// The earlier chats of the space: a search field with how many it leaves, the list (a row
+    /// each: its title whole, then its agent, how long ago, folder and branch), and in place of
+    /// the list the reason there is none: still reading, nothing earlier, nothing matching, or a
+    /// space on another computer.
+    fn earlier_view(&self, sheet: &NewWork, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let query = sheet.find.read(cx).text.trim().to_string();
+        let shown = self.earlier_shown(sheet, cx);
+        let total = sheet.earlier.rows.len();
+        let pick = sheet.pick.min(shown.len().saturating_sub(1));
+        let heard = sheet.earlier.heard;
+        let note = if !sheet.earlier.here {
+            "Earlier chats are listed for this computer only.".to_string()
+        } else if !heard {
+            "Reading earlier chats.".to_string()
+        } else if total == 0 {
+            "Nothing earlier here.".to_string()
+        } else if shown.is_empty() {
+            format!("Nothing earlier matches \"{query}\".")
+        } else if query.is_empty() {
+            format!("{total} earlier. Up and down pick, enter carries one on.")
+        } else {
+            format!(
+                "{} of {total}. Up and down pick, enter carries one on.",
+                shown.len()
+            )
+        };
+        let rows = shown.iter().enumerate().map(|(i, row)| {
+            let on = i == pick;
+            let title = row
+                .title
+                .clone()
+                .or_else(|| row.first.clone())
+                .unwrap_or_else(|| "Untitled".to_string());
+            let since = (self.now - row.updated_at.or(row.started_at).unwrap_or(0) / 1000).max(0);
+            let age = state::short_span(since);
+            let place: String = row
+                .cwd
+                .as_deref()
+                .map(|d| {
+                    let parts: Vec<&str> = d.rsplit('/').take(2).collect();
+                    parts.into_iter().rev().collect::<Vec<_>>().join("/")
+                })
+                .unwrap_or_default();
+            let said = format!(
+                "{title}, {}, {} ago, {place}",
+                row.agent,
+                state::spoken_span(since)
+            );
+            let carried = (*row).clone();
+            div()
+                .id(("earlier-row", i as u64))
+                .role(Role::ListBoxOption)
+                .aria_label(said)
+                .aria_selected(on)
+                .debug_selector(move || format!("earlier-row-{i}"))
+                .cursor_pointer()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .px(px(10.))
+                .py(px(6.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .when(on, |d| ui::picked(d, t))
+                .when(!on, |d| d.hover(|s| ui::paint(s, t.hover())))
+                .child(div().text_size(px(13.)).whitespace_normal().child(title))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(10.))
+                        .text_size(px(11.5))
+                        .text_color(c(t.t2))
+                        .child(row.agent.clone())
+                        .child(age)
+                        .child(place)
+                        .when_some(row.branch.clone().filter(|b| b != "HEAD"), |d, branch| {
+                            d.child(div().font_family(MONO_FONT).child(branch))
+                        }),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.carry_on(carried.clone(), cx)))
+        });
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .w(px(70.))
+                            .flex_none()
+                            .text_size(px(12.5))
+                            .text_color(c(t.t2))
+                            .child("Earlier"),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(ui::icon(Icon::Search, 14., c(t.t2)))
+                            .child(div().flex_1().min_w_0().child(sheet.find.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .id("earlier-note")
+                    .role(Role::Status)
+                    .aria_label(note.clone())
+                    .debug_selector(|| "earlier-note".to_string())
+                    .ml(px(80.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(12.))
+                    .text_color(c(t.t2))
+                    .child(note)
+                    .when(!query.is_empty(), |d| {
+                        d.child(
+                            ui::link_button("earlier-clear", "Clear search", t)
+                                .debug_selector(|| "earlier-clear".to_string())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(sheet) = this.sheet.as_ref() {
+                                        sheet.find.update(cx, |f, cx| {
+                                            f.set_text("");
+                                            cx.notify();
+                                        });
+                                    }
+                                })),
+                        )
+                    }),
+            )
+            .when(!shown.is_empty(), |d| {
+                d.child(
+                    div()
+                        .id("earlier-list")
+                        .role(Role::ListBox)
+                        .aria_label("Earlier chats")
+                        .debug_selector(|| "earlier-list".to_string())
+                        .ml(px(80.))
+                        .max_h(px(LIST_HEIGHT))
+                        .overflow_y_scroll()
+                        .track_scroll(&sheet.list_scroll)
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .children(rows),
+                )
+            })
+            .into_any_element()
     }
 
     pub fn sheet_view(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -627,6 +985,7 @@ impl Desk {
                                         s.space = Some(id);
                                         s.space_open = false;
                                     }
+                                    this.ask_earlier(false);
                                     cx.notify();
                                 }))
                         }),
@@ -730,17 +1089,36 @@ impl Desk {
                         .id("started-task")
                         .text_size(px(14.))
                         .whitespace_normal()
-                        .child(task.clone()),
+                        .child(match &sheet.resume {
+                            Some(chat) => chat
+                                .title
+                                .clone()
+                                .or_else(|| chat.first.clone())
+                                .unwrap_or_else(|| "Untitled".to_string()),
+                            None => task.clone(),
+                        }),
                 )
                 .child(row("Computer", machine_name.clone()))
                 .child(row("Space", space_name.clone()))
-                .child(row(
-                    "Agent",
-                    self.offers
-                        .get(sheet.agent)
-                        .map_or_else(String::new, |(name, _)| name.clone()),
-                ))
-                .child(row("Branch", branch.clone()))
+                .child(match &sheet.resume {
+                    Some(chat) => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(row("Agent", chat.agent.clone()))
+                        .child(row("Folder", chat.cwd.clone().unwrap_or_default())),
+                    None => div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.))
+                        .child(row(
+                            "Agent",
+                            self.offers
+                                .get(sheet.agent)
+                                .map_or_else(String::new, |(name, _)| name.clone()),
+                        ))
+                        .child(row("Branch", branch.clone())),
+                })
         } else {
             div()
                 .flex()
@@ -836,6 +1214,7 @@ impl Desk {
                                 ),
                         ),
                 )
+                .child(self.earlier_view(sheet, t, cx))
         };
         let footer = div()
             .flex()

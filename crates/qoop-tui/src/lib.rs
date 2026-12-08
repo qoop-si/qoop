@@ -13,6 +13,7 @@ pub mod chat_view;
 pub mod colorlevel;
 pub mod config;
 pub mod copy;
+pub mod earlier;
 pub mod graphics;
 pub mod hyperlink;
 pub mod icons;
