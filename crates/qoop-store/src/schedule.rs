@@ -1000,6 +1000,28 @@ mod tests {
         }
     }
 
+    /// A write that checks before it writes waits out another connection's write rather than
+    /// failing with "database is locked" at once.
+    #[test]
+    fn a_checked_write_waits_for_another_writer() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let path = dir.path().join("qoop.db");
+        let s = Store::open(&path).expect("open");
+        let other = rusqlite::Connection::open(&path).expect("a second connection");
+        other
+            .execute_batch("BEGIN IMMEDIATE")
+            .expect("the write lock");
+        let held = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            other.execute_batch("COMMIT").expect("released");
+        });
+        let asked = std::time::Instant::now();
+        s.add_schedule(&made("nightly"))
+            .expect("waited for the lock");
+        assert!(asked.elapsed() >= std::time::Duration::from_millis(250));
+        held.join().expect("the other writer");
+    }
+
     /// A deferral keeps its first slot and reason through a night of wakes, the claim that
     /// takes the slot ends it, a resume or a Run now drops it, and it goes with its schedule.
     #[test]
