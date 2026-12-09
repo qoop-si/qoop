@@ -236,11 +236,16 @@ impl Store {
         Self::prepare(Connection::open_in_memory()?)
     }
 
-    fn prepare(conn: Connection) -> Result<Self, StoreError> {
+    fn prepare(mut conn: Connection) -> Result<Self, StoreError> {
         // Wait for a lock the daemon holds rather than failing at once, before anything
         // below can need one: a `qoop ls` landing on a daemon write printed "0 tabs".
         // Five seconds, the runtime's own deadline for a store call.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        // Every transaction here is there to write, so each takes the write lock as it begins. A
+        // deferred one that reads first and writes second while another connection writes
+        // gets "database is locked" at once: SQLite never waits out a lock for a
+        // transaction that already reads.
+        conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
         // WAL so a reader never blocks the writer, and `foreign_keys` because a layout row
         // pointing at a terminal that does not exist is not a state worth representing.
         conn.pragma_update(None, "journal_mode", "WAL")?;
