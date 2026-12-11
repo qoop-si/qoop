@@ -141,7 +141,11 @@ async fn start_agent(
     let mut c = d.attach("exited").await;
     let tab = d.terminals().streams()[0];
     assert!(c.wait_for_text("t>", PATIENCE).await, "no prompt");
-    let pid_file = env.dir.path().join(format!("pid-{tab}-{person}-{secs}"));
+    // One file per start: the tests run side by side, each daemon's first tab is tab 1, and a
+    // name shared with another test's stand in would hand this test that one's pid.
+    static STARTS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let pid_file = env.dir.path().join(format!("pid-{n}"));
     let line = format!(
         "{assign} '{}' {flags} '{}' {secs}\n",
         env.stand_in().display(),
