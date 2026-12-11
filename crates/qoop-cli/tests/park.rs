@@ -94,5 +94,5 @@ fn an_unknown_flag_is_a_usage_error() {
     let daemon = Daemon::start();
     let (ok, text) = daemon.qoop(&["park", "--now"], Some(1));
     assert!(!ok);
-    assert!(text.contains("usage: qoop park [--off]"), "{text}");
+    assert!(text.contains("usage: qoop park [--until"), "{text}");
 }
