@@ -382,8 +382,11 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
                   \x20                 the way it does: state, authority, matched rule\n\
                   \x20 qoop focus <terminal> [--json]  show that terminal in every\n\
                   \x20                 attached interface\n\
-                  \x20 qoop park [--off]  this terminal's agent sets itself aside to answer later\n\
-                  \x20                 (run it inside the agent's turn); --off takes that back\n\
+                  \x20 qoop park [--until <when>] [--tab <terminal>] [--off]  this terminal's\n\
+                  \x20                 agent sets itself aside to answer later (run it inside the\n\
+                  \x20                 agent's turn); --off takes that back. --until HH:MM, +2h or\n\
+                  \x20                 reset ends it by itself then; reset waits for the usage\n\
+                  \x20                 limit it stopped on and tells it to continue\n\
                  \x20 qoop reload-manifests  re-read agent-detection overrides\n\
                   \x20 qoop hooks ...  install an agent's own hook, so it says what it is\n\
                   \x20                 doing and which conversation it is having\n\

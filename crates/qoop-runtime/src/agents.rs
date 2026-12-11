@@ -244,6 +244,17 @@ const ANSWER_WINDOW_SECS: i64 = 30;
 /// A terminal's stop count, and its newest stop's time and generation while no work came after it.
 type Stops = (u64, Option<(i64, GenerationId)>);
 
+/// A park that ends by itself at `until` (unix seconds), and what is typed into the agent then.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wake {
+    /// The park it ends, by when it was made: a park made since is not this one's.
+    pub parked_at: i64,
+    pub until: i64,
+    /// Typed in once the park ends, only into the same process and only while it is at rest.
+    pub then: Option<String>,
+    pub generation: Option<GenerationId>,
+}
+
 pub struct AgentRegistry {
     watch: ProcWatch,
     /// Terminals whose agent has moved, for anyone drawing an index.
@@ -363,6 +374,9 @@ pub struct AgentRegistry {
     parked: Mutex<BTreeMap<u32, i64>>,
     /// Parks an answer took back, for the store: the agent recorder writes them down.
     unparked: Mutex<Vec<u32>>,
+    /// Parks that end by themselves (`qoop park --until`), kept only while this daemon runs:
+    /// after a restart such a park stays until a person takes it back.
+    wakes: Mutex<BTreeMap<u32, Wake>>,
     /// When a line last reached each terminal from a person (any client, the inbox's
     /// answers too), as unix seconds: what tells an answer to a parked agent from a key that
     /// only moved something.
@@ -783,6 +797,7 @@ impl AgentRegistry {
     /// own command is no answer. Known edges: a later Enter in the same turn (another dialog),
     /// or a `qoop send` line, ends it as a person's line does. Always taken, so true.
     pub fn set_parked(&self, stream: u32, on: bool, at: i64) -> bool {
+        self.wakes.lock().unwrap().remove(&stream);
         let mut parked = self.parked.lock().unwrap();
         if on {
             parked.insert(stream, at);
@@ -811,6 +826,40 @@ impl AgentRegistry {
 
     pub fn is_parked(&self, stream: u32) -> bool {
         self.parked.lock().unwrap().contains_key(&stream)
+    }
+
+    /// When this terminal's park was made, as unix seconds, while it is parked.
+    pub fn parked_at(&self, stream: u32) -> Option<i64> {
+        self.parked.lock().unwrap().get(&stream).copied()
+    }
+
+    /// Make this terminal's park end by itself: right after [`Self::set_parked`], which drops any
+    /// wake the park before it had.
+    pub fn set_wake(&self, stream: u32, wake: Wake) {
+        self.wakes.lock().unwrap().insert(stream, wake);
+        // Heard by the wake loop, which waits on the earliest.
+        let _ = self.changes.send(stream);
+    }
+
+    /// The earliest moment a park ends by itself.
+    pub fn next_wake(&self) -> Option<i64> {
+        self.wakes.lock().unwrap().values().map(|w| w.until).min()
+    }
+
+    /// Take the wakes due at `now` whose park is still the one they were made for: a park taken
+    /// back, answered, made again or closed since leaves its wake to be dropped here.
+    pub fn take_due(&self, now: i64) -> Vec<(u32, Wake)> {
+        let parked = self.parked.lock().unwrap();
+        let mut wakes = self.wakes.lock().unwrap();
+        let due: Vec<u32> = wakes
+            .iter()
+            .filter(|(_, w)| w.until <= now)
+            .map(|(stream, _)| *stream)
+            .collect();
+        due.into_iter()
+            .filter_map(|stream| wakes.remove(&stream).map(|w| (stream, w)))
+            .filter(|(stream, w)| parked.get(stream) == Some(&w.parked_at))
+            .collect()
     }
 
     /// The parks the store kept, at start.
@@ -1231,6 +1280,7 @@ impl AgentRegistry {
             typed_at_unix: Mutex::new(BTreeMap::new()),
             parked: Mutex::new(BTreeMap::new()),
             unparked: Mutex::new(Vec::new()),
+            wakes: Mutex::default(),
             sent_at_unix: Mutex::new(BTreeMap::new()),
             person_typed: Mutex::new(BTreeMap::new()),
             seen: Mutex::new(BTreeMap::new()),
@@ -2523,12 +2573,17 @@ impl AgentRegistry {
     /// Why the terminal's agent failed, in words, when its newest focus event is the failure
     /// its hook reported; `None` once anything came after it, or when no hook said why.
     pub fn failure(&self, stream: u32) -> Option<String> {
+        self.failure_since(stream).map(|(label, _)| label)
+    }
+
+    /// [`Self::failure`] with when it came, as unix seconds.
+    pub fn failure_since(&self, stream: u32) -> Option<(String, i64)> {
         let focus = self.focus.lock().unwrap();
         focus
             .get(&stream)?
             .back()
             .filter(|e| e.kind == "failed" && !e.label.is_empty())
-            .map(|e| e.label.clone())
+            .map(|e| (e.label.clone(), e.at_unix))
     }
 
     /// The terminal's current stop, `<at>.<seq>`: the newest admitted turn end (or, for an agent
@@ -4147,6 +4202,41 @@ mod tests {
             r.take_unparked().is_empty(),
             "a hand or a close tells the store itself"
         );
+    }
+
+    /// A park that ends by itself is due at its moment and only while it is still the park it
+    /// was made for: a park made again, taken back, answered or closed since drops its wake.
+    #[test]
+    fn a_wake_is_due_only_for_the_park_it_was_made_for() {
+        let r = registry();
+        let wake = |parked_at, until| Wake {
+            parked_at,
+            until,
+            then: None,
+            generation: None,
+        };
+        assert!(r.set_parked(1, true, 100));
+        r.set_wake(1, wake(100, 200));
+        assert!(r.set_parked(2, true, 100));
+        r.set_wake(2, wake(100, 150));
+        assert_eq!(r.next_wake(), Some(150));
+        assert!(r.take_due(149).is_empty());
+        assert_eq!(r.take_due(150), [(2, wake(100, 150))]);
+        assert_eq!(r.next_wake(), Some(200));
+        // Made again in between: the old wake is not this park's.
+        assert!(r.set_parked(1, true, 120));
+        assert_eq!(r.next_wake(), None, "a new park drops the old wake");
+        r.set_wake(1, wake(100, 200));
+        assert!(r.take_due(300).is_empty(), "a wake for a park made before");
+        // Closed for good, or taken back: nothing comes due.
+        assert!(r.set_parked(3, true, 100));
+        r.set_wake(3, wake(100, 200));
+        r.drop_parked(3);
+        assert!(r.take_due(300).is_empty());
+        assert!(r.set_parked(4, true, 100));
+        r.set_wake(4, wake(100, 200));
+        assert!(r.set_parked(4, false, 110));
+        assert_eq!(r.next_wake(), None);
     }
 
     /// A board draws what the agent of an open task is doing, so it reads again when that
