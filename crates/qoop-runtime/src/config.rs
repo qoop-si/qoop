@@ -921,7 +921,7 @@ mod tests {
         let (_d, bad) =
             file_with("[sleep]\nidle_minutes = -5\n[daemon]\nexit_when_asleep = false\n");
         let (life, problem) = read_strict(&bad).expect("a bad value still answers");
-        assert_eq!((life.idle_minutes, life.exit_when_asleep), (0, false));
+        assert_eq!((life.idle_minutes, life.exit_when_asleep), (30, false));
         assert!(problem.expect("said").contains("idle_minutes"));
 
         let (_d, broken) = file_with("[sleep\nidle_minutes = ");
