@@ -131,6 +131,9 @@ pub struct Chrome<'a> {
     pub keys: KeyContext,
     /// What each local agent costs, sampled while `QOOP_USAGE=1`.
     pub usage: &'a sidebar::Usage,
+    /// What the daemon found wrong with the machine (disk or memory running out), while it is.
+    /// The notice row leads with it.
+    pub pressure: Option<&'a qoop_runtime::control::Pressure>,
     /// An agent's last answer is open over the pane, and the key row says how to read it.
     pub answer: bool,
     /// The sleeping tab the keyboard rests on while the space on screen is asleep, zero
@@ -286,6 +289,7 @@ impl Default for Chrome<'_> {
             between: &NO_BETWEEN,
             keys: KeyContext::default(),
             usage: &NO_USAGE,
+            pressure: None,
             answer: false,
             dim: 0,
             keys_query: None,
@@ -1874,6 +1878,26 @@ pub fn paint(frame: &Frame) -> String {
             None if frame.chrome.zoomed => (zoomed_note(), None),
             None => (calm(frame, watched), None),
         },
+    };
+    // A machine running out of disk or memory leads the row for as long as it does, in the alarm
+    // ink. Not over a transient message or the scroll note, which say what is on screen, nor
+    // inside a mode, whose row is its own. What the row would have said follows it while both
+    // fit, so a wait is not hidden for days behind a full disk.
+    let (notice, notice_role) = match frame
+        .chrome
+        .pressure
+        .and_then(|p| crate::pressure::line(p, frame.rows))
+    {
+        Some(line) if message.is_none() && frame.scroll == 0 && frame.chrome.mode.is_none() => {
+            let both = format!("{line}  \u{b7}  {notice}");
+            let said = if width::width(&both) <= frame.cols as usize {
+                both
+            } else {
+                line
+            };
+            (said, Some(theme::Role::Blocked))
+        }
+        _ => (notice, notice_role),
     };
     // `mode` is never set while a close is asked, so the two never meet.
     match frame.chrome.mode {
@@ -5145,6 +5169,113 @@ mod tests {
         let painted = paint_row("linklink", &spans, &links, 10, None);
         assert!(!painted.contains("\x1b]"), "{painted:?}");
         assert!(painted.contains("link"), "{painted:?}");
+    }
+
+    /// The whole screen as a terminal shows it, over one agent, with what the notice row is given.
+    fn painted_notice(
+        rows: &[AgentRow],
+        pressure: Option<&qoop_runtime::control::Pressure>,
+        message: Option<&str>,
+        scroll: usize,
+        cols: u16,
+    ) -> String {
+        strip(&paint(&Frame {
+            armed: None,
+            drawer: None,
+            rows,
+            spaces: &spaces(),
+            panes: std::collections::BTreeMap::new(),
+            space: Some(1),
+            focused: 1,
+            snapshot: None,
+            cols,
+            lines: 30,
+            message,
+            hint: None,
+            palette: None,
+            prompt: None,
+            menu: None,
+            collapsed: false,
+            reading: None,
+            selection: None,
+            scroll,
+            tick: 0,
+            now_unix: TEST_NOW,
+            sidebar_width: sidebar::WIDTH,
+            view: sidebar::View::Tree,
+            seen: &sidebar::Seen::new(),
+            unseen: &sidebar::Unseen::new(),
+            anchor: 0,
+            rows_back: scroll as u64,
+            tiles: Vec::new(),
+            behind: &crate::run::Behind {
+                terminal: 0,
+                from: 0,
+                lines: Vec::new(),
+                total: 0,
+            },
+            image_notice: None,
+            toast: None,
+            chrome: Chrome {
+                pressure,
+                ..Default::default()
+            },
+        }))
+    }
+
+    #[test]
+    fn the_notice_row_leads_with_a_full_disk_and_drops_it_when_the_disk_clears() {
+        let rows = [row(1, "claude", "idle")];
+        let low = qoop_runtime::control::Pressure {
+            disk_free: Some(3_100_000_000),
+            ..Default::default()
+        };
+        let said = painted_notice(&rows, Some(&low), None, 0, 120);
+        assert!(said.contains("Disk almost full: 3.1 GB free"), "{said}");
+        let calm = painted_notice(&rows, None, None, 0, 120);
+        assert!(!calm.contains("Disk almost full"), "{calm}");
+        // What the row would have said stays beside it while both fit, and gives way when not.
+        assert!(said.contains("3.1 GB free  \u{b7}  "), "{said}");
+        let narrow = painted_notice(&rows, Some(&low), None, 0, 40);
+        assert!(narrow.contains("Disk almost full: 3.1 GB free"), "{narrow}");
+        assert!(!narrow.contains("3.1 GB free  \u{b7}"), "{narrow}");
+    }
+
+    #[test]
+    fn the_notice_row_names_the_heaviest_agent_when_memory_runs_out() {
+        let mut agent = row(1, "claude", "working");
+        agent.name = Some("fix login".to_string());
+        agent.space = Some("app".to_string());
+        let memory = qoop_runtime::control::Pressure {
+            memory: true,
+            heaviest: Some(qoop_runtime::control::Heaviest {
+                terminal: 1,
+                bytes: 4_200_000_000,
+            }),
+            ..Default::default()
+        };
+        let said = painted_notice(&[agent], Some(&memory), None, 0, 140);
+        assert!(
+            said.contains(
+                "Memory pressure is high; the heaviest agent is app / fix login (4.2 GB)"
+            ),
+            "{said}"
+        );
+    }
+
+    #[test]
+    fn a_message_and_the_scroll_note_say_what_is_on_screen_and_keep_the_row() {
+        let rows = [row(1, "claude", "idle")];
+        let low = qoop_runtime::control::Pressure {
+            disk_free: Some(3_100_000_000),
+            ..Default::default()
+        };
+        let message = painted_notice(&rows, Some(&low), Some("copied hello"), 0, 120);
+        assert!(message.contains("copied hello"), "{message}");
+        assert!(!message.contains("Disk almost full"), "{message}");
+        let scrolled = painted_notice(&rows, Some(&low), None, 3, 120);
+        assert!(scrolled.contains("back, type to come down"), "{scrolled}");
+        assert!(!scrolled.contains("Disk almost full"), "{scrolled}");
     }
 
     /// The whole screen with the naming box open over one idle shell.

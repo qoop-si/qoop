@@ -2098,6 +2098,7 @@ fn moves_rows(event: &EventMessage) -> bool {
         | EventMessage::AsksChanged
         | EventMessage::MessagesChanged { .. }
         | EventMessage::ShowsChanged
+        | EventMessage::PressureChanged
         | EventMessage::SchedulesChanged
         | EventMessage::Listen { .. } => false,
     }

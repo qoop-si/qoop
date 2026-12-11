@@ -394,6 +394,8 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             note: None,
         },
         ControlRequest::ShowRead { id: "x36".into() },
+        // Reads what the daemon found of the machine: nothing typed.
+        ControlRequest::PressureRead { id: "x3p".into() },
         // A schedule is a record: a stranger's token is refused, and nothing is typed.
         ControlRequest::ScheduleWrite {
             id: "x43".into(),
@@ -535,6 +537,7 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             | ControlRequest::AskLeft { .. }
             | ControlRequest::ShowWrite { .. }
             | ControlRequest::ShowRead { .. }
+            | ControlRequest::PressureRead { .. }
             | ControlRequest::ScheduleWrite { .. }
             | ControlRequest::ScheduleRead { .. }
             | ControlRequest::ScheduleRuns { .. }

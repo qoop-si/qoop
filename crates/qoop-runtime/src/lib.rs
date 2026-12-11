@@ -26,6 +26,7 @@ pub mod menu;
 pub mod messages;
 pub mod microphone;
 pub mod paths;
+pub mod pressure;
 pub mod release;
 pub mod say;
 pub mod schedule;
