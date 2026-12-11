@@ -789,8 +789,6 @@ pub(crate) async fn start(
     books.schedules.set_going(going.len());
     tokio::spawn(async move {
         loop {
-            // Whatever piled up while looking is one reason to look again.
-            while matches!(news.try_recv(), Ok(()) | Err(TryRecvError::Lagged(_))) {}
             // One timer for this wait, not one started again: the rows of a working agent change
             // many times a second and would put the look off for ever. It counts the time the
             // Mac sleeps, so a slot that came due in the night is looked at the moment it wakes.
@@ -817,6 +815,10 @@ pub(crate) async fn start(
                     },
                 }
             }
+            // Whatever piled up before this look is read by it, so it is one look. Drained here
+            // and not after it: a write that lands during the look (a run reported just after
+            // it read the open runs) is not in what it read and stays queued for the next look.
+            while matches!(news.try_recv(), Ok(()) | Err(TryRecvError::Lagged(_))) {}
             (wait, going) = look(&books, &connections, &terminals, &agents, &mut finished).await;
             books.schedules.set_going(going.len());
         }
