@@ -21,6 +21,7 @@ mod ask;
 mod avatar;
 mod board;
 mod board_page;
+mod bug;
 mod config;
 mod doctor;
 mod hooks;
@@ -266,6 +267,8 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
             phone_command(phone, &args)
         }
         Some("report") => report::run(&args),
+        // The command's name is a working pick: `bug::NAME` is the one place to rename it.
+        Some(bug::NAME) => bug::run(&args),
         Some("update") => update::run(&args),
         Some("uninstall") => uninstall::run(&args, phone),
         Some("restart") => update::run_restart(&args),
@@ -411,6 +414,9 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
                   \x20 qoop qass watch off|on <T52|space>  have qass leave a tab or a space alone, or watch it again\n\
                   \x20 qoop report draft|list|show|rm|send|delete  qass's notes to qoop's maker\n\
                   \x20                 about its own way of working, checked and shown first\n\
+                  \x20 qoop bug [what is wrong...]  a tab where your agent drafts a bug report\n\
+                  \x20                 with you; it posts nothing, you file the draft\n\
+                  \x20 qoop bug --logs [--lines N]  the end of the daemon log, private parts removed\n\
                   \x20 qoop sound      hear the notification sounds and keep one each\n\
                   \x20 qoop notch install|uninstall|status  on a Mac, your agents in\n\
                   \x20                 the notch, started at login\n\
