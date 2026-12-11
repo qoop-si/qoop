@@ -33,6 +33,8 @@ jobs:
         run: uv run --no-project python scripts/check-prose.py
       - name: Agent text budget
         run: uv run --no-project python scripts/check-agent-text-budget.py
+      - name: Shipped strings
+        run: uv run --no-project python scripts/check-shipped-strings.py
       - name: Unsafe
         run: uv run --no-project python scripts/check-unsafe.py
       - name: ADRs
