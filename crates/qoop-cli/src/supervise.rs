@@ -314,6 +314,7 @@ fn touches(events: &[EventMessage], watched: &[u32]) -> bool {
         | EventMessage::AsksChanged
         | EventMessage::MessagesChanged { .. }
         | EventMessage::ShowsChanged
+        | EventMessage::PressureChanged
         | EventMessage::SchedulesChanged
         | EventMessage::Listen { .. } => false,
     })
@@ -514,7 +515,7 @@ fn is_news(event: &EventMessage) -> bool {
 }
 
 /// Whether an event wakes a watch that is waiting: all but the ones that cannot change a row
-/// (a focus, the cards, a chat, a shown result, the schedules).
+/// (a focus, the cards, a chat, a shown result, the machine's pressure, the schedules).
 fn wakes(event: &EventMessage) -> bool {
     !matches!(
         event,
@@ -522,6 +523,7 @@ fn wakes(event: &EventMessage) -> bool {
             | EventMessage::AsksChanged
             | EventMessage::MessagesChanged { .. }
             | EventMessage::ShowsChanged
+            | EventMessage::PressureChanged
             | EventMessage::SchedulesChanged
     )
 }
@@ -2164,7 +2166,12 @@ mod tests {
         assert!(super::is_news(&E::TasksChanged), "while asking");
         assert!(super::wakes(&E::TasksChanged), "while waiting");
         assert!(super::is_news(&E::AgentChanged { terminal: 1 }) && super::is_news(&E::Resync));
-        for quiet in [E::AsksChanged, E::ShowsChanged, E::SchedulesChanged] {
+        for quiet in [
+            E::AsksChanged,
+            E::ShowsChanged,
+            E::PressureChanged,
+            E::SchedulesChanged,
+        ] {
             assert!(
                 !super::wakes(&quiet) && !super::is_news(&quiet),
                 "{quiet:?}"

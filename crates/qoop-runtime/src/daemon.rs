@@ -264,6 +264,13 @@ pub struct ConnectionRegistry {
     pub messages: crate::messages::Watch,
     /// A result was shown (`qoop show`), fanned out like `asks`.
     shows: tokio::sync::broadcast::Sender<()>,
+    /// What the machine last looked like (`pressure`), and the news of it moving, fanned out like
+    /// `shows`. A client that missed the news reads it again on its own.
+    pressure_now: std::sync::Mutex<crate::control::Pressure>,
+    pressure_news: tokio::sync::broadcast::Sender<()>,
+    /// Rung when a connection comes: what the pressure watcher parks on while nobody is
+    /// connected. Its own, because `changed` is `notify_one` and the daemon's leaving waits on it.
+    pub(crate) pressure_wake: tokio::sync::Notify,
     /// A schedule was added, changed, removed or run, fanned out like `asks`. The schedule
     /// loop listens too: it is what wakes it when it is parked with nothing active.
     schedules: tokio::sync::broadcast::Sender<()>,
@@ -288,6 +295,9 @@ impl Default for ConnectionRegistry {
             messages: crate::messages::Watch::default(),
             sessions: crate::sessions::Sessions::default(),
             shows: tokio::sync::broadcast::channel(16).0,
+            pressure_now: std::sync::Mutex::default(),
+            pressure_news: tokio::sync::broadcast::channel(16).0,
+            pressure_wake: tokio::sync::Notify::new(),
             schedules: tokio::sync::broadcast::channel(16).0,
             microphone: Arc::default(),
             changed: tokio::sync::Notify::new(),
@@ -369,6 +379,7 @@ impl ConnectionRegistry {
         inner.push(connection);
         drop(inner);
         self.changed.notify_one();
+        self.pressure_wake.notify_one();
         true
     }
 
@@ -541,6 +552,23 @@ impl ConnectionRegistry {
     /// The daemon's own ear on [`ConnectionRegistry::asks_changed`].
     pub(crate) fn subscribe_asks(&self) -> tokio::sync::broadcast::Receiver<()> {
         self.asks.subscribe()
+    }
+
+    /// What the machine last looked like: calm until the watcher finds it is not.
+    pub fn pressure(&self) -> crate::control::Pressure {
+        self.pressure_now.lock().unwrap().clone()
+    }
+
+    /// Keep what the machine looks like now, and tell every connection when that is not what it
+    /// was.
+    pub fn set_pressure(&self, now: crate::control::Pressure) {
+        let mut held = self.pressure_now.lock().unwrap();
+        if *held == now {
+            return;
+        }
+        *held = now;
+        drop(held);
+        let _ = self.pressure_news.send(());
     }
 
     /// Tell every connection a result was shown.
@@ -1726,6 +1754,13 @@ impl Daemon {
             );
             tokio::spawn(telemetry.run(move || usage_gauges(&terminals, &agents, &connections)));
         }
+        // Whether the machine is running out of disk or memory, while a client is connected to
+        // be told (ADR-009).
+        tokio::spawn(crate::pressure::watch(
+            self.terminals.clone(),
+            self.agents.clone(),
+            self.connections.clone(),
+        ));
         if self.leaves {
             tokio::spawn(leave_when_idle(Leaving {
                 terminals: self.terminals.clone(),
@@ -2599,6 +2634,7 @@ async fn serve_client(
     let mut focus = connections.focus.subscribe();
     let mut asks = connections.asks.subscribe();
     let mut shows = connections.shows.subscribe();
+    let mut pressure = connections.pressure_news.subscribe();
     let mut schedules = connections.schedules.subscribe();
     let mut listening = connections.microphone.subscribe();
     if hello.client_id == qoop_proto::INTERFACE_ID
@@ -2819,6 +2855,12 @@ async fn serve_client(
                 changed = shows.recv() => match changed {
                     Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         Some(crate::control::EventMessage::ShowsChanged)
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+                changed = pressure.recv() => match changed {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        Some(crate::control::EventMessage::PressureChanged)
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
@@ -6428,6 +6470,10 @@ async fn handle_control(
         ControlRequest::ShowRead { .. } => {
             Box::pin(crate::shows::read(id, terminals, agents, store)).await
         }
+        ControlRequest::PressureRead { .. } => ControlResponse::Pressure {
+            id,
+            pressure: connections.pressure(),
+        },
         ControlRequest::ScheduleWrite {
             terminal,
             token,

@@ -133,16 +133,36 @@ Probes are jittered so that terminals created together do not align into a thund
 herd, and the whole probe schedule is suspended entirely when no client is attached and
 no agent is in a state that anything is waiting on.
 
+### The pressure watcher
+
+A second loop is allowed, for telling a person the machine is running out of disk or memory
+(`qoop-runtime/src/pressure.rs`).
+
+- Why not an event: no kernel edge says that free space on a volume fell below a limit, on either
+  platform. macOS has a memory pressure dispatch source, but one loop for both readings is simpler
+  than a loop and a source, and Linux has no equivalent.
+- Frequency: every 30 seconds.
+- Cost per look: one `statvfs` and one `sysctlbyname` (macOS) or one read of `/proc/meminfo`
+  (Linux), on a blocking thread. While memory is severe it also reads the agents' foreground
+  process groups, once per look.
+- Idle budget: two looks a minute while any connection is open, each a few microseconds of CPU,
+  inside the idle gates' windows too (G1.8, G1.9, G1.20 and G12.5 hold with it).
+- Stop condition: it parks while no connection is open (its own `Notify`, rung when one is made),
+  so a daemon with no connection makes no wakeups from it, and looks first when one comes. A
+  paired phone's bridge is a connection, so on such a machine it runs all the time.
+- A connection that comes may read the last verdict for the first milliseconds, until that first
+  look replaces it.
+
 ### The rule that survives from the first draft
 
 No periodic loop may exist in the daemon without an ADR that states why an event source
 is unavailable, the frequency, the idle budget and the stop condition. This ADR is that
-statement for exactly one loop: the Linux exec probe. Every other periodic loop is
-rejected in review.
+statement for two loops: the Linux exec probe and the pressure watcher. Every other periodic
+loop is rejected in review.
 
-There is exactly one sleeping point in the daemon, the scheduler, whose deadline is the
-minimum over armed one-shot timers and the probe schedule. On macOS with no terminals
-armed, nothing is armed at all.
+The scheduler's one sleeping point has a deadline that is the minimum over armed one-shot
+timers and the probe schedule; the pressure watcher sleeps beside it, only while a connection
+is open. On macOS with no terminals armed and no connection open, nothing is armed at all.
 
 ## Measurement
 

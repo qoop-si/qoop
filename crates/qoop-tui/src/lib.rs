@@ -31,6 +31,7 @@ pub mod persona;
 pub mod picture;
 pub mod plugins;
 pub mod present;
+pub mod pressure;
 pub mod qass_screen;
 pub mod rail;
 pub mod run;

@@ -837,6 +837,9 @@ fn board_drop(on_qass: bool) -> Vec<u8> {
 /// The id of the interface's own question whether the daemon could move onto a newer qoop.
 const UPDATE_STATE_ID: &str = "update-state";
 
+/// The id the interface reads the machine's pressure under.
+const PRESSURE_ID: &str = "pressure";
+
 /// The id of the ask a click on `restart for update` makes.
 const RESTART_CLICK_ID: &str = "restart-click";
 
@@ -1464,6 +1467,8 @@ struct State {
     /// rather than the notice row alone, because a render arriving mid-stream wipes
     /// the notice row before anybody reads it, while the box stays its two seconds.
     toast: Option<Toast>,
+    /// Whether the machine is running out of disk or memory, as the daemon last said.
+    pressure: crate::pressure::Ask,
 }
 
 /// A small confirmation box over the pane, and when it goes.
@@ -1725,6 +1730,7 @@ impl State {
                 between: &self.between,
                 drag: None,
                 usage: &self.usage,
+                pressure: self.pressure.now.as_ref(),
                 answer: self.answer.is_some(),
                 dim: self.dim_tab().unwrap_or(0),
                 list_scroll: self.list_scroll(),
@@ -9488,6 +9494,7 @@ where
         board_owed: None,
         last_press: None,
         toast: None,
+        pressure: Default::default(),
         anchor: None,
         behind: Behind::default(),
         outer_focus: None,
@@ -10060,6 +10067,15 @@ where
             }
             if state.pending_focus.is_some() {
                 drain_pending_focus(&mut state, &mut control_seq, &mut seqs, &mut wr, &mut dirty).await?;
+            }
+            // Whether the machine is running out of disk or memory: asked as the interface
+            // starts, and again whenever the daemon says it moved.
+            if state.pressure.due() {
+                wr.write_all(&client::encode_control_seq(
+                    &ControlRequest::PressureRead { id: PRESSURE_ID.into() },
+                    &mut control_seq,
+                )?)
+                .await?;
             }
             // A write to send, and the moment a notice is let go. `None` with nothing to do.
             let asks_at = [state.asks.wake_at(), state.clock.wake_at()]
@@ -12553,6 +12569,7 @@ where
                                 // A resync may have missed a card too.
                                 if matches!(message, Incoming::Event(EventMessage::Resync)) {
                                     state.resynced();
+                                    state.pressure.stale();
                                 }
                                 if let Incoming::Event(EventMessage::AgentChanged { terminal }) = &message
                                     && news_of_sleeping_tab(&state.spaces, *terminal)
@@ -12596,6 +12613,8 @@ where
                             Incoming::Event(EventMessage::TasksChanged) => state.board.stale = true,
                             // A result shown: nothing the index draws.
                             Incoming::Event(EventMessage::ShowsChanged) => {}
+                            // The machine started or stopped running out of something: read again.
+                            Incoming::Event(EventMessage::PressureChanged) => state.pressure.stale(),
                             // The schedules' list is read again; the panel is what draws it.
                             Incoming::Event(EventMessage::SchedulesChanged) => state.clock.stale = true,
                             // The chat view asks for the page again when it shows this terminal.
@@ -17417,6 +17436,28 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
             }
             *dirty = true;
         }
+        // What the daemon found of the machine: the notice row leads with it while it is wrong.
+        ControlResponse::Pressure { pressure, .. } => {
+            if state.pressure.answered(pressure) {
+                *dirty = true;
+            }
+        }
+        // The same for a daemon that does not know the question, said either way it can (with
+        // the id, or without it): not asked again, and no line, since nothing is wrong with it.
+        ControlResponse::Failed { id, reason }
+            if id == PRESSURE_ID
+                && (reason.contains("unknown variant") || reason.contains("older qoop")) =>
+        {
+            state.pressure.refuse();
+        }
+        ControlResponse::Failed { id, reason }
+            if id.is_empty()
+                && qoop_runtime::control::too_old_for(&reason, Some("PressureRead")) =>
+        {
+            state.pressure.refuse();
+        }
+        // Another failure of the read is not worth a line either.
+        ControlResponse::Failed { id, .. } if id == PRESSURE_ID => {}
         // A daemon that does not know the question is not asked again on this connection. Any
         // other failure of it is not worth a line: the words are only an offer.
         ControlResponse::Failed { id, reason } if id == UPDATE_STATE_ID => {
@@ -19622,6 +19663,7 @@ mod tests {
             board_owed: None,
             last_press: None,
             toast: None,
+            pressure: Default::default(),
             anchor: None,
             behind: Behind::default(),
             outer_focus: None,
@@ -21438,6 +21480,7 @@ mod tests {
             board_owed: None,
             last_press: None,
             toast: None,
+            pressure: Default::default(),
             anchor: None,
             behind: Behind::default(),
             outer_focus: None,
@@ -21623,6 +21666,7 @@ mod tests {
             board_owed: None,
             last_press: None,
             toast: None,
+            pressure: Default::default(),
             anchor: None,
             behind: Behind::default(),
             outer_focus: None,
@@ -31182,6 +31226,76 @@ mod tests {
         assert!(t.update.refused);
         // And neither painted a line.
         assert!(s.hint.is_none() && t.hint.is_none());
+    }
+
+    /// The daemon's answer about the machine fills what the notice row leads with and repaints
+    /// only when it changed; a daemon that does not know the question is not asked again, said
+    /// either way it can say it, and no other failure of the read is.
+    #[test]
+    fn the_machine_pressure_answer_fills_the_notice_and_an_old_daemon_mutes_the_question() {
+        let mut s = state();
+        let (mut request, mut dirty) = (0u64, false);
+        assert!(s.pressure.due(), "asked as the interface starts");
+        let said = |disk_free: Option<u64>| ControlResponse::Pressure {
+            id: PRESSURE_ID.into(),
+            pressure: qoop_runtime::control::Pressure {
+                disk_free,
+                ..Default::default()
+            },
+        };
+        apply(&mut s, said(None), &mut request, &mut dirty);
+        assert!(
+            !dirty && s.pressure.now.is_none(),
+            "calm to calm repaints nothing"
+        );
+        apply(&mut s, said(Some(3_100_000_000)), &mut request, &mut dirty);
+        assert!(dirty, "the row was not repainted");
+        assert_eq!(
+            s.frame().chrome.pressure.and_then(|p| p.disk_free),
+            Some(3_100_000_000),
+            "and the frame carries it"
+        );
+        dirty = false;
+        apply(&mut s, said(Some(3_100_000_000)), &mut request, &mut dirty);
+        assert!(!dirty, "repainted for the same answer");
+        apply(&mut s, said(None), &mut request, &mut dirty);
+        assert!(
+            dirty && s.frame().chrome.pressure.is_none(),
+            "gone when it clears"
+        );
+
+        let failed = |id: &str, reason: &str| ControlResponse::Failed {
+            id: id.into(),
+            reason: reason.into(),
+        };
+        apply(
+            &mut s,
+            failed(PRESSURE_ID, "the store is busy"),
+            &mut request,
+            &mut dirty,
+        );
+        s.pressure.stale();
+        assert!(s.pressure.due(), "a passing failure muted the question");
+        apply(
+            &mut s,
+            failed(PRESSURE_ID, "unknown variant `PressureRead`"),
+            &mut request,
+            &mut dirty,
+        );
+        s.pressure.stale();
+        assert!(!s.pressure.due(), "asked an old daemon again");
+        // One too old to read the id.
+        let mut t = state();
+        apply(
+            &mut t,
+            failed("", "unknown variant `PressureRead`"),
+            &mut request,
+            &mut dirty,
+        );
+        t.pressure.stale();
+        assert!(!t.pressure.due());
+        // And neither painted a line.
+        assert!(s.hint.is_none() && t.hint.is_none() && s.message.is_none());
     }
 
     /// The click asks for the live move and leaves the windows to itself; when the daemon's

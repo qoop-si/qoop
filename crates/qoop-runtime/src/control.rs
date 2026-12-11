@@ -809,6 +809,12 @@ pub enum ControlRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         note: Option<String>,
     },
+    /// Whether this machine is running out of disk or memory, answered as `Pressure`. Read
+    /// only; the daemon says `PressureChanged` when the answer moves. A daemon from before it
+    /// answers `unknown variant`.
+    PressureRead {
+        id: String,
+    },
     /// The newest results shown, answered as `Shows`.
     ShowRead {
         id: String,
@@ -1180,6 +1186,29 @@ pub struct SessionRow {
     pub first: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub branch: Option<String>,
+}
+
+/// Whether the machine is running out of something, as the daemon last looked: nothing set
+/// is calm. Disk says how much is left and names nobody (qoop cannot tell who writes the
+/// disk); memory may name the agent holding the most.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pressure {
+    /// Bytes free on the volume of the home directory, while it is nearly full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_free: Option<u64>,
+    /// The machine's memory pressure is high.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory: bool,
+    /// The agent whose foreground job holds the most memory, while `memory` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heaviest: Option<Heaviest>,
+}
+
+/// One agent's memory, in bytes, by its terminal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Heaviest {
+    pub terminal: TerminalStream,
+    pub bytes: u64,
 }
 
 /// A result as the phone lists it.
@@ -2152,6 +2181,7 @@ impl ControlRequest {
             | Self::AskLeft { id, .. }
             | Self::ShowWrite { id, .. }
             | Self::ShowRead { id }
+            | Self::PressureRead { id }
             | Self::AgentSessions { id, .. }
             | Self::AgentActivity { id, .. }
             | Self::ShowFetch { id, .. }
@@ -2503,6 +2533,11 @@ pub enum ControlResponse {
         id: String,
         reading: bool,
         days: Vec<qoop_parsed::index::Day>,
+    },
+    /// What a `PressureRead` found: calm is the default, with nothing set.
+    Pressure {
+        id: String,
+        pressure: Pressure,
     },
     /// The newest results shown, newest first, at most 50.
     Shows {
@@ -3357,6 +3392,7 @@ impl ControlResponse {
             | Self::Asks { id, .. }
             | Self::ShowWritten { id, .. }
             | Self::Shows { id, .. }
+            | Self::Pressure { id, .. }
             | Self::AgentSessions { id, .. }
             | Self::AgentActivity { id, .. }
             | Self::ShowChunk { id, .. }
@@ -5033,6 +5069,10 @@ pub enum EventMessage {
         terminal: TerminalStream,
         revision: u64,
     },
+    /// The machine started or stopped running out of disk or memory, or the heaviest agent
+    /// changed: `PressureRead` says what is there. An older client ignores it, the event lane
+    /// being lenient.
+    PressureChanged,
     /// A result was shown: `ShowRead` says what is there. An older client ignores it.
     ShowsChanged,
     /// A schedule was added, changed, removed or run, or a run of one was written (started,

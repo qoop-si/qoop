@@ -2346,6 +2346,18 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                     .collect();
                 self.respond(&C::Handed { id, taken }).await
             }
+            // The machine's pressure names the agent holding the most memory by its terminal,
+            // in the daemon's numbers: renumbered, or a remote's terminal 3 would name the
+            // local one. One that does not fit is left unnamed.
+            C::Pressure { id, mut pressure } => {
+                pressure.heaviest = pressure.heaviest.and_then(|h| {
+                    Some(qoop_runtime::control::Heaviest {
+                        terminal: terminal_out(link, h.terminal)?,
+                        ..h
+                    })
+                });
+                self.respond(&C::Pressure { id, pressure }).await
+            }
             // Answers that carry no number of either kind.
             other => self.respond(&other).await,
         }
@@ -4175,6 +4187,48 @@ mod tests {
                 taken: vec![far],
             },
             "in the interface's numbers, one that does not fit dropped"
+        );
+    }
+
+    /// The machine's pressure names the agent holding the most memory by its terminal: from a
+    /// remote it is renumbered, or its terminal 3 would name the local one, and one that does
+    /// not fit is left unnamed.
+    #[tokio::test]
+    async fn the_heaviest_agent_of_a_remote_machine_is_named_in_the_interfaces_numbering() {
+        let (mut mux, _home_rx, _remote_rx, _events) = two_links();
+        let pressure = |terminal| ControlResponse::Pressure {
+            id: "pressure".into(),
+            pressure: qoop_runtime::control::Pressure {
+                memory: true,
+                heaviest: Some(qoop_runtime::control::Heaviest {
+                    terminal,
+                    bytes: 4_200_000_000,
+                }),
+                ..Default::default()
+            },
+        };
+        let heaviest = |down: &[u8]| {
+            let said: ControlResponse = body_of(down);
+            let ControlResponse::Pressure { pressure, .. } = said else {
+                panic!("not an answer about pressure: {said:?}");
+            };
+            pressure.heaviest.map(|h| h.terminal)
+        };
+        mux.answer(1, pressure(3)).await.expect("answered");
+        assert_eq!(heaviest(&mux.down), Some(terminal_out(1, 3).expect("fits")));
+        mux.down.clear();
+        mux.answer(0, pressure(3)).await.expect("answered");
+        assert_eq!(
+            heaviest(&mux.down),
+            Some(3),
+            "the local daemon's own number"
+        );
+        mux.down.clear();
+        mux.answer(1, pressure(1 << 30)).await.expect("answered");
+        assert_eq!(
+            heaviest(&mux.down),
+            None,
+            "a number that does not fit names nobody"
         );
     }
 

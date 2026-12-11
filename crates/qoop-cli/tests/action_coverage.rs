@@ -781,6 +781,10 @@ fn actions() -> Vec<Action> {
             },
         },
         Action {
+            name: "see whether the machine is running out of disk or memory (the notice row)",
+            method: || Method::Control(ControlRequest::PressureRead { id: "a".into() }),
+        },
+        Action {
             name: "list the results shown",
             method: || Method::Control(ControlRequest::ShowRead { id: "a".into() }),
         },
@@ -1272,6 +1276,7 @@ fn every_control_method_is_reachable_from_some_action() {
             note: None,
         },
         ControlRequest::ShowRead { id: String::new() },
+        ControlRequest::PressureRead { id: String::new() },
         ControlRequest::AgentSessions {
             id: String::new(),
             dirs: Vec::new(),
@@ -1385,6 +1390,7 @@ fn every_control_method_is_reachable_from_some_action() {
             | ControlRequest::AskLeft { .. }
             | ControlRequest::ShowWrite { .. }
             | ControlRequest::ShowRead { .. }
+            | ControlRequest::PressureRead { .. }
             | ControlRequest::AgentSessions { .. }
             | ControlRequest::AgentActivity { .. }
             | ControlRequest::ShowFetch { .. }
