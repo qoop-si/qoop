@@ -613,7 +613,32 @@ impl AgentRegistry {
     pub fn note_shell(&self, stream: u32, mark: qoop_terminal::ShellMark, now_unix: i64) {
         match mark {
             qoop_terminal::ShellMark::Started => {
-                let generation = self.agent_generation(stream);
+                // The command can lead the foreground already when its start mark is read (the
+                // read loop behind the process probe): an agent read off that leader, the
+                // foreground now and not the shell, is the command's own.
+                let shell = self
+                    .leaders
+                    .lock()
+                    .unwrap()
+                    .get(&stream)
+                    .map(|(pid, _)| *pid);
+                let front = self
+                    .masters
+                    .lock()
+                    .unwrap()
+                    .get(&stream)
+                    .and_then(|master| qoop_pty::sys::foreground_leader(*master));
+                let (generation, agent) =
+                    self.terminals
+                        .lock()
+                        .unwrap()
+                        .get(&stream)
+                        .map_or((None, false), |a| {
+                            let its = front.is_some_and(|f| {
+                                a.leader == Some(f) && shell.is_some_and(|s| s != f.0)
+                            });
+                            (a.identity.generation(), its && runs_agent(&a.identity))
+                        });
                 self.commands
                     .lock()
                     .unwrap()
@@ -622,7 +647,7 @@ impl AgentRegistry {
                     .started = Some(Started {
                     at: std::time::Instant::now(),
                     generation,
-                    agent: false,
+                    agent,
                 });
             }
             qoop_terminal::ShellMark::Finished(exit) => {
@@ -693,50 +718,33 @@ impl AgentRegistry {
 
     /// While a command runs, whether an agent is what it runs: an agent typed into the shell
     /// is the foreground neither when its command starts nor once it has ended, so this looks
-    /// on the output in between. Only an agent of a generation newer than the one at the
-    /// command's start counts, so one that just ended is not taken for the next command.
-    /// Whether to look again: the read loop calls this only while a command runs and it has
-    /// not yet answered no.
+    /// on the output in between, and at every change of what the terminal runs (a look, a
+    /// process event): on Linux the agent is found on a probe tick, often after it printed its
+    /// last line before a long quiet, and a kill then would read as a quit. Only an agent of a
+    /// generation newer than the one at the command's start counts, so one that just ended is
+    /// not taken for the next command. Whether to look again: the read loop calls this only
+    /// while a command runs and it has not yet answered no.
     pub fn note_command_output(&self, stream: u32) -> bool {
-        let Some(since) = self
-            .commands
-            .lock()
-            .unwrap()
-            .get(&stream)
-            .and_then(|shell| shell.started.as_ref())
+        // Decided and written under one hold of the commands, in the order `export_command`
+        // takes the two locks: a command that ended and a next one that started in between
+        // must not get the decision made for the first.
+        let mut commands = self.commands.lock().unwrap();
+        let Some(started) = commands
+            .get_mut(&stream)
+            .and_then(|shell| shell.started.as_mut())
             .filter(|started| !started.agent)
-            .map(|started| started.generation)
         else {
             return false;
         };
-        let agent = self
+        started.agent = self
             .terminals
             .lock()
             .unwrap()
             .get(&stream)
-            .is_some_and(|a| runs_agent(&a.identity) && a.identity.generation() > since);
-        if !agent {
-            return true;
-        }
-        if let Some(started) = self
-            .commands
-            .lock()
-            .unwrap()
-            .get_mut(&stream)
-            .and_then(|shell| shell.started.as_mut())
-        {
-            started.agent = true;
-        }
-        false
-    }
-
-    /// The generation of what runs in this terminal now, if anything was seen there.
-    fn agent_generation(&self, stream: u32) -> Option<GenerationId> {
-        self.terminals
-            .lock()
-            .unwrap()
-            .get(&stream)
-            .and_then(|a| a.identity.generation())
+            .is_some_and(|a| {
+                runs_agent(&a.identity) && a.identity.generation() > started.generation
+            });
+        !started.agent
     }
 
     /// Which kind of client a person last typed from here, and when.
@@ -1336,12 +1344,16 @@ impl AgentRegistry {
         let master = self.masters.lock().unwrap().get(&stream).copied()?;
         // Never held back by `RELOOK`: this runs because a process event said the group
         // changed, and the look it makes is the one that finds an agent a wrapper forked.
-        self.look(
+        let changed = self.look(
             stream,
             qoop_pty::sys::foreground_leader(master),
             false,
             now_unix,
-        )
+        );
+        if changed.is_some() {
+            self.note_command_output(stream);
+        }
+        changed
     }
 
     /// Start tracking a terminal, and mint the token its child will carry.
@@ -1941,7 +1953,11 @@ impl AgentRegistry {
         leader: Option<Pid>,
         now_unix: i64,
     ) -> Option<GenerationId> {
-        self.look(stream, leader, true, now_unix)
+        let changed = self.look(stream, leader, true, now_unix);
+        if changed.is_some() {
+            self.note_command_output(stream);
+        }
+        changed
     }
 
     /// When the look `note_foreground` last held back is due, if one is owed.
@@ -2141,6 +2157,7 @@ impl AgentRegistry {
             changed.push(stream);
         }
         for stream in &changed {
+            self.note_command_output(*stream);
             self.announce(*stream);
         }
         changed
@@ -2997,6 +3014,43 @@ mod tests {
         // Every path that closes a tab for good, a sleeping one too, drops the park.
         new.drop_parked(7);
         assert_eq!(new.launch_of(7), None);
+    }
+
+    /// An agent found after its command printed its last line is still the command's: the
+    /// look that finds it marks the command, so a kill in the quiet that follows is told from
+    /// a quit. On Linux the agent is found on a probe tick, often after its one line was read.
+    #[test]
+    fn an_agent_found_after_the_commands_last_output_makes_it_an_agents_command() {
+        use qoop_terminal::ShellMark::{Finished, Started};
+        let dir = tempfile::tempdir().expect("dir");
+        let claude = dir.path().join("claude");
+        // Waits on its input with no child of its own, so the kill below leaves nothing behind.
+        qoop_testkit::write_program(&claude, "#!/bin/sh\nread -r line\n");
+        let r = registry();
+        r.register(1, TerminalId::new("1"), mint_token(1));
+        r.note_shell(1, Started, NOW);
+        // Its output came while the shell still led: nothing to mark yet.
+        assert!(r.note_command_output(1), "nothing found yet");
+        let mut child = std::process::Command::new(&claude)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let leader = Pid(child.id() as i32);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let is_agent = |r: &AgentRegistry| {
+            r.agent(1)
+                .is_some_and(|a| matches!(a.identity, AgentIdentity::Known { agent: true, .. }))
+        };
+        // Looked at until the exec is seen, as the probe ticks do, and no output in between.
+        while !is_agent(&r) && std::time::Instant::now() < deadline {
+            r.note_foreground(1, Some(leader), NOW);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(is_agent(&r), "the stand in was never read as an agent");
+        r.note_shell(1, Finished(Some(143)), NOW + 1);
+        assert!(r.command(1).expect("the ended command").agent);
     }
 
     /// What a handover says of the running command: an agent that came up after the command
