@@ -629,6 +629,54 @@ impl AgentRegistry {
         }
     }
 
+    /// The command running in `stream` now, for a handover. Whether an agent runs in it is
+    /// decided here, where its start and the identity now are both known, by the rule
+    /// `note_command_output` uses: only an agent of a generation newer than the one at the
+    /// command's start counts, so a stale identity beside a plain command does not.
+    pub fn export_command(&self, stream: u32) -> Option<CarriedCommand> {
+        let commands = self.commands.lock().unwrap();
+        let started = commands.get(&stream)?.started.as_ref()?;
+        let agent = started.agent
+            || self
+                .terminals
+                .lock()
+                .unwrap()
+                .get(&stream)
+                .is_some_and(|a| {
+                    runs_agent(&a.identity) && a.identity.generation() > started.generation
+                });
+        Some(CarriedCommand {
+            agent,
+            elapsed_ms: u64::try_from(started.at.elapsed().as_millis()).unwrap_or(u64::MAX),
+        })
+    }
+
+    /// Take a carried command in, after the terminal's agent was adopted: its start is the
+    /// one the old daemon saw, at the same age, in the generation that runs now (so only an
+    /// agent newer than that is looked for from here on).
+    pub fn adopt_command(&self, stream: u32, carried: CarriedCommand) {
+        let generation = self
+            .terminals
+            .lock()
+            .unwrap()
+            .get(&stream)
+            .and_then(|a| a.identity.generation());
+        let now = std::time::Instant::now();
+        let at = now
+            .checked_sub(std::time::Duration::from_millis(carried.elapsed_ms))
+            .unwrap_or(now);
+        self.commands
+            .lock()
+            .unwrap()
+            .entry(stream)
+            .or_default()
+            .started = Some(Started {
+            at,
+            generation,
+            agent: carried.agent,
+        });
+    }
+
     /// While a command runs, whether an agent is what it runs: an agent typed into the shell
     /// is the foreground neither when its command starts nor once it has ended, so this looks
     /// on the output in between. Only an agent of a generation newer than the one at the
@@ -652,16 +700,7 @@ impl AgentRegistry {
             .lock()
             .unwrap()
             .get(&stream)
-            .is_some_and(|a| {
-                matches!(
-                    a.identity,
-                    AgentIdentity::Known { agent: true, .. }
-                        | AgentIdentity::Unavailable {
-                            boundary: Boundary::Namespace { .. },
-                            ..
-                        }
-                ) && a.identity.generation() > since
-            });
+            .is_some_and(|a| runs_agent(&a.identity) && a.identity.generation() > since);
         if !agent {
             return true;
         }
@@ -918,6 +957,12 @@ impl AgentRegistry {
         self.launch.lock().unwrap().get(&stream).cloned()
     }
 
+    /// Hold a launch read back from the store for an agent about to be resumed, so what the
+    /// resumed process is read as (or fails to be read as) is judged against it.
+    pub fn hold_launch(&self, stream: u32, launch: qoop_detect::Launch) {
+        self.launch.lock().unwrap().insert(stream, launch);
+    }
+
     /// The agent `stream` lost to a kill, if it did and it is not a day old: a shell that has
     /// run other things since is not one to type a resume line into.
     pub fn exited_of(&self, stream: u32) -> Option<Exited> {
@@ -1022,6 +1067,28 @@ impl AgentRegistry {
 struct ShellCommands {
     started: Option<Started>,
     last: Option<crate::control::CommandRow>,
+}
+
+/// Whether this is an agent, or a program in a boundary that cannot be read (taken for one).
+fn runs_agent(identity: &AgentIdentity) -> bool {
+    matches!(
+        identity,
+        AgentIdentity::Known { agent: true, .. }
+            | AgentIdentity::Unavailable {
+                boundary: Boundary::Namespace { .. },
+                ..
+            }
+    )
+}
+
+/// A shell command that was running at a handover, as the next daemon needs it: it never saw
+/// the command start, and without one the shell's end mark of it is dropped, so an agent
+/// started by it and killed later would not be told from a quit.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CarriedCommand {
+    /// Whether an agent had been seen running in it.
+    pub agent: bool,
+    pub elapsed_ms: u64,
 }
 
 /// A command running now: when it started, the generation of what ran in its terminal then,
@@ -1527,6 +1594,15 @@ impl AgentRegistry {
     pub fn typed_ago(&self, stream: u32, now_unix: i64) -> Option<i64> {
         let at = *self.typed_at_unix.lock().unwrap().get(&stream)?;
         Some((now_unix - at).max(0))
+    }
+
+    /// Take in how long ago a person last typed here, as the old daemon saw it: the death
+    /// rule reads nobody-typed from the absence of this.
+    pub fn adopt_typed(&self, stream: u32, ago_secs: i64, now_unix: i64) {
+        self.typed_at_unix
+            .lock()
+            .unwrap()
+            .insert(stream, now_unix - ago_secs);
     }
 
     /// When this terminal was last live, the later of the two clocks, or
@@ -2853,6 +2929,62 @@ mod tests {
         // Every path that closes a tab for good, a sleeping one too, drops the park.
         new.drop_parked(7);
         assert_eq!(new.launch_of(7), None);
+    }
+
+    /// What a handover says of the running command: an agent that came up after the command
+    /// started is its agent, a stale agent identity beside a plain command is not, and the
+    /// adopted side keeps exactly what was exported. A person's last typing crosses too.
+    #[test]
+    fn a_running_command_and_its_agent_flag_cross_a_handover_as_the_old_side_decided() {
+        let claude = |generation| AgentIdentity::Known {
+            program: "claude".into(),
+            generation,
+            agent: true,
+        };
+        let set = |r: &AgentRegistry, identity| {
+            r.terminals.lock().unwrap().get_mut(&1).unwrap().identity = identity;
+        };
+        let old = registry();
+        old.register(1, TerminalId::new("1"), mint_token(1));
+        assert_eq!(old.export_command(1), None, "no command runs");
+
+        // An agent from before stays beside a plain command (`make`): not its agent.
+        set(&old, claude(GenerationId::FIRST));
+        old.note_shell(1, qoop_terminal::ShellMark::Started, 0);
+        assert!(!old.export_command(1).unwrap().agent);
+
+        // A command that starts the agent: the agent is newer than the command's start.
+        let running = registry();
+        running.register(1, TerminalId::new("1"), mint_token(1));
+        running.note_shell(1, qoop_terminal::ShellMark::Started, 0);
+        set(&running, claude(GenerationId::FIRST));
+        let carried = running.export_command(1).unwrap();
+        assert!(carried.agent, "a running agent exports true");
+
+        let new = registry();
+        new.register(1, TerminalId::new("1"), mint_token(1));
+        set(&new, claude(GenerationId::FIRST));
+        new.adopt_command(1, carried);
+        new.note_shell(1, qoop_terminal::ShellMark::Finished(Some(143)), 100);
+        let row = new
+            .command(1)
+            .expect("the end of a command it never saw start");
+        assert!(row.agent && row.exit == Some(143));
+
+        // The stale case adopted: the flag stays false, and the end says so.
+        let plain = registry();
+        plain.register(1, TerminalId::new("1"), mint_token(1));
+        set(&plain, claude(GenerationId::FIRST));
+        plain.adopt_command(1, old.export_command(1).unwrap());
+        plain.note_shell(1, qoop_terminal::ShellMark::Finished(Some(1)), 100);
+        assert!(!plain.command(1).unwrap().agent);
+
+        // Typing: kept as an age, and written back as the same moment.
+        old.note_typed(1, b"a", 1_000);
+        let ago = old.typed_ago(1, 1_030);
+        assert_eq!(ago, Some(30));
+        new.adopt_typed(1, 30, 2_000);
+        assert_eq!(new.typed_ago(1, 2_010), Some(40));
     }
 
     /// A reading that failed leaves what is held, unless it was another program's; a reading

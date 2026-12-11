@@ -342,6 +342,47 @@ impl StoreHandle {
         self.run(move |s| s.background_of(id)).await
     }
 
+    /// Keep what the agent in a terminal was launched with, as the JSON `agent_launch` reads
+    /// back (see `Store::set_agent_launch`).
+    pub async fn set_agent_launch(
+        &self,
+        id: i64,
+        program: String,
+        launch: String,
+    ) -> Result<bool, HandleError> {
+        self.run(move |s| s.set_agent_launch(id, &program, &launch))
+            .await
+    }
+
+    /// What was kept for a terminal, as `(program, launch json)`.
+    pub async fn agent_launch(&self, id: i64) -> Result<Option<(String, String)>, HandleError> {
+        self.run(move |s| s.agent_launch(id)).await
+    }
+
+    /// Keep this launch for the terminal, or nothing when the agent has none to repeat.
+    /// Answers whether the store holds the answer now: false when the terminal is gone or
+    /// closed, so nothing was written.
+    pub async fn keep_launch(
+        &self,
+        id: i64,
+        launch: Option<qoop_detect::Launch>,
+    ) -> Result<bool, HandleError> {
+        self.run(move |s| match launch {
+            Some(l) => s.set_agent_launch(id, &l.program, &serde_json::to_string(&l)?),
+            None => s.forget_agent_launch(id).map(|_| true),
+        })
+        .await
+    }
+
+    /// The launch kept for a terminal, when it is `program`'s: a row of another program (an
+    /// id handed out again) or one that does not read is not one to apply. What it holds is
+    /// cut down to the manifest's list again where it is used, never typed as it is.
+    pub async fn launch_of(&self, id: i64, program: &str) -> Option<qoop_detect::Launch> {
+        let (kept, json) = self.agent_launch(id).await.ok().flatten()?;
+        let launch: qoop_detect::Launch = serde_json::from_str(&json).ok()?;
+        (kept == program && launch.program == program).then_some(launch)
+    }
+
     /// What a terminal lost and was not yet told, once.
     pub async fn take_lost_background(&self, id: i64) -> Result<i64, HandleError> {
         self.run(move |s| s.take_lost_background(id)).await
@@ -530,6 +571,52 @@ mod tests {
         let open = handle.open_terminals(ws).await.expect("list");
         assert_eq!(open.len(), 1);
         assert_eq!(open[0].id, t);
+    }
+
+    /// A kept launch is applied to the agent it was read from and to no other: a row left by
+    /// another program (an id handed out again), one whose json names another, and one that
+    /// does not read are all ignored.
+    #[tokio::test]
+    async fn a_kept_launch_is_only_returned_for_its_own_program() {
+        let handle = StoreHandle::new(Store::in_memory().expect("open"));
+        let ws = handle.create_workspace("w".into()).await.expect("space");
+        let t = handle
+            .create_terminal(1, ws, "/tmp".into(), "/bin/sh".into())
+            .await
+            .expect("terminal");
+        let launch = qoop_detect::Launch {
+            program: "claude".into(),
+            flags: vec!["--dangerously-skip-permissions".into()],
+            env: vec![],
+        };
+        handle
+            .keep_launch(t, Some(launch.clone()))
+            .await
+            .expect("kept");
+        assert_eq!(handle.launch_of(t, "claude").await, Some(launch.clone()));
+        assert_eq!(handle.launch_of(t, "codex").await, None, "another agent");
+        let json = serde_json::to_string(&launch).unwrap();
+        handle
+            .set_agent_launch(t, "codex".into(), json)
+            .await
+            .unwrap();
+        assert_eq!(
+            handle.launch_of(t, "claude").await,
+            None,
+            "a row of another program"
+        );
+        assert_eq!(
+            handle.launch_of(t, "codex").await,
+            None,
+            "json names another program"
+        );
+        handle
+            .set_agent_launch(t, "claude".into(), "not json".into())
+            .await
+            .unwrap();
+        assert_eq!(handle.launch_of(t, "claude").await, None, "unreadable");
+        handle.keep_launch(t, None).await.expect("cleared");
+        assert_eq!(handle.agent_launch(t).await.unwrap(), None);
     }
 
     /// One panic under the lock must not take the store away for the rest of the daemon's

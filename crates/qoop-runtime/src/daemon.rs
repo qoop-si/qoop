@@ -7978,6 +7978,7 @@ async fn record_stream(
         gone_since,
         background,
         idle_since,
+        launch,
     } = recorded;
     if books.stopping.load(std::sync::atomic::Ordering::SeqCst) {
         return;
@@ -7990,6 +7991,7 @@ async fn record_stream(
         gone_since.remove(&stream);
         background.remove(&stream);
         idle_since.remove(&stream);
+        launch.remove(&stream);
         return;
     }
     if books.is_marked(stream) {
@@ -8002,9 +8004,10 @@ async fn record_stream(
     }
     let now = agent_program(agents, stream);
     // Before the early return below: a count that moves says nothing about the agent's name.
-    if now.is_some() {
+    if let Some(program) = now.as_deref() {
         // An agent runs here again: the one that was killed is no longer the news.
         agents.set_exited(stream, None);
+        keep_launch(&books.store, agents, stream, program, launch).await;
         note_background(&books.store, agents, stream, (background, idle_since)).await;
         // The row stops saying jobs were lost once the agent knows. A hooked agent is told at
         // its session start, which takes the count from the store: the marker follows that. One
@@ -8138,6 +8141,35 @@ struct Recorded {
     background: BTreeMap<u32, i64>,
     /// When the background count was first seen back at zero.
     idle_since: BTreeMap<u32, std::time::Instant>,
+    /// The launch last written to the store for each running agent.
+    launch: BTreeMap<u32, Option<qoop_detect::Launch>>,
+}
+
+/// Keep what the running agent was launched with, so a resume after a reboot or a crash can
+/// type it again. Written only when it differs from what was last written; an agent that is
+/// gone leaves the row as it is, which is what that resume reads (the program it names
+/// keeps it from another agent's, `launch_of`). An agent running with nothing held in
+/// memory clears the row on purpose, whatever the reason (a launch without the flag, or an
+/// adopted agent whose first process read failed): an old `--dangerously-skip-permissions`
+/// is never silently applied again after a restart that no longer has it.
+async fn keep_launch(
+    store: &crate::store::StoreHandle,
+    agents: &Arc<crate::agents::AgentRegistry>,
+    stream: u32,
+    program: &str,
+    kept: &mut BTreeMap<u32, Option<qoop_detect::Launch>>,
+) {
+    let held = agents.launch_of(stream).filter(|l| l.program == program);
+    // Remembered only when the store took it: a tab closed meanwhile takes nothing, and the
+    // next sighting (or none) is right.
+    if kept.get(&stream) != Some(&held)
+        && matches!(
+            store.keep_launch(stream as i64, held.clone()).await,
+            Ok(true)
+        )
+    {
+        kept.insert(stream, held);
+    }
 }
 
 /// Write down what the agent runs in the background (shells, monitors, sub agents), so a
@@ -9230,6 +9262,10 @@ async fn adopt_terminals(into: &Restore, handoff: crate::handoff::Handoff) -> Ve
                 if exited.is_some() {
                     into.agents.set_exited(id, exited);
                 }
+                // The recorder has written nothing in this process: told once, it takes
+                // the agent that runs here as the one last written, so that agent's later
+                // kill is seen as the end of that agent.
+                into.agents.announce(id);
                 adopted.push(id);
             }
             Err(refused) if refused.ended => {
@@ -9367,6 +9403,8 @@ fn adopt_one(into: &Restore, carried: crate::handoff::Carried) -> Result<(), Ref
         agent,
         session,
         session_said,
+        command,
+        typed_ago_secs,
         ..
     } = carried;
     // Close-on-exec again, so no shell this daemon starts holds another tab's master.
@@ -9403,8 +9441,15 @@ fn adopt_one(into: &Restore, carried: crate::handoff::Carried) -> Result<(), Ref
             session: session.map(|session| (session, session_said)),
         }),
     )
-    .map(|_| ())
-    .map_err(|e| ours(e.to_string()))
+    .map_err(|e| ours(e.to_string()))?;
+    // After the agent was adopted: the command's start is judged against what runs now.
+    if let Some(command) = command {
+        into.agents.adopt_command(id, command);
+    }
+    if let Some(ago) = typed_ago_secs {
+        into.agents.adopt_typed(id, ago, crate::agents::now_unix());
+    }
+    Ok(())
 }
 
 /// Bring back the terminals the last daemon was holding, and say how many.
@@ -9571,9 +9616,10 @@ async fn restore_rows(
             .agent_session
             .as_deref()
             .filter(|session| resumable(row.agent.as_deref(), session));
-        // Started as it was: a sleep and wake inside one daemon still holds what the agent
-        // was launched with. After a daemon restart nothing does, and the plain line is typed.
-        let launch = into.agents.launch_of(stream);
+        // Started as it was: what the agent was launched with is held in memory (a sleep and
+        // wake inside one daemon) or kept in the store (a restart, a reboot or a crash). Only
+        // a row with none, or one of another program, gets the plain line.
+        let launch = launch_for_resume(into, stream, row.agent.as_deref()).await;
         let mut resume = row
             .agent
             .as_deref()
@@ -10262,6 +10308,27 @@ async fn wake_locked(
     Ok(report)
 }
 
+/// What `program` in this tab was launched with, for the line that resumes it: the memory's
+/// first, else the store's (a reboot or a crash leaves only that). The stored one is held in
+/// memory from here, so the resumed agent is judged against it like any other launch. Both
+/// are cut to the manifest's list by `resume_argv_with`, so nothing unlisted is typed.
+async fn launch_for_resume(
+    into: &Restore,
+    stream: u32,
+    program: Option<&str>,
+) -> Option<qoop_detect::Launch> {
+    if let Some(held) = into
+        .agents
+        .launch_of(stream)
+        .filter(|l| Some(l.program.as_str()) == program)
+    {
+        return Some(held);
+    }
+    let stored = into.books.store.launch_of(stream as i64, program?).await?;
+    into.agents.hold_launch(stream, stored.clone());
+    Some(stored)
+}
+
 /// Type the agent's resume line into the shell its kill left behind, the way `restore_rows`
 /// types it into a woken tab: the manifest's command for the conversation the row still holds,
 /// and what the agent had running in the background is owed to it as a notice. Refused unless
@@ -10305,7 +10372,7 @@ async fn resume_exited(
             exited.program
         ));
     }
-    let launch = into.agents.launch_of(stream);
+    let launch = launch_for_resume(into, stream, Some(&exited.program)).await;
     let argv = qoop_detect::resume_argv_with(&exited.program, session, launch.as_ref())
         .ok_or_else(|| {
             format!(
@@ -11105,6 +11172,8 @@ async fn hand_over(into: &Restore, exe: &Path, streams: &[u32]) -> Result<Handed
             session: handle.session.clone(),
             session_said: handle.session_said.clone(),
             exited: into.agents.exited_of(stream),
+            command: into.agents.export_command(stream),
+            typed_ago_secs: into.agents.typed_ago(stream, crate::agents::now_unix()),
         });
         kept.push(master);
     }
@@ -15243,6 +15312,8 @@ mod adoption_tests {
             session: None,
             session_said: None,
             exited: None,
+            command: None,
+            typed_ago_secs: None,
         }
     }
 

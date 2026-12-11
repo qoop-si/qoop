@@ -92,6 +92,14 @@ pub struct Carried {
     /// daemon that predates it, and ignored by one that does, so the layout number stays.
     #[serde(default)]
     pub exited: Option<crate::agents::Exited>,
+    /// The shell command running at the handover. Absent from a daemon that predates it,
+    /// and ignored by one that does, so the layout number stays.
+    #[serde(default)]
+    pub command: Option<crate::agents::CarriedCommand>,
+    /// Seconds since a person last typed here, which the death of an agent is told from a
+    /// quit by. Absent from a daemon that predates it: nobody typed.
+    #[serde(default)]
+    pub typed_ago_secs: Option<i64>,
 }
 
 impl Handoff {
@@ -273,6 +281,8 @@ mod tests {
                 session: Some("conv-1".into()),
                 session_said: Some(crate::daemon::Said::By("claude".into(), 4)),
                 exited: None,
+                command: None,
+                typed_ago_secs: None,
             }],
             listener: Some(5),
             startup_lock: Some(6),
@@ -458,6 +468,48 @@ mod tests {
             .remove("exited");
         let read: Handoff = serde_json::from_value(value).expect("an older file");
         assert_eq!(read.terminals[0].exited, None);
+    }
+
+    /// The command running at the handover crosses it: the new daemon never saw its start,
+    /// so without this the shell's end mark of that command is dropped. An older reader
+    /// ignores it, and a file without it reads as none.
+    #[test]
+    fn a_running_command_travels_and_an_older_reader_and_file_cope() {
+        let dir = private_dir();
+        let mut with = sample();
+        with.terminals[0].command = Some(crate::agents::CarriedCommand {
+            agent: true,
+            elapsed_ms: 61_000,
+        });
+        with.terminals[0].typed_ago_secs = Some(12);
+        let path = write(dir.path(), &with).unwrap();
+        // Before `read`, which takes the file away.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(read(&path, "abc").unwrap(), with);
+
+        #[derive(Deserialize)]
+        struct OldCarried {
+            id: u32,
+        }
+        #[derive(Deserialize)]
+        struct OldHandoff {
+            terminals: Vec<OldCarried>,
+        }
+        let old: OldHandoff = serde_json::from_str(&text).expect("an older reader");
+        assert_eq!(old.terminals[0].id, 3);
+
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value["terminals"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("command");
+        value["terminals"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("typed_ago_secs");
+        let read: Handoff = serde_json::from_value(value).expect("an older file");
+        assert_eq!(read.terminals[0].command, None);
+        assert_eq!(read.terminals[0].typed_ago_secs, None);
     }
 
     #[test]

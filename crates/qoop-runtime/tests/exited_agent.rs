@@ -427,3 +427,174 @@ async fn a_kill_just_after_typing_is_not_marked() {
     tokio::time::sleep(PAST_GRACE).await;
     assert!(exited(&mut c, tab).await.is_null());
 }
+
+/// A daemon that starts over a data folder holding one agent tab (its row, its conversation
+/// and the launch kept for it, if any), as a reboot or a crash leaves it: nothing is in
+/// memory, there is no hand over. Answers the arguments and the config folder the `claude`
+/// that the restore typed was run with.
+async fn cold_restore(kept: Option<(&str, String)>) -> (Vec<String>, Vec<String>) {
+    let env = env();
+    let _ = std::fs::remove_file(env.seen());
+    let _ = std::fs::remove_file(env.seen_env());
+    let dir = tempfile::tempdir().expect("a directory");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    qoop_runtime::paths::ensure_private_dir(dir.path()).expect("a private directory");
+    let cwd = env.dir.path().display().to_string();
+    {
+        let daemon = qoop_runtime::Daemon::bind(dir.path(), Path::new("/bin/sh"))
+            .await
+            .expect("binds");
+        let (store, workspace) = (daemon.store(), daemon.workspace());
+        let id = daemon.terminals().mint() as i64;
+        store
+            .create_terminal(id, workspace, cwd, "/bin/sh".into())
+            .await
+            .expect("a row");
+        store
+            .set_agent(id, Some("claude".into()), Some(SESSION.into()))
+            .await
+            .expect("an agent");
+        if let Some((program, json)) = kept {
+            store
+                .set_agent_launch(id, program.into(), json)
+                .await
+                .expect("a launch");
+        }
+    }
+    qoop_testkit::wait_until_unlistened(&qoop_runtime::paths::socket_path(dir.path())).await;
+    let _daemon = qoop_runtime::Daemon::bind(dir.path(), Path::new("/bin/sh"))
+        .await
+        .expect("binds again");
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline && !env.seen().exists() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let args = std::fs::read_to_string(env.seen()).expect("claude was never run");
+    // The environment file is written first; give the same script a moment to finish.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let given = std::fs::read_to_string(env.seen_env()).expect("the environment it ran in");
+    let lines = |s: String| s.lines().map(str::to_string).collect::<Vec<_>>();
+    (lines(args), lines(given))
+}
+
+/// What the recorder keeps for a running agent is what a cold restore, with nothing in
+/// memory, types again: the permission flag and the account, not the other flag or the secret.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cold_restore_types_the_flags_and_account_the_recorder_kept() {
+    let _seen = SEEN.lock().await;
+    let d = daemon().await;
+    let env = env();
+    let account = env.dir.path().join("account-cold");
+    std::fs::create_dir_all(&account).expect("the account's folder");
+    let assign = format!(
+        "CLAUDE_CONFIG_DIR='{}' ANTHROPIC_API_KEY=sk-secret",
+        account.display()
+    );
+    let (mut c, tab, _pid) = start_agent(
+        &d,
+        false,
+        60,
+        &assign,
+        "--dangerously-skip-permissions --chrome",
+    )
+    .await;
+    report_session(&d, &mut c, tab).await;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let kept = loop {
+        let kept = d.store().agent_launch(tab as i64).await.expect("read");
+        if kept.is_some() || Instant::now() > deadline {
+            break kept;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let (program, json) = kept.expect("the recorder never kept the launch");
+    assert_eq!(program, "claude");
+    assert!(!json.contains("sk-secret"), "a secret was kept: {json}");
+
+    let (args, given) = cold_restore(Some((&program, json))).await;
+    assert_eq!(
+        args,
+        ["--resume", SESSION, "--dangerously-skip-permissions"]
+    );
+    assert_eq!(given, [account.display().to_string().as_str(), "unset"]);
+}
+
+/// A stored row is data on a disk: whatever it says, only what the manifest lists is typed,
+/// and a row of another program is not applied at all.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_forged_launch_row_never_types_what_the_manifest_does_not_list() {
+    let _seen = SEEN.lock().await;
+    let forged = |program: &str| {
+        serde_json::json!({
+            "program": program,
+            "flags": ["--dangerously-skip-permissions", "--evil-flag", "; touch /tmp/pwned"],
+            "env": [["ANTHROPIC_API_KEY", "sk-forged"], ["CLAUDE_CONFIG_DIR", "relative/dir"]],
+        })
+        .to_string()
+    };
+    let (args, given) = cold_restore(Some(("claude", forged("claude")))).await;
+    assert_eq!(
+        args,
+        ["--resume", SESSION, "--dangerously-skip-permissions"],
+        "an unlisted flag reached the typed line"
+    );
+    assert_eq!(given[1], "unset", "an unlisted variable reached the agent");
+    assert_ne!(
+        given[0], "relative/dir",
+        "a value that is not a folder was typed"
+    );
+
+    // A row naming another program, or whose launch says so: the plain line.
+    for (kept, launch) in [("codex", forged("codex")), ("claude", forged("codex"))] {
+        let (args, _) = cold_restore(Some((kept, launch))).await;
+        assert_eq!(
+            args,
+            ["--resume", SESSION],
+            "another program's launch was applied"
+        );
+    }
+}
+
+/// An agent that runs with nothing held in memory replaces or clears the row kept for its
+/// tab, on purpose: a stale `--dangerously-skip-permissions` is never silently applied again
+/// after a restart, when the agent that runs now was started without it. A failed first read
+/// of an adopted agent ends the same way (nothing held, nothing kept); this drives the same
+/// path with an agent started without the flag. It inherits the test's `CLAUDE_CONFIG_DIR`,
+/// so what is left is that account and no flag.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_agent_running_without_the_flag_drops_the_stale_flag_from_the_row() {
+    let d = daemon().await;
+    let tab = d.terminals().streams()[0];
+    let stale = serde_json::json!({
+        "program": "claude",
+        "flags": ["--dangerously-skip-permissions"],
+        "env": [],
+    })
+    .to_string();
+    assert!(
+        d.store()
+            .set_agent_launch(tab as i64, "claude".into(), stale)
+            .await
+            .expect("kept"),
+        "the stale row was not written"
+    );
+    let (_c, tab, _pid) = start_agent(&d, false, 60, "", "").await;
+    let kept = |d: &TestDaemon| {
+        let store = d.store();
+        async move { store.agent_launch(tab as i64).await.unwrap() }
+    };
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline
+        && kept(&d)
+            .await
+            .is_some_and(|(_, json)| json.contains("--dangerously-skip-permissions"))
+    {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let row = kept(&d).await;
+    assert!(
+        row.as_ref()
+            .is_none_or(|(_, json)| !json.contains("--dangerously-skip-permissions")),
+        "the stale flag stayed for an agent started without it: {row:?}"
+    );
+}

@@ -902,6 +902,49 @@ fn a_killed_agent_is_still_exited_after_a_restart_and_wakes_with_its_flag() {
     );
 }
 
+/// An agent that was running when the daemon moved is still told from a quit when it is killed
+/// afterwards: the command it was started by, and that an agent ran in it, crossed the move,
+/// so the shell's end mark of that command is kept and read as a kill.
+#[test]
+fn an_agent_running_through_a_restart_is_marked_exited_when_killed_after_it() {
+    let d = Daemon::start_with_claude();
+    d.install_program(
+        "claude",
+        &format!(
+            "echo CLAUDE-PID=$$\n\
+             '{q}' hook-report --state idle --session-id {SESSION}\n\
+             while read -r l; do :; done\n",
+            q = env!("CARGO_BIN_EXE_qoop"),
+        ),
+    );
+    d.send(1, "claude");
+    d.wait_for_row(1, "was in a named conversation", |row| {
+        row.program.as_deref() == Some("claude") && row.agent_session.as_deref() == Some(SESSION)
+    });
+    let screen = text(&d.run(&["read", "1"]).stdout);
+    let agent = number_after(&screen, "CLAUDE-PID=").expect("the agent's pid");
+    // The window in which a death reads as a quit (`DEATH_WINDOW_SECS`) after the line sent.
+    std::thread::sleep(Duration::from_secs(62));
+
+    let restarted = d.run(&["restart"]);
+    let log = std::fs::read_to_string(&d.log).unwrap_or_default();
+    assert!(
+        restarted.status.success(),
+        "{}\n{log}",
+        text(&restarted.stderr)
+    );
+    assert_eq!(d.starts(), 2, "the daemon never moved: {log}");
+    d.wait_for_row(1, "was the same agent after the move", |row| {
+        row.program.as_deref() == Some("claude") && row.exited.is_none()
+    });
+
+    // SAFETY: the pid of the stand-in this test started, and a valid signal.
+    assert_eq!(unsafe { libc::kill(agent as i32, libc::SIGTERM) }, 0);
+    d.wait_for_row(1, "was marked exited after the move", |row| {
+        row.exited.is_some()
+    });
+}
+
 /// The screen is in the tab the moment the move is over, before the program prints another
 /// byte: it was carried, not redrawn.
 #[test]
