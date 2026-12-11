@@ -64,10 +64,10 @@
 # - Long hold (QASS_QUIET_HOLD, 600 s from its first line): everything else, an agent woken
 #   by its own background work, or one another agent drives. It rides along with any earlier
 #   block.
-# - Handled: a held line about to be said whose agent (this Mac's) rests with the generation, state
-#   and stage of its line said last, once qass rested after that line went out with nothing written
-#   by qass to the agent, no card of it opened (but qass's own) and none answered since
-#   (`handled_rest`), is not said, whatever held it but the owner at its tab: `same: quiet` in
+# - Handled: a held line about to be said whose agent (this Mac's or a remote's) rests with the
+#   generation, state and stage of its line said last, once qass rested after that line went out
+#   with nothing written by qass to the agent, no card of it opened (but qass's own) and none
+#   answered since (`handled_rest`), is not said, whatever held it but the owner at its tab: `same: quiet` in
 #   quiet.log, and the line said last stays the one to compare with. A question, a menu, a done
 #   claim and a failure change the state or stage, or open a card.
 # - Ride: a repeat of an agent already said waiting on the owner, and a sleep after an idle
@@ -646,30 +646,35 @@ handled_of() { # terminal printed
 }
 
 # Whether the held line just parsed is a rest qass already had and handled, so saying it again
-# tells qass nothing: an agent of this Mac at rest (idle or done, not new, restarted or hands-off)
-# with the generation, state and stage of its line said last, qass at rest since that print
-# (A3's rest time) with nothing written by qass to it since (another agent driving it is its
-# driver's to follow), no card opened for it since but qass's own (`Q<n>` its question, `W<n>` the
-# daemon's draft of one) and none answered or passed since (the owner's answer reached it). A
-# question, a menu, a done claim and a failure each change the state or stage, or open a card; a
-# log or cards list that cannot be read says the line.
+# tells qass nothing: an agent at rest (idle or done, not new, restarted or hands-off) with the
+# generation, state and stage of its line said last, qass at rest since that print (A3's rest
+# time) with nothing written by qass to it since (another agent driving it is its driver's to
+# follow), no card opened for it since but qass's own (`Q<n>` its question, `W<n>` the daemon's
+# draft of one) and none answered or passed since (the owner's answer reached it). A question, a
+# menu, a done claim and a failure each change the state or stage, or open a card; a log or cards
+# list that cannot be read says the line. A remote agent's cards are this Mac's about
+# `<remote>/T<n>` and the remote's own about `T<n>`, read through on.sh from a minute before the
+# print, so a remote clock behind this one says the line rather than keep it quiet.
 handled_rest() {
-    local s_t s_gen s_state s_stage s_arr s_stop s_printed rested n _
-    [ -z "$L_LABEL" ] || return 1
+    local s_t s_gen s_state s_stage s_arr s_stop s_printed rested n _ who="${L_LABEL:+$L_LABEL/}T$L_T"
+    local cards='[(.live + .ended)[] | select(.agent == $a and ((.opened_at > $p and (.card | startswith("E") | not))
+        or ((.status == "answered" or .status == "passed") and (.closed_at // 0) > $p)))] | length'
     case "$L_STATE" in idle | done) ;; *) return 1 ;; esac
     case "$L_FROM" in new | restarted | hands-off) return 1 ;; esac
-    read -r s_t s_gen s_state s_stage s_arr s_stop s_printed _ <<< "$(said_of "" "$L_T")"
+    read -r s_t s_gen s_state s_stage s_arr s_stop s_printed _ <<< "$(said_of "$L_LABEL" "$L_T")"
     [ "${s_gen:-}" = "$L_G" ] && [ "${s_state:-}" = "$L_STATE" ] && [ "${s_stage:-}" = "$L_STAGE$L_CLAIMED" ] &&
         [ -n "${s_printed:-}" ] || return 1
     read -r _ rested _ <<< "$(handled_of "$L_T" "$s_printed")"
     [ "${rested:--}" != - ] && [ "$rested" -gt "$s_printed" ] || return 1
     [ ! -e "$dir/prompted.log" ] || { [ -r "$dir/prompted.log" ] && ! tail -n 2000 "$dir/prompted.log" |
-        awk -v t="T$L_T" -v me="$self" -v p="$s_printed" '$3 == t && $2 == me && $1 >= p { f = 1 } END { exit !f }'; } ||
+        awk -v t="$who" -v me="$self" -v p="$s_printed" '$3 == t && $2 == me && $1 >= p { f = 1 } END { exit !f }'; } ||
         return 1
-    n="$(qoop ask ls --json 2>/dev/null | jq -r --arg a "T$L_T" --argjson p "$s_printed" \
-        '[(.live + .ended)[] | select(.agent == $a and ((.opened_at > $p and (.card | startswith("E") | not))
-            or ((.status == "answered" or .status == "passed") and (.closed_at // 0) > $p)))] | length' \
-        2>/dev/null)" || return 1
+    n="$(qoop ask ls --json 2>/dev/null | jq -r --arg a "$who" --argjson p "$s_printed" "$cards" 2>/dev/null)" ||
+        return 1
+    [ "$n" = 0 ] || return 1
+    [ -n "$L_LABEL" ] || return 0
+    n="$("$here/on.sh" "$L_LABEL" ask ls --json 2>/dev/null |
+        jq -r --arg a "T$L_T" --argjson p "$((s_printed - 60))" "$cards" 2>/dev/null)" || return 1
     [ "$n" = 0 ]
 }
 
