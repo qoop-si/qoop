@@ -1154,12 +1154,48 @@ impl Desk {
                         )
                     })
                     .child(div().flex_1())
+                    .when_some(
+                        self.close_said.as_ref().filter(|(t, _)| *t == terminal),
+                        |h, (_, why)| {
+                            h.child(
+                                div()
+                                    .id(("pane-close-said", terminal as u64))
+                                    .role(Role::Status)
+                                    .text_color(c(d.fail_text))
+                                    .child(format!("Not closed: {why}")),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .font_family(MONO_FONT)
                             .text_size(px(11.))
                             .child(format!("tab {}", qoop_tui::mux::daemon_terminal(terminal))),
-                    ),
+                    )
+                    // A split tab: every pane closes by its own mark, which asks first when an
+                    // agent in it is busy (`closepane.rs`). A tab of one pane has the tab's.
+                    .when(!self.others.is_empty(), |h| {
+                        h.child(
+                            ui::control(
+                                ("pane-close", terminal as u64),
+                                Role::Button,
+                                format!("Close pane, {label}"),
+                                &d,
+                            )
+                            .debug_selector(move || format!("pane-close-{terminal}"))
+                            .flex_none()
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .hover(|s| ui::paint(s, d.hover()))
+                            .child(ui::icon(Icon::Close, 14., c(d.t2)))
+                            .on_click(cx.listener(
+                                move |this, _, window, cx| this.close_pane(terminal, window, cx),
+                            )),
+                        )
+                    }),
             )
             .child(
                 div()
