@@ -213,6 +213,10 @@ async fn a_cold_restore_keeps_what_the_resumed_agent_lost_and_nothing_else() {
         }
         (ids[0], ids[1], ids[2])
     };
+    // The tests beside this one fork shells and compilers in this process, and a child
+    // forked before the drop holds the listener until it execs. A bind in that gap finds
+    // the socket still answering.
+    qoop_testkit::wait_until_unlistened(&paths::socket_path(dir.path())).await;
 
     let daemon = Daemon::bind(dir.path(), Path::new("/bin/sh"))
         .await
