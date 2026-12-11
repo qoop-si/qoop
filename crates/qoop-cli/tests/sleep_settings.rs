@@ -286,7 +286,7 @@ async fn a_file_that_is_not_toml_is_said_and_never_shown_as_defaults() {
     else {
         panic!("no answer: {answer:?}");
     };
-    assert_eq!((idle_minutes, exit_when_asleep), (0, false));
+    assert_eq!((idle_minutes, exit_when_asleep), (30, false));
     assert!(problem.expect("a problem").contains("idle_minutes"));
 }
 
@@ -348,7 +348,7 @@ async fn quiet_daemon_left(name: &str, leave: Option<bool>) -> bool {
     let rt = Runtime::new(name);
     let mut daemon = Daemon::start(&rt);
     let mut c = daemon.client(&rt, "phone").await;
-    let want = said(0, leave.unwrap_or(true));
+    let want = said(30, leave.unwrap_or(true));
     assert_eq!(body(settings(&mut c, "w", None, leave).await), want);
     drop(c);
     let deadline = Instant::now() + Duration::from_secs(16);
