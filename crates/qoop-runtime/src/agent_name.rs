@@ -159,13 +159,11 @@ fn ask_codex(child: &mut std::process::Child, session: &str, title: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     /// A program that is a shell script: `body` is its text.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        qoop_testkit::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
         path
     }
 

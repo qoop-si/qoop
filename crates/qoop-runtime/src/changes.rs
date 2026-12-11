@@ -764,9 +764,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("dir");
         let fake = |name: &str, script: &str| {
             let gh = dir.path().join(name);
-            std::fs::write(&gh, format!("#!/bin/sh\n{script}\n")).expect("gh");
-            let exec = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-            std::fs::set_permissions(&gh, exec).expect("chmod");
+            qoop_testkit::write_program(&gh, &format!("#!/bin/sh\n{script}\n"));
             gh
         };
         let none = fake("none", "echo '[]'");

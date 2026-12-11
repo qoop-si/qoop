@@ -1272,9 +1272,7 @@ mod tests {
         let shell_pid = shell.id() as i32;
         let agent_dir = tempfile::tempdir().expect("tempdir");
         let agent = agent_dir.path().join("droid");
-        std::fs::write(&agent, "#!/bin/sh\nread line\n").expect("agent");
-        std::fs::set_permissions(&agent, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&agent, "#!/bin/sh\nread line\n");
 
         // Drains what the shell prints while waiting for the foreground to be `program`.
         let front_is = |program: &str| {
