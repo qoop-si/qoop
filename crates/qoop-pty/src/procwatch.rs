@@ -60,6 +60,10 @@ pub fn next_probe(current: Duration, changed: bool) -> Duration {
 #[cfg(target_os = "macos")]
 mod imp {
     use super::*;
+
+    /// What a process runs, as `snapshot` reads it: nothing here, the kernel queues each exec.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Snapshot;
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 
     pub struct ProcWatch {
@@ -122,9 +126,13 @@ mod imp {
             Ok(true)
         }
 
-        /// The kernel queues an exec as it happens, so there is no recorded program to bring
-        /// up to date (the Linux probe's `resync`).
-        pub fn resync(&self, _pid: Pid) {}
+        /// The kernel queues an exec as it happens, so there is no program to read or record
+        /// (the Linux probe's `snapshot` and `record`).
+        pub fn snapshot(&self, _pid: Pid) -> Snapshot {
+            Snapshot
+        }
+
+        pub fn record(&self, _pid: Pid, _seen: Snapshot) {}
 
         pub fn unwatch(&self, pid: Pid) {
             let ev = libc::kevent {
@@ -227,7 +235,12 @@ mod imp {
         watched: Mutex<HashMap<i32, Image>>,
     }
 
+    /// What a process runs now, as `snapshot` reads it, for `record`.
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct Snapshot(Option<Image>);
+
     /// What a process runs: the path (`sys::exe_of`, else its `comm`) and the file's inode.
+    #[derive(Clone, Debug, PartialEq, Eq)]
     struct Image {
         path: String,
         inode: Option<(u64, u64)>,
@@ -281,14 +294,20 @@ mod imp {
             self.watched.lock().unwrap().remove(&pid.0);
         }
 
-        /// Take the program the process runs now as the one it was running, for a caller that
-        /// is about to read what it is and mint a generation for it: the exec that brought it
-        /// there is then not reported a second time by the next `drain`. Nothing for a pid
-        /// that is not watched.
-        pub fn resync(&self, pid: Pid) {
-            if let Some(now) = program(pid.0)
-                && let Some(was) = self.watched.lock().unwrap().get_mut(&pid.0)
-            {
+        /// What the process runs now, for a caller to tell whether it exec'd during a read.
+        pub fn snapshot(&self, pid: Pid) -> Snapshot {
+            Snapshot(program(pid.0))
+        }
+
+        /// Take `seen` as the program the process was running, for a caller that read what it
+        /// is from that program and minted a generation for it: the exec that brought it there
+        /// is then not reported a second time by the next `drain`. Nothing for a pid that is
+        /// not watched, or a snapshot of nothing.
+        pub fn record(&self, pid: Pid, seen: Snapshot) {
+            let Some(now) = seen.0 else {
+                return;
+            };
+            if let Some(was) = self.watched.lock().unwrap().get_mut(&pid.0) {
                 *was = now;
             }
         }
@@ -346,7 +365,7 @@ mod imp {
     }
 }
 
-pub use imp::ProcWatch;
+pub use imp::{ProcWatch, Snapshot};
 
 /// Whether this platform reports a process change without being asked.
 ///
@@ -418,7 +437,7 @@ mod tests {
         assert!(watch.watch(pid).expect("watch"));
         // Past the exec, which nothing has drained yet.
         std::thread::sleep(Duration::from_millis(1200));
-        watch.resync(pid);
+        watch.record(pid, watch.snapshot(pid));
         assert!(
             watch.drain().is_empty(),
             "the exec was reported after a look"

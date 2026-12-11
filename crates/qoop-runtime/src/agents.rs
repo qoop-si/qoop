@@ -971,6 +971,30 @@ impl AgentRegistry {
         }
     }
 
+    /// What `pid` is, read from one program: read again when it exec'd during the read (on
+    /// Linux the probe compares the program, and a read that straddles an exec would leave it
+    /// the old one, reported later as an exec the read already saw). Answers the program it
+    /// was read from, for the watch to record once the reading is taken.
+    // ponytail: three tries; a process that execs faster than a read keeps the last one.
+    fn read_settled(
+        &self,
+        stream: u32,
+        pid: Pid,
+        generation: GenerationId,
+    ) -> (AgentIdentity, qoop_pty::procwatch::Snapshot) {
+        let mut before = self.watch.snapshot(pid);
+        let mut tries = 0;
+        loop {
+            let identity = self.read_identity(stream, pid, generation);
+            let after = self.watch.snapshot(pid);
+            tries += 1;
+            if after == before || tries == 3 {
+                return (identity, after);
+            }
+            before = after;
+        }
+    }
+
     /// The one place an agent process is identified, shared by every site that mints an
     /// identity (a new leader, a wrapper looked at again, an exec): when the answer is an
     /// agent, what it was launched with replaces what was held, or clears it when this
@@ -2021,18 +2045,21 @@ impl AgentRegistry {
             // generation of every terminal running a wrapper several times a second, and a
             // generation is how everything else knows something actually changed.
             let current = agent.identity.generation().unwrap_or(GenerationId::FIRST);
-            // Before the read, as at a new leader: the exec this look is about to find is
-            // then seen, and the next probe does not report it a second time and mint another
-            // generation, which would void a conversation id a hook said in between.
-            self.watch.resync(pid);
-            let program = match self.read_identity(stream, pid, current) {
+            let (identity, seen) = self.read_settled(stream, pid, current);
+            let program = match identity {
                 AgentIdentity::Known {
                     program,
                     agent: true,
                     ..
                 } => program,
+                // Nothing taken, nothing recorded: an exec into anything else (`sleep`) is
+                // still the next probe's to report and read.
                 _ => return None,
             };
+            // Taken: the exec it read is seen, and the next probe does not report it a second
+            // time and mint another generation, which would void a conversation id a hook said
+            // in between.
+            self.watch.record(pid, seen);
             // A different program is in this terminal than the one we had been reading, so
             // what was believed about the old one does not carry over, and that is a new
             // generation by definition.
@@ -2084,7 +2111,13 @@ impl AgentRegistry {
                 self.by_pid.lock().unwrap().insert(pid.0, stream);
                 // A pid that is already gone is not watched and is not an identity.
                 match self.watch.watch(pid) {
-                    Ok(true) => self.read_identity(stream, pid, generation),
+                    Ok(true) => {
+                        // Recorded as what was read, so an exec between the watch and the read
+                        // is not reported by the next probe as a second one.
+                        let (identity, seen) = self.read_settled(stream, pid, generation);
+                        self.watch.record(pid, seen);
+                        identity
+                    }
                     _ => AgentIdentity::None,
                 }
             }
@@ -2106,6 +2139,10 @@ impl AgentRegistry {
     /// changed, so a caller can tell clients.
     pub fn apply_events(&self, now_unix: i64) -> Vec<u32> {
         let mut changed = Vec::new();
+        // Drained and applied under the terminals, the lock a look reads and records under:
+        // an exec a look has just read and recorded is then never also drained beside it and
+        // minted a second time, and a drain never moves the record under a look.
+        let mut terminals = self.terminals.lock().unwrap();
         for event in self.watch.drain() {
             let (pid, exited) = match event {
                 ProcEvent::Exec(pid) => (pid, false),
@@ -2123,7 +2160,6 @@ impl AgentRegistry {
             let Some(stream) = self.by_pid.lock().unwrap().get(&pid.0).copied() else {
                 continue;
             };
-            let mut terminals = self.terminals.lock().unwrap();
             let Some(agent) = terminals.get_mut(&stream) else {
                 continue;
             };
@@ -2152,10 +2188,13 @@ impl AgentRegistry {
             } else {
                 // The same pid, a different program. This is the case a pid keyed identity
                 // gets wrong, and it is the common one: a shell that becomes an agent.
-                agent.identity = self.read_identity(stream, pid, generation);
+                let (identity, seen) = self.read_settled(stream, pid, generation);
+                self.watch.record(pid, seen);
+                agent.identity = identity;
             }
             changed.push(stream);
         }
+        drop(terminals);
         for stream in &changed {
             self.note_command_output(*stream);
             self.announce(*stream);
@@ -3014,6 +3053,59 @@ mod tests {
         // Every path that closes a tab for good, a sleeping one too, drops the park.
         new.drop_parked(7);
         assert_eq!(new.launch_of(7), None);
+    }
+
+    /// A look again at the same leader that reads a plain program takes nothing, and leaves the
+    /// exec for the process watch to report: on Linux the relook used to mark the new program
+    /// seen first, and a `sleep` a shell forked stayed `dash` on the row for good.
+    #[test]
+    fn an_exec_a_relook_did_not_take_is_still_reported() {
+        let dir = tempfile::tempdir().expect("dir");
+        let wrapper = dir.path().join("wrapper");
+        qoop_testkit::write_program(&wrapper, "#!/bin/sh\nread -r go\nexec sleep 30\n");
+        let mut child = std::process::Command::new(&wrapper)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let leader = Pid(child.id() as i32);
+        let program = |r: &AgentRegistry| match r.agent(1).map(|a| a.identity) {
+            Some(AgentIdentity::Known { program, .. }) => program,
+            other => format!("{other:?}"),
+        };
+        let r = registry();
+        r.register(1, TerminalId::new("1"), mint_token(1));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while program(&r) != "wrapper" && std::time::Instant::now() < deadline {
+            r.note_foreground(1, Some(leader), NOW);
+            r.apply_events(NOW);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(program(&r), "wrapper");
+        // It execs into `sleep`, and a relook (a hook's report, a settle) reads it first.
+        use std::io::Write as _;
+        child
+            .stdin
+            .take()
+            .expect("stdin")
+            .write_all(b"go\n")
+            .expect("go");
+        while qoop_pty::sys::argv_of(leader).first().map(String::as_str) != Some("sleep")
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert_eq!(
+            r.look(1, Some(leader), false, NOW),
+            None,
+            "sleep is no agent"
+        );
+        while program(&r) != "sleep" && std::time::Instant::now() < deadline {
+            r.apply_events(NOW);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(program(&r), "sleep", "the exec was never reported");
     }
 
     /// An agent found after its command printed its last line is still the command's: the
