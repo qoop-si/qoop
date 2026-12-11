@@ -4568,6 +4568,7 @@ pub fn paint_focus_list(
                 "user" => ("›", theme::Role::Text),
                 "blocked" => ("!", theme::Role::Blocked),
                 "done" => ("·", theme::Role::FaintText),
+                "failed" => ("!", theme::Role::Failed),
                 // `tool`, and anything a newer daemon stored that this build
                 // does not name: one collapsed row, never a failure.
                 _ => ("▸", theme::Role::FaintText),
@@ -8825,9 +8826,12 @@ mod tests {
             focus_event("tool", "Read foo.rs"),
             focus_event("blocked", "Allow command?"),
             focus_event("done", ""),
+            focus_event("failed", "login failed"),
         ];
         let rows = paint_focus_list(&events, 40, 0, 20);
-        assert_eq!(rows.len(), 4);
+        assert_eq!(rows.len(), 5);
+        assert!(rows[4].0.starts_with("! login failed"), "{rows:?}");
+        assert_eq!(rows[4].1, theme::Role::Failed);
         assert!(rows[0].0.starts_with("› "), "{rows:?}");
         assert_eq!(rows[0].1, theme::Role::Text);
         assert!(rows[1].0.starts_with("▸ "), "{rows:?}");

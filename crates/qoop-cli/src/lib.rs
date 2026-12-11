@@ -295,7 +295,7 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
                  \x20 qoop remote rm <name>  stop showing them\n\
                  \x20 qoop remote ls  the remotes added\n\
                  \x20 qoop setup ...  capture, inspect, trust and run a Setup\n\
-                   \x20 qoop hook-report --state <state> [--event user|tool|blocked|done] [--label ...] [--session-id S]  report this terminal's agent state\n\
+                   \x20 qoop hook-report --state <state> [--event user|tool|blocked|done|failed] [--label ...] [--session-id S]  report this terminal's agent state\n\
                   \x20 qoop hook-report --session-id S  report only the agent's conversation id\n\
                   \x20 qoop hook-report --subagent-start ID|--subagent-end ID|--subagents ID,...  report its sub-agents\n\
                   \x20 qoop task new|goal|stage|plan|evidence|done|close|verify|ls|show|board|rules  the work this\n\
@@ -1082,7 +1082,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                     Some(v) => Some(v.clone()),
                     None => {
                         return Err(usage(
-                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                         ));
                     }
                 }
@@ -1092,7 +1092,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                     Some(v) => Some(v.clone()),
                     None => {
                         return Err(usage(
-                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                         ));
                     }
                 }
@@ -1103,7 +1103,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                     Some(v) => Some(v.clone()),
                     None => {
                         return Err(usage(
-                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                         ));
                     }
                 }
@@ -1115,7 +1115,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                 };
                 if terminal.is_none() {
                     return Err(usage(
-                        "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                        "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                     ));
                 }
             }
@@ -1124,7 +1124,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                     Some(v) => Some(v.clone()),
                     None => {
                         return Err(usage(
-                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                         ));
                     }
                 }
@@ -1137,7 +1137,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                     Some(v) => Some(v.clone()),
                     None => {
                         return Err(usage(
-                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                         ));
                     }
                 }
@@ -1158,7 +1158,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                     Some(v) => Some(v.clone()),
                     None => {
                         return Err(usage(
-                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                            "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                         ));
                     }
                 }
@@ -1185,7 +1185,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
             }
             other => {
                 return Err(usage(format!(
-                    "unknown flag {other}; usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T] or qoop hook-report --subagent-start ID|--subagent-end ID|--subagents ID,..."
+                    "unknown flag {other}; usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T] or qoop hook-report --subagent-start ID|--subagent-end ID|--subagents ID,..."
                 )));
             }
         }
@@ -1235,7 +1235,7 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
             }
             let Some(session) = session.filter(|s| !s.trim().is_empty()) else {
                 return Err(usage(
-                    "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
+                    "usage: qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown> [--event user|tool|blocked|done|failed] [--label ...] [--terminal N] [--token T] [--session-id S] or qoop hook-report --session-id S [--terminal N] [--token T]",
                 ));
             };
             let id = id.unwrap_or_else(|| format!("hook-session-{terminal}-{nanos}"));
@@ -1257,11 +1257,13 @@ fn run_hook_report(args: &[String]) -> std::io::Result<()> {
                 && !qoop_runtime::control::parse_focus_event(kind)
             {
                 return Err(usage(format!(
-                    "unknown focus event {kind:?}; usage: qoop hook-report --state <state> [--event user|tool|blocked|done] [--label ...]"
+                    "unknown focus event {kind:?}; usage: qoop hook-report --state <state> [--event user|tool|blocked|done|failed] [--label ...]"
                 )));
             }
             if label.is_some() && event.is_none() {
-                return Err(usage("usage: --label needs --event user|tool|blocked|done"));
+                return Err(usage(
+                    "usage: --label needs --event user|tool|blocked|done|failed",
+                ));
             }
             let id = id.unwrap_or_else(|| format!("hook-{terminal}-{nanos}"));
             ControlRequest::ReportAgentState {

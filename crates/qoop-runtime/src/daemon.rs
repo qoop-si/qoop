@@ -5429,11 +5429,17 @@ async fn handle_control(
                         .and_then(|(pid, _)| u32::try_from(pid).ok());
                     // What it is doing, only while it is doing something: a calm agent
                     // has no activity, whatever its last tool was.
+                    // A failed agent whose hook said why says that instead.
                     let activity = matches!(
                         state.as_str(),
                         "working" | "starting" | "blocked" | "failed"
                     )
-                    .then(|| agents.activity(terminal))
+                    .then(|| {
+                        (state == "failed")
+                            .then(|| agents.failure(terminal))
+                            .flatten()
+                            .or_else(|| agents.activity(terminal))
+                    })
                     .flatten();
                     let cwd = terminals.cwd_of(terminal);
                     // Read before the row moves the strings: the mapping only
@@ -5801,7 +5807,7 @@ async fn handle_control(
                     // to show": no row, still a success.
                     if let Some(kind) = event.filter(|k| crate::control::parse_focus_event(k)) {
                         let at_unix = crate::agents::now_unix();
-                        let before = agents.activity(terminal);
+                        let before = (agents.activity(terminal), agents.failure(terminal));
                         // A tool, a prompt or the turn's end: no question dialog is up, so no
                         // draft for one stands. Asked of the store each time, so a draft that
                         // outlived a restart ends too.
@@ -5968,13 +5974,20 @@ async fn handle_control(
                                 });
                             }
                         }
+                        // A failure's class is worded once, here: the sidebar, the focus view
+                        // and the phone show the same words.
+                        let label =
+                            crate::control::truncate_focus_label(label.as_deref().unwrap_or(""));
+                        let label = if kind == "failed" {
+                            crate::control::failure_words(&label)
+                        } else {
+                            label
+                        };
                         agents.push_focus_event(
                             terminal,
                             crate::control::FocusEvent {
                                 kind,
-                                label: crate::control::truncate_focus_label(
-                                    label.as_deref().unwrap_or(""),
-                                ),
+                                label,
                                 at_unix,
                             },
                         );
@@ -5984,7 +5997,7 @@ async fn handle_control(
                         // the push even when the state changed too, since that announce went
                         // out before the label was recorded; a client coalesces the two. A
                         // repeat of the same label is not news and announces nothing.
-                        if agents.activity(terminal) != before {
+                        if (agents.activity(terminal), agents.failure(terminal)) != before {
                             agents.announce(terminal);
                         }
                     }

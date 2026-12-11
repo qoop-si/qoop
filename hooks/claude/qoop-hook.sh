@@ -64,8 +64,10 @@
 #     (the payload's own, else the transcript's); the daemon keeps it only when it asks the
 #     owner something, and files it as a draft card when the agent waits on them;
 #     SessionEnd -> idle, no event: a session closing is no finish
-#   StopFailure (the turn ended on an API error or a usage limit) -> failed,
-#     no event: the agent stopped and will not go on by itself
+#   StopFailure (the turn ended on an API error or a usage limit) -> failed +
+#     `--event failed`, labelled with its `error` class (`unknown` when it is not one),
+#     a usage limit with `resets <when>` from its message: the agent stopped and will not
+#     go on by itself, and the daemon says why in words
 #   Stop, StopFailure with a `background_tasks` list -> also `--subagents` with
 #     the ids of its running subagents and workflows: any other it was counting has
 #     ended; each running workflow also `--subagent-start`, as it fires no hook itself
@@ -385,7 +387,16 @@ elif name == "SessionEnd":
     # The session closing (a tab closed, /exit, /clear) is no turn that finished.
     state, flags, event, label = "idle", "--visible-idle", "", ""
 elif name == "StopFailure":
-    state, flags, event, label = "failed", "", "", ""
+    # Why: the class Claude Code names (rate_limit, authentication_failed, ...), which the
+    # daemon puts in words. A usage limit also says when it resets, in its own message
+    # ("You have hit your session limit, resets 5pm (Europe/Istanbul)", a middle dot before
+    # resets): kept without the zone, so the words fit a sidebar row.
+    error = str(payload.get("error") or "")
+    label = error if re.fullmatch(r"[a-z_]{1,40}", error) else "unknown"
+    resets = re.search(r"resets ([^·()\x00-\x1f]{1,40})", str(payload.get("last_assistant_message") or ""))
+    if label == "rate_limit" and resets and resets.group(1).strip():
+        label += " resets " + resets.group(1).strip()
+    state, flags, event = "failed", "", "failed"
 else:
     raise SystemExit(0)
 
@@ -435,6 +446,12 @@ if state:
         if sent.returncode != 0 and said and b"--said" in sent.stderr:
             at = args.index("--said")
             subprocess.run(args[:at] + args[at + 2:], timeout=5, capture_output=True)
+        # One older than a failure with a reason refuses its event, and with it the state:
+        # the failure must still arrive, so it goes again as it used to, bare.
+        elif sent.returncode != 0 and event == "failed" and b"unknown focus event" in sent.stderr:
+            at = args.index("--event")
+            cut = 4 if label else 2
+            subprocess.run(args[:at] + args[at + cut:], timeout=5, capture_output=True)
     except Exception:
         pass
 # Mark or compare the turn after the report, so the state never waits on its git calls.

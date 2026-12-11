@@ -59,6 +59,57 @@ async fn write(
     .expect("an answer")
 }
 
+/// A second failure for another reason keeps the state and changes only what the row says:
+/// an index still hears it.
+#[tokio::test]
+async fn an_index_hears_a_new_reason_for_a_failure() {
+    let d = TestDaemon::start().await;
+    let terminal = d.terminals().streams()[0];
+    let token = d
+        .agents_arc()
+        .token_of(terminal)
+        .expect("a token")
+        .as_str()
+        .to_string();
+    let (index, mut inbuf) = client::connect(d.socket(), "qoop-watch")
+        .await
+        .expect("connect");
+    let (mut rd, _wr) = index.into_split();
+    let mut c = d.attach("hook").await;
+    while changed(&mut rd, &mut inbuf, terminal, Duration::from_millis(500)).await {}
+    for (id, label) in [("first", "rate_limit"), ("second", "server_error")] {
+        let answer = c
+            .control(
+                &ControlRequest::ReportAgentState {
+                    from: None,
+                    id: id.into(),
+                    terminal,
+                    token: token.clone(),
+                    state: "failed".into(),
+                    visible_blocker: false,
+                    visible_idle: false,
+                    visible_working: false,
+                    clock: 0,
+                    session: None,
+                    event: Some("failed".into()),
+                    label: Some(label.into()),
+                    said: None,
+                },
+                PATIENCE,
+            )
+            .await;
+        assert!(
+            matches!(answer, Some(ControlResponse::AgentStateReported { .. })),
+            "{answer:?}"
+        );
+        assert!(
+            changed(&mut rd, &mut inbuf, terminal, PATIENCE).await,
+            "{label} is heard"
+        );
+        while changed(&mut rd, &mut inbuf, terminal, Duration::from_millis(300)).await {}
+    }
+}
+
 #[tokio::test]
 async fn an_index_hears_what_a_row_shows_and_nothing_else() {
     let d = TestDaemon::start().await;

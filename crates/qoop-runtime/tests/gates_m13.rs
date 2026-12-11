@@ -697,6 +697,84 @@ async fn g13_9_a_reported_session_id_is_recorded_and_a_forged_report_is_not() {
     );
 }
 
+/// A failed turn whose hook said why carries it on the row in words, and stops saying it
+/// once the agent goes on.
+#[tokio::test]
+async fn a_failure_its_hook_explained_rides_the_row_in_words() {
+    use qoop_runtime::control::ControlResponse;
+
+    let d = qoop_testkit::TestDaemon::start().await;
+    let terminal = d.terminals().streams()[0];
+    let token = d
+        .terminals()
+        .get(terminal)
+        .expect("the terminal")
+        .token
+        .as_str()
+        .to_string();
+    let mut client = d.attach("hook").await;
+    let report =
+        |id: &str, state: &str, event: &str, label: &str| ControlRequest::ReportAgentState {
+            from: None,
+            id: id.into(),
+            terminal,
+            token: token.clone(),
+            state: state.into(),
+            visible_blocker: false,
+            visible_idle: false,
+            visible_working: state == "working",
+            clock: 0,
+            session: None,
+            event: Some(event.into()),
+            label: Some(label.into()),
+            said: None,
+        };
+    async fn row(
+        client: &mut qoop_testkit::TestClient,
+        terminal: u32,
+        id: &str,
+    ) -> qoop_runtime::control::AgentRow {
+        let request = ControlRequest::ListAgents { id: id.into() };
+        let Some(ControlResponse::Agents { agents, .. }) =
+            client.control(&request, qoop_testkit::PATIENCE).await
+        else {
+            panic!("no index");
+        };
+        agents
+            .into_iter()
+            .find(|r| r.terminal == terminal)
+            .expect("the row")
+    }
+    for (id, state, event, label) in [
+        ("tool", "working", "tool", "Bash cargo test"),
+        ("failed", "failed", "failed", "rate_limit resets 5pm"),
+    ] {
+        let answer = client
+            .control(&report(id, state, event, label), qoop_testkit::PATIENCE)
+            .await;
+        assert!(
+            matches!(answer, Some(ControlResponse::AgentStateReported { .. })),
+            "{answer:?}"
+        );
+    }
+    let failed = row(&mut client, terminal, "after-failure").await;
+    assert_eq!(failed.state, "failed", "{failed:?}");
+    assert_eq!(
+        failed.activity.as_deref(),
+        Some("usage limit reached, resets 5pm"),
+        "{failed:?}"
+    );
+    client
+        .control(
+            &report("again", "working", "user", "go on"),
+            qoop_testkit::PATIENCE,
+        )
+        .await
+        .expect("reported");
+    let again = row(&mut client, terminal, "after-prompt").await;
+    assert_eq!(again.activity.as_deref(), Some("thinking"), "{again:?}");
+}
+
 /// A session id reported without a state claim is recorded, refused when
 /// forged, and never moves the belief: saying which conversation this is
 /// says nothing about what the agent is doing.
