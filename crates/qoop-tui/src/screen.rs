@@ -231,6 +231,27 @@ pub(crate) fn pane_title(agent: &AgentRow, caret: bool) -> String {
     }
 }
 
+/// The cells a pane's close mark takes on its top edge, counted back from the pane's right
+/// side: a space, the mark, a space, and the line cell before the corner, so the target is
+/// four cells wide where a terminal row cannot be taller. The mirror of the name on the left.
+const CLOSE_CELLS: usize = 4;
+
+/// The close mark: the glyph the tab bar's close wears.
+const CLOSE_MARK: char = '\u{00d7}';
+
+/// Where the close mark of a pane sits on its top edge: the first of its cells and one past
+/// the last, in the pane area's columns. `None` for a pane too narrow to hold it and a name.
+pub(crate) fn close_span(r: layout::Rect) -> Option<(usize, usize)> {
+    (r.cols >= CLOSE_CELLS + 4).then(|| (r.x + r.cols - CLOSE_CELLS, r.x + r.cols))
+}
+
+/// How many cells a pane's name may take on its top edge, with the close mark's cells kept
+/// free when the pane wears one. `None` when none are left.
+pub(crate) fn name_cells(cols: usize, marked: bool) -> Option<usize> {
+    let kept = if marked { CLOSE_CELLS + 3 } else { 4 };
+    cols.checked_sub(kept).filter(|cells| *cells >= 1)
+}
+
 /// What a carried row looks like while the button is held: the rows it leaves dimmed, a
 /// chip with its mark and name riding beside the pointer, the rule where it would land in
 /// the column, and over a pane the rectangle it would take.
@@ -1023,6 +1044,7 @@ fn edge_grid(frame: &Frame, cols: usize, rows: usize) -> Vec<Vec<Option<(char, E
     if let Some(fold) = frame.chrome.fold {
         put_fold_titles(&mut edges, &frame.tiles, frame.rows, fold);
     }
+    put_close_marks(&mut edges, &frame.tiles, frame.chrome.fold);
     if let Some(handle) = frame.chrome.handle {
         put_handle(&mut edges, handle);
     }
@@ -4143,12 +4165,12 @@ fn pane_edges(
         let Some(row) = agents.iter().find(|a| a.terminal == tile.terminal) else {
             continue;
         };
-        let room = r.cols.saturating_sub(2);
-        if room < 3 {
+        // The close mark's cells stay free; qass's tab rewrites its two titles after this.
+        let Some(cells) = name_cells(r.cols, true) else {
             continue;
-        }
+        };
         let name = pane_title(row, false);
-        let name = width::fit(&name, width::width(&name).min(room - 2));
+        let name = width::fit(&name, width::width(&name).min(cells));
         let ink = if tile.focused {
             EdgeInk::TitleLit
         } else {
@@ -4168,6 +4190,36 @@ fn pane_edges(
         }
     }
     grid
+}
+
+/// The close on the right of every pane's top edge in a split, the tab bar's `\u{d7}`: the
+/// focused pane's in the brand's ember, the others quiet. Not on qass's tab, whose two panes
+/// are fixed and have no close.
+fn put_close_marks(
+    grid: &mut [Vec<Option<(char, EdgeInk)>>],
+    tiles: &[Tile],
+    fold: Option<FoldPaint>,
+) {
+    if tiles.len() < 2 {
+        return;
+    }
+    let fixed = |t: u32| fold.is_some_and(|f| t == f.board || t == f.qass);
+    for tile in tiles.iter().filter(|t| !fixed(t.terminal)) {
+        let (Some(top), Some((from, _))) = (tile.rect.y.checked_sub(1), close_span(tile.rect))
+        else {
+            continue;
+        };
+        let ink = if tile.focused {
+            EdgeInk::Lit
+        } else {
+            EdgeInk::Title
+        };
+        for (at, c) in (from..).zip([' ', CLOSE_MARK, ' ']) {
+            if let Some(cell) = grid.get_mut(top).and_then(|row| row.get_mut(at)) {
+                *cell = Some((c, ink));
+            }
+        }
+    }
 }
 
 /// qass's tab with the board: the titles of the board and qass rewritten behind the caret that
@@ -9074,6 +9126,77 @@ mod tests {
         assert_eq!(grid[0][at + 1].map(|(_, ink)| ink), Some(EdgeInk::Title));
         // Nothing drawn inside a pane.
         assert!(grid[4][left.x + 2].is_none());
+    }
+
+    /// Every pane of a split wears a close on the right of its top edge, the tab bar's `\u{d7}`,
+    /// the focused one in the ember and the other quiet; the name gives way to it and the span
+    /// is the four cells a click reads. qass's two panes have none, and a pane alone has no edge.
+    #[test]
+    fn every_split_pane_wears_a_close_on_its_top_edge() {
+        let mut named = row(2, "claude", "working");
+        named.agent_title = Some("a very long conversation title".to_string());
+        let rows = [row(1, "zsh", "idle"), named];
+        let area = crate::layout::Rect {
+            x: 0,
+            y: 0,
+            cols: 40,
+            rows: 10,
+        };
+        let mut layout = crate::layout::Layout::single(1);
+        assert!(layout.split_placeholder(1, crate::layout::Dir::V, area));
+        assert!(layout.bind_placeholder(2));
+        let tiles: Vec<Tile> = layout
+            .tile_rects(area)
+            .into_iter()
+            .map(|(terminal, rect)| Tile {
+                terminal,
+                rect,
+                snapshot: None,
+                focused: terminal == 2,
+            })
+            .collect();
+        let mut grid = pane_edges(&tiles, &[], &rows, theme::Role::Space(2), 40, 10);
+        put_close_marks(&mut grid, &tiles, None);
+        let at = |x: usize| grid[0][x];
+        for tile in &tiles {
+            let (from, to) = close_span(tile.rect).expect("room for the close");
+            assert_eq!(to - from, CLOSE_CELLS);
+            assert_eq!(to, tile.rect.x + tile.rect.cols, "ends at the pane's edge");
+            let ink = if tile.focused {
+                EdgeInk::Lit
+            } else {
+                EdgeInk::Title
+            };
+            assert_eq!(at(from + 1), Some((CLOSE_MARK, ink)), "{:?}", tile.rect);
+            // The name stops before the close: no cell of it is the close's.
+            assert_eq!(at(from), Some((' ', ink)));
+        }
+        // The long name is cut short for it, not drawn over it.
+        let top: String = grid[0].iter().map(|c| c.map_or(' ', |(c, _)| c)).collect();
+        assert_eq!(top.matches(CLOSE_MARK).count(), 2, "{top:?}");
+        assert!(!top.contains("conversation title"), "{top:?}");
+        // One pane alone has no edge to wear it on; qass's panes are fixed.
+        let mut alone = pane_edges(&tiles[..1], &[], &rows, theme::Role::Space(2), 40, 10);
+        put_close_marks(&mut alone, &tiles[..1], None);
+        assert!(
+            alone[0]
+                .iter()
+                .all(|c| c.is_none_or(|(c, _)| c != CLOSE_MARK))
+        );
+        let fold = FoldPaint {
+            board: 1,
+            qass: 2,
+            folded: None,
+            path: false,
+            caret: true,
+        };
+        let mut fixed = pane_edges(&tiles, &[], &rows, theme::Role::Space(2), 40, 10);
+        put_close_marks(&mut fixed, &tiles, Some(fold));
+        assert!(
+            fixed[0]
+                .iter()
+                .all(|c| c.is_none_or(|(c, _)| c != CLOSE_MARK))
+        );
     }
 
     /// Two agents split, each with its rail inside its tile: the focused agent's lit frame runs

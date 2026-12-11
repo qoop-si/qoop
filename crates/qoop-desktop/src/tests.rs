@@ -1293,6 +1293,81 @@ fn a_split_tab_lays_out_its_panes_and_sizes_each(cx: &mut TestAppContext) {
     assert_eq!(left.1, right.1, "side by side, the same height");
 }
 
+/// Every pane of a split tab has a close mark on its header, and a tab of one pane has none.
+/// A pane at rest closes by the same `CloseTerminal` the terminal interface sends, at once; an
+/// agent that is working is asked first, Keep it has the keys, and only Close sends it. When
+/// the pane the page is on goes, the page moves to the pane left.
+#[gpui::test]
+fn every_split_pane_closes_by_its_mark_and_a_busy_agent_is_asked_first(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    // A tab of one pane: no mark.
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Session(2), window, cx)));
+    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("pane-close-2").is_none(), "one pane alone");
+    // The split of terminals 1 (working) and 3 (done).
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            d.model.splits = vec![crate::state::tests::split(1, 3)];
+            d.open(Page::Session(1), window, cx);
+        })
+    });
+    vcx.run_until_parked();
+    let _ = sent(&mut rx);
+    let one = vcx
+        .debug_bounds("pane-close-1")
+        .expect("the first pane's mark");
+    let three = vcx
+        .debug_bounds("pane-close-3")
+        .expect("the second pane's mark");
+    assert!(
+        one.size.width >= gpui::px(24.) && one.size.height >= gpui::px(24.),
+        "a target of 24 px at least: {one:?}"
+    );
+    assert_ne!(one.origin, three.origin);
+    // A pane at rest closes at once.
+    click_on(&mut vcx, "pane-close-3");
+    assert!(vcx.debug_bounds("close-dialog").is_none(), "nothing to ask");
+    let close = request_of(&sent(&mut rx), |r| {
+        matches!(r, ControlRequest::CloseTerminal { terminal: 3, .. })
+    });
+    assert!(close.is_some(), "the close the terminal interface sends");
+    // A working agent is asked first and nothing is sent.
+    click_on(&mut vcx, "pane-close-1");
+    assert!(vcx.debug_bounds("close-dialog").is_some(), "asked");
+    assert!(sent(&mut rx).is_empty(), "nothing sent yet");
+    // Enter is Keep it: the dialog goes and nothing is sent.
+    vcx.simulate_keystrokes("enter");
+    assert!(vcx.debug_bounds("close-dialog").is_none(), "kept");
+    assert!(sent(&mut rx).is_empty(), "Enter never ends an agent");
+    // Escape and the scrim keep it too.
+    click_on(&mut vcx, "pane-close-1");
+    vcx.simulate_keystrokes("escape");
+    assert!(vcx.debug_bounds("close-dialog").is_none());
+    click_on(&mut vcx, "pane-close-1");
+    let scrim = vcx.debug_bounds("close-scrim").expect("scrim").origin;
+    vcx.simulate_click(
+        scrim + gpui::point(gpui::px(4.), gpui::px(4.)),
+        gpui::Modifiers::none(),
+    );
+    assert!(vcx.debug_bounds("close-dialog").is_none());
+    assert!(sent(&mut rx).is_empty());
+    // Close sends it, and the answer moves the page to the pane left.
+    click_on(&mut vcx, "pane-close-1");
+    click_on(&mut vcx, "close-go");
+    let ups = sent(&mut rx);
+    let Some(ControlRequest::CloseTerminal { id, terminal: 1 }) = request_of(&ups, |r| {
+        matches!(r, ControlRequest::CloseTerminal { terminal: 1, .. })
+    }) else {
+        panic!("the close of the working pane: {ups:?}");
+    };
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::TerminalClosed { id, terminal: 1 },
+    );
+    desk.read_with(&vcx, |d, _| assert_eq!(d.page, Page::Session(3)));
+}
+
 /// The strip shows the answer to its own read of the tab's task, and says so when there is no
 /// task.
 #[gpui::test]

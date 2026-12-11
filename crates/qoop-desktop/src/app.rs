@@ -223,6 +223,11 @@ pub struct Desk {
     pub(crate) quiet_all: bool,
     /// One focus handle per Inbox card: the ring follows the keyboard into a card's controls.
     pub(crate) card_focus: std::cell::RefCell<HashMap<state::Slot, FocusHandle>>,
+    /// The close of a busy agent's pane, asked and not yet answered (`closepane.rs`).
+    pub(crate) closing: Option<crate::closepane::ClosePane>,
+    /// The closes sent and not answered, by request id, and a refusal to say on the pane's header.
+    pub(crate) close_ids: HashMap<String, TerminalStream>,
+    pub(crate) close_said: Option<(TerminalStream, String)>,
     pub sheet: Option<NewWork>,
     /// New work closed with a task typed in it, given back on the next open.
     pub work_draft: Option<NewWork>,
@@ -505,6 +510,9 @@ impl Desk {
             done_said: HashMap::new(),
             quiet_all: false,
             card_focus: Default::default(),
+            closing: None,
+            close_ids: HashMap::new(),
+            close_said: None,
             sheet: None,
             work_draft: None,
             term: None,
@@ -685,7 +693,8 @@ impl Desk {
     }
 
     fn answer(&mut self, answer: ControlResponse, window: &mut Window, cx: &mut Context<Self>) {
-        if self.space_answered(&answer, window, cx)
+        if self.close_pane_came(&answer, window, cx)
+            || self.space_answered(&answer, window, cx)
             || self.earlier_came(&answer, cx)
             || self.answer_reply(&answer, cx)
             || self.report_came(&answer, window, cx)
@@ -980,6 +989,10 @@ impl Desk {
         let k = &event.keystroke;
         // Go to open: its keys first, the prefix too (nobody's while it is open).
         if self.palette_key(event, window, cx) {
+            return;
+        }
+        // A pane's close asking: its dialog has every key.
+        if self.close_pane_key(event, window, cx) {
             return;
         }
         if self.prefix_pending {
@@ -2083,6 +2096,9 @@ impl Render for Desk {
         }
         if self.palette.is_some() {
             root = root.child(self.palette_view(&t, cx));
+        }
+        if self.closing.is_some() {
+            root = root.child(self.close_view(&t, cx));
         }
         root
     }

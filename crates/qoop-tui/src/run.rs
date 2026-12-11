@@ -2372,7 +2372,8 @@ impl State {
         let x = (col as usize).checked_sub(left + 1)?;
         // On qass's tab with the board the titles fold their pane: behind the caret, and the
         // lower pane's too where a stacked tab draws it on the divider.
-        let caret = fold_leaves(self).filter(|_| self.column_tree().is_none());
+        let fixed = fold_leaves(self);
+        let caret = fixed.filter(|_| self.column_tree().is_none());
         rects.into_iter().find_map(|(terminal, r)| {
             // Drawn on the row above the pane, two cells in from its corner, as ` name `.
             // The top of the area is row 0, or lower on qass's tab, under its header.
@@ -2382,10 +2383,33 @@ impl State {
                 return None;
             }
             let agent = self.rows.iter().find(|a| a.terminal == terminal)?;
-            let room = r.cols.saturating_sub(2);
+            // The close mark keeps its cells on the right of the edge, except on qass's tab.
+            let marked = !fixed.is_some_and(|(b, q)| terminal == b || terminal == q);
+            let cells = screen::name_cells(r.cols, marked)?;
             let title = screen::pane_title(agent, folds);
-            let wide = crate::width::width(&title).min(room.checked_sub(2)?);
-            (room >= 3 && x > r.x && x <= r.x + wide + 2).then_some(terminal)
+            let wide = crate::width::width(&title).min(cells);
+            (x > r.x && x <= r.x + wide + 2).then_some(terminal)
+        })
+    }
+
+    /// The pane whose close mark is at a one based screen position: on the right of the pane's
+    /// top edge, in a split, and on a stacked pane's divider too (the mark wins over the
+    /// divider's drag there; the rest of the divider still drags). Never on qass's tab, whose
+    /// two panes are fixed. The cells are those `screen::put_close_marks` draws.
+    fn close_mark_at(&self, row: u16, col: u16) -> Option<u32> {
+        let layout = self.drawn_tree(self.space?)?;
+        let rects = self.term_rects(&layout);
+        if rects.len() < 2 {
+            return None;
+        }
+        let left = screen::left_for(self.cols, self.collapsed, self.sidebar_width);
+        let x = (col as usize).checked_sub(left + 1)?;
+        let fixed = fold_leaves(self);
+        rects.into_iter().find_map(|(terminal, r)| {
+            let top = r.y.checked_sub(1)?;
+            let (from, to) = screen::close_span(r)?;
+            let on = row as usize == screen::TABS + 1 + top && (from..to).contains(&x);
+            (on && !fixed.is_some_and(|(b, q)| terminal == b || terminal == q)).then_some(terminal)
         })
     }
 
@@ -6941,7 +6965,7 @@ fn mode_input(state: &mut State, bytes: &[u8], prefix: u8, request: &mut u64) ->
 /// agent in the middle of something. Shells and resting agents close at once.
 fn close_question(state: &State, terminal: u32) -> Option<String> {
     let row = state.rows.iter().find(|r| r.terminal == terminal)?;
-    (row.agent && matches!(row.state.as_str(), "working" | "blocked" | "starting")).then(|| {
+    crate::tabs::close_asks(row).then(|| {
         // A capital Y: a blocked agent is usually waiting for a lowercase y of its own, and
         // a stray prefix and x followed by the answer meant for it must not end it.
         format!(
@@ -10909,6 +10933,14 @@ where
                                     if resize && let Some(resize) = size_terminals(&mut state, &mut seqs)? {
                                         wr.write_all(&resize).await?;
                                     }
+                                    dirty = true;
+                                    continue;
+                                }
+                                // The close on the right of a pane's top edge: the same close
+                                // as the column's, so a busy agent is asked first.
+                                if !shift && let Some(terminal) = state.close_mark_at(row, col) {
+                                    state.selection = None;
+                                    close_terminal(&mut state, terminal, &mut request);
                                     dirty = true;
                                     continue;
                                 }
@@ -18263,6 +18295,62 @@ mod tests {
             ),
             "{ask:?}"
         );
+    }
+
+    /// The close on the right of a pane's top edge is a click on that pane alone, four cells
+    /// wide, never the name (the handle) or the corner; it asks as every other close does.
+    #[test]
+    fn a_panes_close_mark_closes_that_pane() {
+        let mut s = drag_state();
+        s.cols = 160;
+        let area = pane_area(&s);
+        let mut layout = Layout::single(1);
+        assert!(layout.split_placeholder(1, layout::Dir::V, area));
+        assert!(layout.bind_placeholder(2));
+        s.layouts.insert(1, layout);
+        s.space = Some(1);
+        let left = screen::left_for(s.cols, s.collapsed, s.sidebar_width);
+        // The terminal's cells, less its rail when it is an agent's: where the edge is drawn.
+        let rects = s.term_rects(&s.layouts[&1]);
+        for (terminal, rect) in rects {
+            let row = (screen::TABS + rect.y) as u16;
+            let at = |x: usize| (left + 1 + x) as u16;
+            let end = rect.x + rect.cols;
+            for x in end - 4..end {
+                assert_eq!(s.close_mark_at(row, at(x)), Some(terminal), "x {x}");
+                assert_eq!(s.title_at_screen(row, at(x)), None, "not the handle at {x}");
+            }
+            assert_eq!(s.close_mark_at(row, at(end - 5)), None, "left of it");
+            assert_eq!(s.close_mark_at(row, at(end)), None, "the corner");
+            assert_eq!(
+                s.close_mark_at(row + 1, at(end - 2)),
+                None,
+                "inside the pane"
+            );
+            assert_eq!(s.title_at_screen(row, at(rect.x + 2)), Some(terminal));
+            assert_eq!(s.close_mark_at(row, at(rect.x + 2)), None, "the name");
+        }
+        // A working agent is asked first, as the column's close asks; a blocked one too.
+        let mut request = 0;
+        close_terminal(&mut s, 2, &mut request);
+        assert!(s.modes.outbox.is_empty());
+        assert!(matches!(&s.modes.confirm_close, Some((2, q)) if q.contains("working")));
+        // A pane at rest closes at once, by the same request.
+        s.modes.confirm_close = None;
+        s.rows[2].state = "idle".to_string();
+        close_terminal(&mut s, 2, &mut request);
+        assert!(matches!(
+            s.modes.outbox.last(),
+            Some(ControlRequest::CloseTerminal { terminal: 2, .. })
+        ));
+        // A tab without a split has no edge to click.
+        let mut alone = drag_state();
+        alone.layouts.insert(1, Layout::single(1));
+        alone.space = Some(1);
+        let row = (screen::TABS + 1) as u16;
+        for col in 0..alone.cols {
+            assert_eq!(alone.close_mark_at(row, col), None);
+        }
     }
 
     /// A pane stacked under another has its name on the divider between them, which stays

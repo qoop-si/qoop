@@ -11,7 +11,9 @@ Every pane has a thin quiet frame, one line shared where two panes meet; beside 
 panel, the panel's own rule is the panes' left side. The focused pane's frame wears its space's
 colour (bold without colour), so the pane the keys go to stands out.
 Each pane's top edge carries the name its row in the agents panel shows: the conversation's
-title, or the name you gave the tab.
+title, or the name you gave the tab, and a `×` at its right end: a click on it closes that pane,
+the same as `ctrl-a x` in it (an agent that is working, starting or blocked is asked first),
+and the other pane takes the space.
 
 ## Resizing
 

@@ -12,6 +12,12 @@
 
 use qoop_runtime::control::AgentRow;
 
+/// Whether closing this terminal would end an agent in the middle of something: the terminal
+/// interface and the desktop both ask first. Shells and resting agents close at once.
+pub fn close_asks(row: &AgentRow) -> bool {
+    row.agent && matches!(row.state.as_str(), "working" | "blocked" | "starting")
+}
+
 /// The tab that makes a new terminal.
 ///
 /// Always drawn, even when the tabs themselves had to be cut short, because it is how a
