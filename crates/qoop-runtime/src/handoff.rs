@@ -88,6 +88,10 @@ pub struct Carried {
     pub session: Option<String>,
     #[serde(default)]
     pub session_said: Option<crate::daemon::Said>,
+    /// The agent this terminal lost to a kill, until one is there again. Absent from a
+    /// daemon that predates it, and ignored by one that does, so the layout number stays.
+    #[serde(default)]
+    pub exited: Option<crate::agents::Exited>,
 }
 
 impl Handoff {
@@ -268,6 +272,7 @@ mod tests {
                 agent: None,
                 session: Some("conv-1".into()),
                 session_said: Some(crate::daemon::Said::By("claude".into(), 4)),
+                exited: None,
             }],
             listener: Some(5),
             startup_lock: Some(6),
@@ -399,6 +404,60 @@ mod tests {
             .unwrap();
         let read = read(&path, "abc").expect("an older layout of the same format reads");
         assert!(read.listener.is_none() && read.terminals[0].screen.is_empty());
+    }
+
+    fn exited() -> crate::agents::Exited {
+        crate::agents::Exited {
+            program: "claude".into(),
+            session: Some("conv-1".into()),
+            at: 1_750_000_000,
+            jobs: 2,
+            resumed_at: Some(1_750_000_100),
+        }
+    }
+
+    /// The killed-agent note crosses a handover in both directions: a daemon that predates it
+    /// reads the file with the note in it (nothing denies an unknown field), and the layout
+    /// number stays the one it reads.
+    #[test]
+    fn an_exited_note_travels_and_an_older_daemon_reads_the_file_anyway() {
+        let dir = private_dir();
+        let mut with = sample();
+        with.terminals[0].exited = Some(exited());
+        let path = write(dir.path(), &with).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(with.format, FORMAT);
+        assert_eq!(read(&path, "abc").unwrap(), with);
+
+        // A copy of the terminal as the layout was before the note, with the struct's
+        // own serde attributes and nothing denying unknown fields.
+        #[derive(Deserialize)]
+        struct OldCarried {
+            id: u32,
+            session: Option<String>,
+        }
+        #[derive(Deserialize)]
+        struct OldHandoff {
+            format: u32,
+            terminals: Vec<OldCarried>,
+        }
+        let old: OldHandoff = serde_json::from_str(&text).expect("an older reader");
+        assert_eq!(old.format, FORMAT);
+        assert_eq!(
+            (old.terminals[0].id, old.terminals[0].session.as_deref()),
+            (3, Some("conv-1"))
+        );
+    }
+
+    #[test]
+    fn a_file_from_a_daemon_that_predates_the_note_reads_as_none() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value["terminals"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("exited");
+        let read: Handoff = serde_json::from_value(value).expect("an older file");
+        assert_eq!(read.terminals[0].exited, None);
     }
 
     #[test]

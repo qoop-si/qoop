@@ -336,3 +336,8 @@ line_regex = '^\s*\? for shortcuts'
 [resume]
 session = ["claude", "--resume", "{session}"]
 latest = ["claude", "--continue"]
+# What a resume types again from the launch of the running process: the permission flags,
+# and the folder an account switcher (`cswap run`, which execs claude) points claude at.
+# Nothing else of the launch is copied: `--settings` and the prompt can hold secrets.
+keep = ["--dangerously-skip-permissions", "--allow-dangerously-skip-permissions"]
+keep_env = ["CLAUDE_CONFIG_DIR"]
