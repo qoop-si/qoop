@@ -305,6 +305,15 @@ impl Store {
                  live INTEGER NOT NULL DEFAULT 0,
                  lost INTEGER NOT NULL DEFAULT 0
              );
+             -- What the agent in a terminal was launched with (the allowlisted flags and the
+             -- one account variable, as JSON), so a resume after a reboot or a crash types
+             -- them again. New table, no version bump, for the reason the ones above give:
+             -- an older binary ignores it and resumes with the plain line it always typed.
+             CREATE TABLE IF NOT EXISTS agent_launch (
+                 terminal INTEGER PRIMARY KEY REFERENCES terminal(id) ON DELETE CASCADE,
+                 program TEXT NOT NULL,
+                 launch TEXT NOT NULL
+             );
              -- What a mutating command with this key already produced, so a retry after an
              -- ambiguous failure returns the original answer instead of doing the work
              -- again. The same reasoning as split_tree and asleep: the table is new and the
@@ -1230,6 +1239,8 @@ impl Store {
             "DELETE FROM background_terminal WHERE terminal = ?1",
             params![id],
         )?;
+        // Nor resumed with flags: its id may be handed out again.
+        tx.execute("DELETE FROM agent_launch WHERE terminal = ?1", params![id])?;
         // Nor parked: nobody will answer it.
         tx.execute(
             "DELETE FROM parked_terminal WHERE terminal = ?1",
@@ -1751,6 +1762,43 @@ impl Store {
             .unwrap_or((0, 0)))
     }
 
+    /// Keep what the agent in a terminal was launched with, as the JSON the caller reads
+    /// back. Nothing is written for a terminal the store does not have or has closed (the
+    /// close is soft, and a late write would be inherited by the next tab given the id):
+    /// answers whether a row was written.
+    pub fn set_agent_launch(
+        &mut self,
+        terminal: i64,
+        program: &str,
+        launch: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "INSERT OR REPLACE INTO agent_launch (terminal, program, launch) \
+             SELECT id, ?2, ?3 FROM terminal WHERE id = ?1 AND closed_at IS NULL",
+            params![terminal, program, launch],
+        )? > 0)
+    }
+
+    /// What was kept for a terminal, as `(program, launch json)`.
+    pub fn agent_launch(&self, terminal: i64) -> Result<Option<(String, String)>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT program, launch FROM agent_launch WHERE terminal = ?1",
+                params![terminal],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?)
+    }
+
+    /// The agent has nothing to repeat any more. Answers whether a row went.
+    pub fn forget_agent_launch(&mut self, terminal: i64) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM agent_launch WHERE terminal = ?1",
+            params![terminal],
+        )? > 0)
+    }
+
     /// Take the sleep marks off these terminals. Answers how many had one.
     pub fn unmark(&mut self, terminals: &[i64]) -> Result<usize, StoreError> {
         let tx = self.conn.transaction()?;
@@ -1877,6 +1925,55 @@ mod tests {
         // Nothing live and nothing lost: no row is left behind.
         s.set_background_live(t, 0).unwrap();
         assert_eq!(s.background_of(t).unwrap(), (0, 0));
+    }
+
+    /// What an agent was launched with round trips, is replaced by a newer one, and goes with
+    /// the tab. A database an older binary made has no such table: opening it adds one, and
+    /// an older binary opening a newer file never reads it (no version bump, the reasoning
+    /// of `asleep_terminal`: a bump would make every older binary refuse the file).
+    #[test]
+    fn an_agents_launch_round_trips_and_goes_with_its_tab() {
+        let mut s = store();
+        let ws = s.create_workspace("work", 100).unwrap();
+        let t = s.create_terminal(1, ws, "/tmp", "/bin/sh", 101).unwrap();
+        assert_eq!(s.agent_launch(t).unwrap(), None);
+        s.set_agent_launch(t, "claude", r#"{"flags":["--a"]}"#)
+            .unwrap();
+        s.set_agent_launch(t, "claude", r#"{"flags":["--b"]}"#)
+            .unwrap();
+        assert_eq!(
+            s.agent_launch(t).unwrap(),
+            Some(("claude".into(), r#"{"flags":["--b"]}"#.into()))
+        );
+        assert!(s.forget_agent_launch(t).unwrap());
+        assert!(!s.forget_agent_launch(t).unwrap());
+        s.set_agent_launch(t, "codex", "{}").unwrap();
+        s.close_terminal(t, 200).unwrap();
+        assert_eq!(s.agent_launch(t).unwrap(), None, "a closed tab keeps none");
+        // No terminal, no row: nothing is written for an id the store never had.
+        s.set_agent_launch(99, "claude", "{}").unwrap();
+        assert_eq!(s.agent_launch(99).unwrap(), None);
+        // Nor for a closed one: the close is soft, and a late write would be inherited by
+        // the next tab given the id.
+        s.set_agent_launch(t, "claude", "{}").unwrap();
+        assert_eq!(s.agent_launch(t).unwrap(), None, "a closed tab got a row");
+    }
+
+    #[test]
+    fn a_database_without_the_launch_table_gets_it_on_open() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("qoop.db");
+        let t;
+        {
+            let mut s = Store::open(&path).expect("open");
+            let ws = s.create_workspace("w", 1).unwrap();
+            t = s.create_terminal(1, ws, "/tmp", "/bin/sh", 1).unwrap();
+            s.conn.execute("DROP TABLE agent_launch", []).unwrap();
+        }
+        let mut s = Store::open(&path).expect("an older file opens");
+        assert_eq!(s.agent_launch(t).unwrap(), None);
+        s.set_agent_launch(t, "claude", "{}").unwrap();
+        assert_eq!(s.agent_launch(t).unwrap().unwrap().0, "claude");
     }
 
     /// A person who quit the agent, a sleep and a closed tab leave nothing to announce; the
