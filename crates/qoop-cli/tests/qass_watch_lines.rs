@@ -1986,3 +1986,19 @@ fn the_again_backoff_caps_and_outlasts_a_held_ride() {
     let (due, _, _) = again_entry(&w);
     assert!(due >= now + 3600, "due {due}, now {now}");
 }
+
+/// An agent killed in its live tab leaves a shell whose row says `exited`: one line, said at
+/// once (not `closed`, not held), and the same row in the next snapshot says nothing more.
+#[test]
+fn a_killed_agent_is_said_once_as_exited() {
+    let w = Watch::new();
+    let dead = r#"{"terminal":5,"generation":1,"agent":false,"program":"zsh","state":"unknown","name":"w","cwd":"/tmp/x","exited":{"program":"claude","at":1}}"#;
+    w.put("data/last.json", &rows(&[row(5, "working", "")]));
+    w.snaps(&[rows(&[dead.into()]), rows(&[dead.into()])]);
+    let (lines, _) = w.run(0, &[]);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with(r#"T5 g1 claude working->exited "w" /tmp/x "#),
+        "{lines:?}"
+    );
+}

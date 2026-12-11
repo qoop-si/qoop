@@ -275,6 +275,9 @@ pub struct AgentRegistry {
     /// the agent is told (`lost_background` of its row). Memory only: the store holds the
     /// count the notice reads, so a second restart loses this marker and not the notice.
     lost_background: Mutex<BTreeMap<u32, usize>>,
+    /// The agent each terminal lost to a kill (`exited` of its row), until an agent is there
+    /// again or the tab closes. Memory only: a live restart forgets it.
+    exited: Mutex<BTreeMap<u32, Exited>>,
     /// The terminals that hold an open task, read from the store at start and after every task
     /// write: a plain shell, or qass's tab, never makes a board read again.
     task_terminals: Mutex<BTreeSet<u32>>,
@@ -847,6 +850,26 @@ impl AgentRegistry {
         self.announce(stream);
     }
 
+    /// The agent in `stream` was killed (`Some`), or is back or was never lost (`None`).
+    /// Announced, so its row and every client hear it.
+    pub fn set_exited(&self, stream: u32, exited: Option<Exited>) {
+        let changed = {
+            let mut map = self.exited.lock().unwrap();
+            match exited {
+                Some(e) => map.insert(stream, e.clone()) != Some(e),
+                None => map.remove(&stream).is_some(),
+            }
+        };
+        if changed {
+            self.announce(stream);
+        }
+    }
+
+    /// The agent `stream` lost to a kill, if it did.
+    pub fn exited_of(&self, stream: u32) -> Option<Exited> {
+        self.exited.lock().unwrap().get(&stream).cloned()
+    }
+
     /// Whether the agent in `stream` is in a turn of its own (not merely starting). An agent
     /// that never calls `qoop task rules` is told by being prompted, so its turn ends the wait.
     pub fn is_working(&self, stream: u32) -> bool {
@@ -899,6 +922,36 @@ impl AgentRegistry {
 /// without hooks has, and it lists only background ones.
 fn subagents(agent: &TerminalAgent) -> usize {
     agent.subagents.len().max(agent.background_agents)
+}
+
+/// An agent that was killed in its live tab: its program, its conversation (the store forgets
+/// the id once the agent has left), when (unix seconds), and how many background jobs it had,
+/// which the resumed agent is told it lost.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Exited {
+    pub program: String,
+    pub session: Option<String>,
+    pub at: i64,
+    pub jobs: i64,
+}
+
+/// How recent the shell's report of the agent's end and the last typing must be to tell a kill
+/// from a person quitting: a kill is a nonzero status the shell reported just now, with nobody
+/// typing for a minute. A missing status (a shell that reports none, a tab just restored) is not
+/// a death.
+const DEATH_WINDOW_SECS: i64 = 60;
+
+impl AgentRegistry {
+    /// Whether the agent that just left `stream` was killed rather than quit.
+    pub fn agent_died(&self, stream: u32, now_unix: i64) -> bool {
+        let ended = self.command(stream).is_some_and(|c| {
+            c.agent && c.exit.is_some_and(|n| n != 0) && now_unix - c.ended_at <= DEATH_WINDOW_SECS
+        });
+        ended
+            && self
+                .typed_ago(stream, now_unix)
+                .is_none_or(|ago| ago > DEATH_WINDOW_SECS)
+    }
 }
 
 /// A shell's command in progress (when it started, and whether an agent was seen running in
@@ -1030,6 +1083,7 @@ impl AgentRegistry {
             watch: ProcWatch::new()?,
             tokens: Mutex::new(BTreeMap::new()),
             lost_background: Mutex::new(BTreeMap::new()),
+            exited: Mutex::new(BTreeMap::new()),
             task_terminals: Mutex::new(BTreeSet::new()),
             tasks_due: Arc::new(AtomicBool::new(false)),
             by_pid: Mutex::new(HashMap::new()),
@@ -1582,6 +1636,7 @@ impl AgentRegistry {
         self.commands.lock().unwrap().remove(&stream);
         self.typed_by.lock().unwrap().remove(&stream);
         self.lost_background.lock().unwrap().remove(&stream);
+        self.exited.lock().unwrap().remove(&stream);
         self.drop_expectations_touching(stream);
         // A terminal that is gone is a change like any other. Closing one answers as soon
         // as the request is accepted, but the terminal itself lives until its teardown

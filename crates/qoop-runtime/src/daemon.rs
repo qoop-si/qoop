@@ -5554,6 +5554,12 @@ async fn handle_control(
                         subagents: u32::try_from(subagents).unwrap_or(u32::MAX),
                         lost_background: u32::try_from(agents.lost_background_of(terminal))
                             .unwrap_or(u32::MAX),
+                        exited: agents
+                            .exited_of(terminal)
+                            .map(|e| crate::control::ExitedRow {
+                                program: e.program,
+                                at: e.at,
+                            }),
                         task,
                         command: agents.command(terminal),
                         clients: terminals
@@ -7997,6 +8003,8 @@ async fn record_stream(
     let now = agent_program(agents, stream);
     // Before the early return below: a count that moves says nothing about the agent's name.
     if now.is_some() {
+        // An agent runs here again: the one that was killed is no longer the news.
+        agents.set_exited(stream, None);
         note_background(&books.store, agents, stream, (background, idle_since)).await;
         // The row stops saying jobs were lost once the agent knows. A hooked agent is told at
         // its session start, which takes the count from the store: the marker follows that. One
@@ -8053,7 +8061,10 @@ async fn record_stream(
     // Before the row check below: the same program in a new generation is a new agent,
     // and the conversation of the one before is not its conversation.
     let here = now.as_deref().zip(generation);
+    let mut left_session = None;
     if let Some(gone) = terminals.settle_session(stream, here) {
+        // The store forgets it just below, so a kill keeps its own copy for the resume.
+        left_session = Some(gone.clone());
         // Past the grace (an agent back inside it was settled above, with no card ended) and
         // the daemon is not stopping (checked at the top): the agent left, so the cards it
         // asked in that conversation end with it.
@@ -8084,6 +8095,26 @@ async fn record_stream(
         // The person quit the agent, so nothing it ran is owed an announcement; the row
         // is not touched while the agent is only gone for the grace (a reboot keeps it).
         if now.is_none() {
+            // Killed, not quit: remembered in memory (with the jobs it had, which the resume
+            // owes it), so `qoop wake --tab` can resume it and a client can say so.
+            let at = crate::agents::now_unix();
+            if let Some(program) = written.get(&stream).cloned().flatten()
+                && agents.agent_died(stream, at)
+            {
+                let jobs = books
+                    .store
+                    .background_of(stream as i64)
+                    .await
+                    .map_or(0, |(live, _)| live);
+                let session = left_session.take();
+                let exited = crate::agents::Exited {
+                    program,
+                    session,
+                    at,
+                    jobs,
+                };
+                agents.set_exited(stream, Some(exited));
+            }
             let _ = books.store.forget_background(stream as i64).await;
             background.remove(&stream);
             idle_since.remove(&stream);
@@ -10127,6 +10158,13 @@ async fn wake_locked(
         .filter(|t| into.books.is_marked(*t))
         .collect();
     if marked.is_empty() {
+        // Awake, but its agent was killed: the one thing a wake of an awake tab does.
+        if let Some(tab) = tab
+            && let Some(exited) = into.agents.exited_of(tab)
+            && let Some(row) = rows.iter().find(|row| row.id as u32 == tab)
+        {
+            return resume_exited(into, row, &exited).await;
+        }
         // Awake here; the table is told so as well, which is what brings the two back
         // together after a sleep whose write timed out and landed late.
         let _ = into
@@ -10207,6 +10245,77 @@ async fn wake_locked(
     unmarked
         .map_err(|e| format!("the tab is up, but its sleep mark could not be taken off: {e}"))?;
     Ok(report)
+}
+
+/// Type the agent's resume line into the shell its kill left behind, the way `restore_rows`
+/// types it into a woken tab: the manifest's command for the conversation the row still holds,
+/// and what the agent had running in the background is owed to it as a notice. Refused unless
+/// the shell is at its prompt (a second wake while the agent starts, or a command running).
+async fn resume_exited(
+    into: &Restore,
+    row: &qoop_store::TerminalRow,
+    exited: &crate::agents::Exited,
+) -> Result<RestoreReport, String> {
+    use crate::idle::ForegroundKind as K;
+    let stream = row.id as u32;
+    let handle = into.terminals.get(stream).ok_or("the tab is not running")?;
+    let at_prompt = into.agents.reap_snapshot(stream).is_some_and(|snap| {
+        crate::idle::classify_program(snap.program.as_deref(), snap.agent) == K::Shell
+    });
+    if !at_prompt {
+        return Err(format!("tab {stream} is not at its shell prompt"));
+    }
+    let session = exited
+        .session
+        .as_deref()
+        .filter(|session| resumable(Some(&exited.program), session));
+    let argv = qoop_detect::resume_argv(&exited.program, session).ok_or_else(|| {
+        format!(
+            "tab {stream}: no conversation of {} to resume",
+            exited.program
+        )
+    })?;
+    if let Some(session) = session {
+        into.terminals.set_session(
+            stream,
+            Some(session.to_string()),
+            Some(Said::Resumed(exited.program.clone())),
+        );
+    }
+    // Written down before the line is typed, as a restore does: a fast agent's session start
+    // asks for it at once.
+    let store = &into.books.store;
+    let lost = if exited.jobs > 0 {
+        let _ = store.set_background_live(row.id, exited.jobs).await;
+        store.lose_background(row.id).await.unwrap_or(0)
+    } else {
+        0
+    };
+    let mut line = shell_line(&argv);
+    line.push('\r');
+    let sent = handle
+        .commands
+        .send(ClientCommand::Input {
+            from: ClientId::new("qoop-restore"),
+            bytes: Bytes::from(line),
+        })
+        .await
+        .is_ok();
+    if !sent {
+        into.terminals.set_session(stream, None, None);
+        let _ = store.forget_background(row.id).await;
+        return Err(format!("tab {stream}: the resume line could not be typed"));
+    }
+    if lost > 0 {
+        into.agents.set_lost_background(stream, lost as usize);
+    }
+    Ok(RestoreReport {
+        terminals: 1,
+        brought_back: 1,
+        agents_resumed: 1,
+        opened: vec![stream],
+        ..RestoreReport::default()
+    })
 }
 
 /// Close every descriptor the daemon was started with past stdin, stdout and stderr.
