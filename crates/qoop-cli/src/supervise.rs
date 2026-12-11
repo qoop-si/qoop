@@ -1539,7 +1539,9 @@ pub(crate) fn run_wake(args: &[String]) -> std::io::Result<()> {
             }
             // Nothing named and nothing asleep, but tabs up: a daemon this wake started
             // brought back what a `qoop stop` ended, which is what was asked for.
-            ControlResponse::Failed { reason, .. } if workspace.is_none() => {
+            ControlResponse::Failed { reason, .. }
+                if workspace.is_none() && target.tab.is_none() =>
+            {
                 match link
                     .ask(&ControlRequest::ListTerminals {
                         id: super::request_id("wake"),

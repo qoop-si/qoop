@@ -389,6 +389,28 @@ fn a_running_command_holds_the_move_and_is_named() {
     d.wait_for_row(1, "kept its command", running_sleep);
 }
 
+/// `qoop wake --tab N` reaches the daemon for a tab that is not asleep (it resumes a killed
+/// agent), and what the daemon cannot do is an error, never a success: a tab that is not there,
+/// and an awake tab nothing was lost in, say so.
+#[test]
+fn a_wake_of_a_tab_that_cannot_wake_says_so() {
+    let d = Daemon::start_waiting();
+    let out = d.run(&["wake", "--tab", "999"]);
+    assert!(
+        !out.status.success(),
+        "a tab that is not there woke: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+    let out = d.run(&["wake", "--tab", "1"]);
+    assert!(
+        out.status.success() && text(&out.stdout).contains("was asleep"),
+        "an awake tab: {}{}",
+        text(&out.stdout),
+        text(&out.stderr)
+    );
+}
+
 /// The gating test, and the regression that catches an agent dying in the move.
 #[test]
 fn the_move_waits_for_a_working_agent_and_a_command_then_brings_both_back() {

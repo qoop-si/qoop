@@ -8112,8 +8112,12 @@ async fn record_stream(
                     session,
                     at,
                     jobs,
+                    resumed_at: None,
                 };
-                agents.set_exited(stream, Some(exited));
+                // The tab may have closed while the jobs were read: not remembered then.
+                if terminals.workspace_of(stream).is_some() {
+                    agents.set_exited(stream, Some(exited));
+                }
             }
             let _ = books.store.forget_background(stream as i64).await;
             background.remove(&stream);
@@ -10265,10 +10269,31 @@ async fn resume_exited(
     if !at_prompt {
         return Err(format!("tab {stream} is not at its shell prompt"));
     }
+    // The line was typed a moment ago and the agent is not up yet: not typed twice. A person
+    // typing in the shell has the prompt: not typed over.
+    let now = crate::agents::now_unix();
+    if exited.resumed_at.is_some_and(|at| now - at < 30) {
+        return Err(format!("tab {stream} was resumed a moment ago"));
+    }
+    if into
+        .agents
+        .typed_ago(stream, now)
+        .is_some_and(|ago| ago < 10)
+    {
+        return Err(format!("tab {stream}: someone is typing there"));
+    }
     let session = exited
         .session
         .as_deref()
         .filter(|session| resumable(Some(&exited.program), session));
+    // Without the conversation, a program that resumes by id would pick the newest one of the
+    // directory, which may be another.
+    if session.is_none() && qoop_detect::resumes_by_id(&exited.program) {
+        return Err(format!(
+            "tab {stream}: the conversation of {} is not known, nothing to resume",
+            exited.program
+        ));
+    }
     let argv = qoop_detect::resume_argv(&exited.program, session).ok_or_else(|| {
         format!(
             "tab {stream}: no conversation of {} to resume",
@@ -10309,6 +10334,13 @@ async fn resume_exited(
     if lost > 0 {
         into.agents.set_lost_background(stream, lost as usize);
     }
+    into.agents.set_exited(
+        stream,
+        Some(crate::agents::Exited {
+            resumed_at: Some(now),
+            ..exited.clone()
+        }),
+    );
     Ok(RestoreReport {
         terminals: 1,
         brought_back: 1,

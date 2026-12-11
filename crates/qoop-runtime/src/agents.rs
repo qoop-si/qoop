@@ -865,9 +865,11 @@ impl AgentRegistry {
         }
     }
 
-    /// The agent `stream` lost to a kill, if it did.
+    /// The agent `stream` lost to a kill, if it did and it is not a day old: a shell that has
+    /// run other things since is not one to type a resume line into.
     pub fn exited_of(&self, stream: u32) -> Option<Exited> {
-        self.exited.lock().unwrap().get(&stream).cloned()
+        let e = self.exited.lock().unwrap().get(&stream).cloned()?;
+        (now_unix() - e.at <= EXITED_TTL_SECS).then_some(e)
     }
 
     /// Whether the agent in `stream` is in a turn of its own (not merely starting). An agent
@@ -933,7 +935,14 @@ pub struct Exited {
     pub session: Option<String>,
     pub at: i64,
     pub jobs: i64,
+    /// When a wake typed the resume line (unix seconds): a second wake before the agent shows
+    /// up must not type it again. The row stays `exited` meanwhile, so the watcher does not
+    /// read the tab as closed.
+    pub resumed_at: Option<i64>,
 }
+
+/// How long a kill stays on a tab: a day, then the shell is its own again.
+const EXITED_TTL_SECS: i64 = 24 * 60 * 60;
 
 /// How recent the shell's report of the agent's end and the last typing must be to tell a kill
 /// from a person quitting: a kill is a nonzero status the shell reported just now, with nobody
