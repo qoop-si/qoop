@@ -1790,7 +1790,7 @@ impl Daemon {
         });
 
         // Spaces that sleep by themselves. Spawned only when `[sleep] idle_minutes` is set:
-        // off (the default) means no task and zero wakeups, which is what keeps ADR-009's
+        // off (`0`) means no task and zero wakeups, which is what keeps ADR-009's
         // macOS literal-zero-idle claim intact. On, it parks while nothing is awake and
         // otherwise wakes on an adaptive tick to put to sleep a space idle past the time.
         if crate::legacy::var_os(crate::idle::IDLE_TIMEOUT_ENV).is_some() {

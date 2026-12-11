@@ -3,7 +3,7 @@
 //!
 //! ```toml
 //! [sleep]
-//! idle_minutes = 0          # 0 = a tab never sleeps by itself
+//! idle_minutes = 30         # 0 = a tab never sleeps by itself
 //! qass_idle_minutes = 30    # the same for qass's own space; left out, it follows idle_minutes
 //!
 //! [daemon]
@@ -36,7 +36,7 @@ pub struct Lifecycle {
 impl Default for Lifecycle {
     fn default() -> Self {
         Lifecycle {
-            idle_minutes: 0,
+            idle_minutes: 30,
             qass_idle_minutes: None,
             exit_when_asleep: true,
         }
@@ -588,7 +588,7 @@ mod tests {
         let (settings, problems) = parse("theme = \"dark\"\n[notify]\nsound = true\n");
         assert_eq!(settings, Lifecycle::default());
         assert!(problems.is_empty(), "{problems:?}");
-        assert_eq!(settings.idle_minutes, 0);
+        assert_eq!(settings.idle_minutes, 30);
         assert!(settings.exit_when_asleep);
     }
 
