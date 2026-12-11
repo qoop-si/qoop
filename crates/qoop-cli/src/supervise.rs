@@ -379,6 +379,11 @@ pub(crate) fn run_watch(
             if !daemon_gone(&ended) {
                 return Err(ended);
             }
+            // A restart or an update hands the socket over in under a second: that is no
+            // daemon gone, so nothing is said, and the next loop follows the new one.
+            if daemon_answers_within(RESTART_GRACE).await {
+                continue;
+            }
             // Nothing is awake, so nothing is listed: said, then waited out without a
             // process started or a timer run, until a daemon binds its socket again.
             if !say(line(&[], &[])?)? {
@@ -395,6 +400,23 @@ pub(crate) fn run_watch(
             () = reader_gone() => Ok(()),
         }
     })
+}
+
+/// How long a watch waits for a daemon that just dropped before it says nothing is awake.
+const RESTART_GRACE: Duration = Duration::from_secs(3);
+
+/// Whether a daemon takes a connection again within `grace`, tried every 200 ms.
+async fn daemon_answers_within(grace: Duration) -> bool {
+    let deadline = Instant::now() + grace;
+    loop {
+        if Link::open_observer("qoop-watch").await.is_ok() {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// Resolves once whoever reads stdout has gone: a pipe's reader closed, or the ssh link a

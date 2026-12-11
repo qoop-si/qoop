@@ -1445,6 +1445,107 @@ fn qoop_restart_carries_everything_onto_a_build_of_the_same_version() {
     d.wait_for_row(agent_tab, "was admitted as idle", |row| row.state == "idle");
 }
 
+/// `qoop agents --watch --json` on this daemon: the child and the lines it prints. The child
+/// is killed by the test that spawned it.
+fn spawn_watch(d: &Daemon) -> (Child, std::sync::mpsc::Receiver<String>) {
+    use std::io::BufRead;
+    let mut watch = qoop_testkit::sandboxed(env!("CARGO_BIN_EXE_qoop"))
+        .args(["agents", "--watch", "--json"])
+        .env("QOOP_RUNTIME_DIR", d.dir.path())
+        .env("XDG_CONFIG_HOME", d.dir.path().join("config"))
+        .env_remove("QOOP_SESSION")
+        .env_remove("QORO_SESSION")
+        .env_remove("QOOP_TERMINAL")
+        .env_remove("QORO_TERMINAL")
+        .env_remove("QOOP_TOKEN")
+        .env_remove("QORO_TOKEN")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the watch");
+    let out = watch.stdout.take().expect("stdout");
+    let (tx, lines) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    (watch, lines)
+}
+
+/// Whether the watch printed a listing of `rows` rows within `patience`, and every line it
+/// printed meanwhile.
+fn watch_lists(
+    lines: &std::sync::mpsc::Receiver<String>,
+    rows: usize,
+    patience: Duration,
+) -> (bool, Vec<String>) {
+    let deadline = Instant::now() + patience;
+    let mut seen = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        if let Ok(line) = lines.recv_timeout(left) {
+            let n = serde_json::from_str::<Vec<serde_json::Value>>(&line).map(|r| r.len());
+            seen.push(line);
+            if n.is_ok_and(|n| n == rows) {
+                return (true, seen);
+            }
+        }
+    }
+    (false, seen)
+}
+
+/// A live `qoop restart` hands the socket over in under a second: a watch over it (the qass
+/// watcher's) never says the listing is empty, which it reads as the daemon gone, and goes on
+/// following the daemon that took over.
+#[test]
+fn a_restart_does_not_make_a_watch_say_the_daemon_is_gone() {
+    let d = Daemon::start_installed();
+    let (mut watch, lines) = spawn_watch(&d);
+    assert!(
+        watch_lists(&lines, 1, Duration::from_secs(20)).0,
+        "no first listing"
+    );
+
+    let restarted = d.run(&["restart"]);
+    assert!(restarted.status.success(), "{}", text(&restarted.stderr));
+    // Past the grace a watch gives a dropped daemon: an empty line would have come by now.
+    std::thread::sleep(Duration::from_secs(4));
+    d.new_tab();
+    let (followed, seen) = watch_lists(&lines, 2, Duration::from_secs(20));
+    let _ = watch.kill();
+    let _ = watch.wait();
+    assert!(
+        !seen.iter().any(|line| line.trim() == "[]"),
+        "the restart was said as an empty listing: {seen:?}"
+    );
+    assert!(
+        followed,
+        "the watch never followed the new daemon: {seen:?}"
+    );
+}
+
+/// A daemon that really stops still ends in the empty listing, after the grace.
+#[test]
+fn a_daemon_that_stops_for_good_still_gives_the_watch_an_empty_listing() {
+    let d = Daemon::start_installed();
+    let (mut watch, lines) = spawn_watch(&d);
+    assert!(
+        watch_lists(&lines, 1, Duration::from_secs(20)).0,
+        "no first listing"
+    );
+
+    assert!(matches!(
+        d.ask(ControlRequest::Shutdown { id: "stop".into() }),
+        Some(ControlResponse::Stopping { .. })
+    ));
+    let (emptied, seen) = watch_lists(&lines, 0, Duration::from_secs(20));
+    let _ = watch.kill();
+    let _ = watch.wait();
+    assert!(emptied, "no empty listing: {seen:?}");
+}
+
 /// A binary on disk that cannot take tabs over: `qoop restart` ends nothing, says so and what a
 /// stop would interrupt, and leaves nothing armed to move later onto whatever is installed next.
 #[test]
