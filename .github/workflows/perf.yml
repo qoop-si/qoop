@@ -37,7 +37,7 @@ on:
     inputs:
       experiments:
         description: A/A experiments to run (each is one gate measurement of the same commit against itself)
-        default: '10'
+        default: '15'
 
 permissions:
   contents: read
@@ -87,22 +87,30 @@ jobs:
           if [ "$CALIBRATING" = true ]; then base=$(git rev-parse HEAD); else base=$(git rev-parse HEAD^1); fi
           echo "base $base, head $(git rev-parse HEAD)"
           git worktree add --detach "$RUNNER_TEMP/base" "$base"
-      # One target directory for both builds: the dependencies compile once, and each side's own
-      # crates sit at a different path so they do not collide. The two binaries are copied out
-      # between the builds because both write target/release/qoop.
+      # One target directory for both builds: the registry dependencies compile once. Cargo names a
+      # workspace crate's artifacts by its path inside the workspace, which is the same for both
+      # trees, and judges them stale by file times: the second tree's files are older than the first
+      # build's output, so cargo would reuse the base's compiled crates for the head and the gate
+      # would compare a binary with itself. Touching every file just before each build forces both
+      # to compile their own sources. The two binaries are copied out between the builds because
+      # both write target/release/qoop.
       - name: Build base
         env:
           CARGO_TARGET_DIR: ${{ github.workspace }}/target
         working-directory: ${{ runner.temp }}/base
         run: |
+          find . -type f -not -path './.git/*' -exec touch {} +
           cargo build --release --locked -p qoop-cli -p qoop-bench
           mkdir -p "$RUNNER_TEMP/bin/base"
           cp "$CARGO_TARGET_DIR/release/qoop" "$CARGO_TARGET_DIR/release/qoop-bench" "$RUNNER_TEMP/bin/base/"
       - name: Build head
         run: |
+          find . -type f -not -path './.git/*' -not -path './target/*' -exec touch {} +
           cargo build --release --locked -p qoop-cli -p qoop-bench
           mkdir -p "$RUNNER_TEMP/bin/head"
           cp target/release/qoop target/release/qoop-bench "$RUNNER_TEMP/bin/head/"
+          # The two sides must be two different builds, even when the sources are the same.
+          sha256sum "$RUNNER_TEMP"/bin/*/qoop "$RUNNER_TEMP"/bin/*/qoop-bench
       - name: Accept label
         id: label
         if: github.event_name == 'pull_request'
@@ -118,7 +126,7 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           REF: ${{ github.ref }}
-          EXPERIMENTS: ${{ inputs.experiments || '10' }}
+          EXPERIMENTS: ${{ inputs.experiments || '15' }}
           REASON: ${{ steps.label.outputs.reason }}
         run: |
           out="$RUNNER_TEMP/perf"
