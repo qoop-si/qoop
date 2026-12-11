@@ -1238,9 +1238,25 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 .await
             }
             // The machine the agent runs on, in its own numbering.
-            R::SetParked { id, terminal, on } => {
+            // The interface parks as the owner: an asking terminal (`by`) is this machine's
+            // number, which means another terminal there, so it never goes along.
+            R::SetParked {
+                id,
+                terminal,
+                on,
+                until,
+                ..
+            } => {
                 let (link, terminal) = terminal_in(terminal);
-                self.send_one(link, R::SetParked { id, terminal, on }).await
+                let park = R::SetParked {
+                    id,
+                    terminal,
+                    on,
+                    until,
+                    by: None,
+                    token: None,
+                };
+                self.send_one(link, park).await
             }
             // A tab's open task is the machine's that runs the tab, asked in its own numbers.
             R::TaskRead {
@@ -4661,10 +4677,15 @@ mod tests {
     #[tokio::test]
     async fn a_remote_park_goes_to_its_machine_in_its_own_numbering() {
         let (mut mux, mut home_rx, mut remote_rx, _events) = two_links();
+        let until = Some(qoop_runtime::control::ParkUntil::Reset);
         mux.control(ControlRequest::SetParked {
             id: "park-1".into(),
             terminal: terminal_out(1, 7).expect("fits"),
             on: true,
+            until,
+            // Another of this machine's terminals: it means nothing over there.
+            by: Some(3),
+            token: Some("home".into()),
         })
         .await
         .expect("sent");
@@ -4676,6 +4697,9 @@ mod tests {
                 id: "park-1".into(),
                 terminal: 7,
                 on: true,
+                until,
+                by: None,
+                token: None,
             }
         );
     }

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use qoop_runtime::client;
 use qoop_runtime::control::{
-    AgentRow, ControlRequest, ControlResponse, EventMessage, WorkspaceRow,
+    AgentRow, ControlRequest, ControlResponse, EventMessage, ParkUntil, WorkspaceRow,
 };
 use qoop_runtime::daemon::ClientWire;
 use qoop_runtime::paths;
@@ -749,37 +749,46 @@ pub(crate) fn run_focus(terminal: u32) -> std::io::Result<Vec<u32>> {
 /// `qoop park [--off]`: the agent in this terminal sets itself aside to answer later, or takes
 /// that back. Run inside its own turn: the row reads working until the turn ends, then parked.
 pub(crate) fn run_park(args: &[String]) -> std::io::Result<()> {
-    let help = "usage: qoop park [--off]";
-    let mut on = true;
-    for arg in args.iter().skip(2) {
-        if arg == "--off" {
-            on = false;
-        } else {
-            return Err(super::usage(format!("unknown flag {arg}; {help}")));
-        }
-    }
-    let terminal = own_terminal().ok_or_else(|| {
-        std::io::Error::other("qoop park runs inside a qoop terminal (QOOP_TERMINAL is not set)")
+    let park = parse_park(&args[2.min(args.len())..])?;
+    let (by, token) = crate::task::here();
+    let terminal = park.tab.or_else(own_terminal).ok_or_else(|| {
+        std::io::Error::other(
+            "qoop park runs inside a qoop terminal (QOOP_TERMINAL is not set), or names one with --tab",
+        )
     })?;
+    let request = |on: bool, until: Option<ParkUntil>| ControlRequest::SetParked {
+        id: super::request_id("park"),
+        terminal,
+        on,
+        until,
+        by,
+        token: token.clone(),
+    };
+    let own = own_terminal() == Some(terminal);
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
         let mut link = Link::open("qoop-park").await?;
-        match link
-            .ask(&ControlRequest::SetParked {
-                id: super::request_id("park"),
-                terminal,
-                on,
-            })
-            .await?
-            .0
-        {
+        match link.ask(&request(park.on, park.until)).await?.0 {
+            ControlResponse::Parked { until, .. } => {
+                let reset = matches!(park.until, Some(ParkUntil::Reset));
+                println!("{}", parked_until_words(until, reset));
+                Ok(())
+            }
+            // A daemon that predates `--until` parked for good: take it back.
+            ControlResponse::Renamed { .. } if park.until.is_some() => {
+                let _ = link.ask(&request(false, None)).await;
+                Err(std::io::Error::other(
+                    "this qoop daemon cannot end a park by itself, so nothing was parked: \
+                     restart qoop (qoop restart) and try again",
+                ))
+            }
             ControlResponse::Renamed { .. } => {
                 println!(
                     "{}",
-                    if on {
-                        "parked: it reads parked once this turn ends"
-                    } else {
-                        "no longer parked"
+                    match (park.on, own) {
+                        (true, true) => "parked: it reads parked once this turn ends",
+                        (true, false) => "parked",
+                        (false, _) => "no longer parked",
                     }
                 );
                 Ok(())
@@ -788,6 +797,88 @@ pub(crate) fn run_park(args: &[String]) -> std::io::Result<()> {
             _ => Err(std::io::Error::other("unexpected answer to park")),
         }
     })
+}
+
+/// What `qoop park` was asked: on or off, until when, and whose agent.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Park {
+    pub on: bool,
+    pub until: Option<ParkUntil>,
+    pub tab: Option<u32>,
+}
+
+/// `[--until <when>] [--tab <terminal>] [--off]`, where `<when>` is `reset` or a moment as
+/// `qoop schedule add --at` takes one, read on this machine's clock now.
+pub(crate) fn parse_park(args: &[String]) -> std::io::Result<Park> {
+    let help =
+        "usage: qoop park [--until HH:MM|YYYY-MM-DD HH:MM|+30m|+2h|reset] [--tab TERMINAL] [--off]";
+    let mut park = Park {
+        on: true,
+        until: None,
+        tab: None,
+    };
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        let mut value = || {
+            rest.next()
+                .ok_or_else(|| super::usage(format!("{arg} needs a value; {help}")))
+        };
+        match arg.as_str() {
+            "--off" => park.on = false,
+            "--until" => {
+                let text = value()?;
+                park.until = Some(if text.eq_ignore_ascii_case("reset") {
+                    ParkUntil::Reset
+                } else {
+                    let now = qoop_runtime::store::now();
+                    let zone = qoop_runtime::schedule::system_zone();
+                    ParkUntil::At(
+                        qoop_runtime::schedule::parse_at(text, now, zone)
+                            .map_err(|e| super::usage(format!("{e}; {help}")))?,
+                    )
+                });
+            }
+            "--tab" => {
+                let text = value()?;
+                park.tab = Some(text.parse().map_err(|_| {
+                    super::usage(format!("{text} is not a terminal number; {help}"))
+                })?);
+            }
+            _ => return Err(super::usage(format!("unknown flag {arg}; {help}"))),
+        }
+    }
+    if !park.on && park.until.is_some() {
+        return Err(super::usage(format!("--off takes no --until; {help}")));
+    }
+    Ok(park)
+}
+
+/// `parked until 15:40`, with the date when it is not today, and what then happens.
+fn parked_until_words(until: i64, reset: bool) -> String {
+    let zone = qoop_runtime::schedule::system_zone();
+    let (wall, today) = (
+        (zone.local)(until),
+        (zone.local)(qoop_runtime::store::now()),
+    );
+    let when = if (wall.year, wall.month, wall.day) == (today.year, today.month, today.day) {
+        wall.clock()
+    } else {
+        format!(
+            "{}-{:02}-{:02} {}",
+            wall.year,
+            wall.month,
+            wall.day,
+            wall.clock()
+        )
+    };
+    let then = if reset {
+        ", when its usage limit lifts; then it is told to continue"
+    } else {
+        ""
+    };
+    format!(
+        "parked until {when}{then}\n(if qoop restarts before then, it stays parked until you take it back)"
+    )
 }
 
 /// Why a write must not go to this terminal under this generation, if not.
@@ -2156,6 +2247,48 @@ pub(crate) use qoop_domain::shell::quote as shell_quote;
 
 #[cfg(test)]
 mod tests {
+    /// `qoop park`'s flags: a moment as `schedule add --at` reads one, or `reset`, and a tab.
+    #[test]
+    fn park_reads_until_and_tab_and_refuses_an_off_with_a_moment() {
+        use super::{Park, parse_park};
+        use qoop_runtime::control::ParkUntil;
+        let parse = |words: &[&str]| {
+            let words: Vec<String> = words.iter().map(|w| (*w).to_string()).collect();
+            parse_park(&words)
+        };
+        assert_eq!(
+            parse(&[]).expect("plain"),
+            Park {
+                on: true,
+                until: None,
+                tab: None
+            }
+        );
+        assert_eq!(
+            parse(&["--until", "Reset", "--tab", "7"]).expect("reset"),
+            Park {
+                on: true,
+                until: Some(ParkUntil::Reset),
+                tab: Some(7)
+            }
+        );
+        let now = qoop_runtime::store::now();
+        match parse(&["--until", "+2h"]).expect("relative").until {
+            Some(ParkUntil::At(at)) => assert!((now + 7200..=now + 7202).contains(&at), "{at}"),
+            other => panic!("{other:?}"),
+        }
+        assert!(!parse(&["--off"]).expect("off").on);
+        for bad in [
+            &["--off", "--until", "+1h"][..],
+            &["--until"],
+            &["--until", "soon"],
+            &["--tab", "x"],
+            &["--later"],
+        ] {
+            assert!(parse(bad).is_err(), "{bad:?}");
+        }
+    }
+
     /// A watch wakes on a change of the board, waiting or just after its listing: a qass pause
     /// or resume is told that way, and the notch's count follows it.
     #[test]

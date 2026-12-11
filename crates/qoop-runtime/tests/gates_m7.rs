@@ -153,6 +153,9 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             id: "x29".into(),
             terminal,
             on: true,
+            until: None,
+            by: None,
+            token: None,
         },
         ControlRequest::Shutdown { id: "x15".into() },
         ControlRequest::Scrollback {

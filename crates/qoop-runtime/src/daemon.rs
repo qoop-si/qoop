@@ -1550,6 +1550,7 @@ impl Daemon {
             books.clone(),
             connections.clone(),
         );
+        spawn_park_waker(agents.clone(), terminals.clone(), books.clone());
         spawn_task_terminals(agents.clone(), books.store.clone());
         spawn_ask_terminals(agents.clone(), books.store.clone(), &connections);
 
@@ -5073,7 +5074,14 @@ async fn handle_control(
                 reason: format!("the order of the spaces could not be saved: {e}"),
             },
         },
-        ControlRequest::SetParked { terminal, on, .. } => {
+        ControlRequest::SetParked {
+            terminal,
+            on,
+            until,
+            by,
+            token,
+            ..
+        } => {
             // A terminal on its way out (its row closes in a moment) is not parked: the park
             // would outlive it and come back on a new tab that gets its id.
             let Some(workspace) = terminals.workspace_of(terminal) else {
@@ -5082,6 +5090,25 @@ async fn handle_control(
                     reason: format!("there is no open terminal {terminal}"),
                 };
             };
+            // Another terminal's agent is parked by a person (no terminal, or a shell with no
+            // agent in it) or from qass's own space: not by a worker, an agent in another space.
+            if let Some(by) = by.filter(|by| *by != terminal && agents.is_agent(*by)) {
+                let space = match terminals.workspace_of(by) {
+                    Some(space) => space_name(store, space).await,
+                    None => None,
+                };
+                let admitted = token
+                    .as_deref()
+                    .is_some_and(|token| crate::tasks::admitted(agents, by, token));
+                if !admitted || space.as_deref() != Some(crate::asks::QASS_SPACE) {
+                    return ControlResponse::Failed {
+                        id,
+                        reason: "another terminal's agent is parked by a person or from qass's \
+                                 own space, not by an agent in another space"
+                            .into(),
+                    };
+                }
+            }
             let _held = match held {
                 Some(guard) => guard,
                 None => books.lock_of(workspace).lock_owned().await,
@@ -5095,10 +5122,25 @@ async fn handle_control(
                 };
             }
             let at = crate::agents::now_unix();
+            let wake = match until
+                .filter(|_| on)
+                .map(|until| park_wake(agents, terminal, until, at))
+            {
+                None => None,
+                Some(Ok(wake)) => Some(wake),
+                Some(Err(reason)) => return ControlResponse::Failed { id, reason },
+            };
             // The registry first, the store after, and the registry put back if the store fails.
             agents.set_parked(terminal, on, at);
             match store.set_parked(terminal, on, at).await {
-                Ok(true) => ControlResponse::Renamed { id },
+                Ok(true) => match wake {
+                    Some(wake) => {
+                        let until = wake.until;
+                        agents.set_wake(terminal, wake);
+                        ControlResponse::Parked { id, until }
+                    }
+                    None => ControlResponse::Renamed { id },
+                },
                 Ok(false) => {
                     agents.set_parked(terminal, false, at);
                     ControlResponse::Failed {
@@ -7937,6 +7979,162 @@ fn spawn_agent_recorder(
     });
 }
 
+/// End parks made to end by themselves (`qoop park --until`) when their moment comes, and type
+/// what such a park asked for into its agent. Waits on the earliest moment with the sleep that
+/// counts a sleeping Mac's time, and looks again whenever an agent changes, since a new park or
+/// one taken back moves the earliest.
+fn spawn_park_waker(
+    agents: Arc<crate::agents::AgentRegistry>,
+    terminals: Arc<TerminalRegistry>,
+    books: Bookkeeping,
+) {
+    let mut changes = agents.subscribe();
+    tokio::spawn(async move {
+        // The sleep toward the earliest end, kept across agent changes and made again only
+        // when the earliest moves: every agent change wakes this loop.
+        let mut armed: Option<i64> = None;
+        let mut sleep: std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> =
+            Box::pin(std::future::pending());
+        loop {
+            let now = crate::agents::now_unix();
+            for (stream, wake) in agents.take_due(now) {
+                end_park(&agents, &terminals, &books, stream, wake).await;
+            }
+            let next = agents.next_wake();
+            if next != armed {
+                armed = next;
+                sleep = match next {
+                    Some(until) => {
+                        let left = u64::try_from(until - crate::agents::now_unix()).unwrap_or(0);
+                        Box::pin(crate::wakeup::sleep(std::time::Duration::from_secs(left)))
+                    }
+                    None => Box::pin(std::future::pending()),
+                };
+            }
+            tokio::select! {
+                () = &mut sleep => {
+                    // Spent: the next turn arms again, for this moment if it is still due.
+                    armed = None;
+                }
+                changed = changes.recv() => {
+                    if let Err(tokio::sync::broadcast::error::RecvError::Closed) = changed {
+                        return;
+                    }
+                }
+            }
+        }
+    });
+}
+
+/// When a park made at `at` ends by itself, and what is typed then: at a moment still to come,
+/// or when the usage limit the agent failed on lifts, read off the failure's words from when it
+/// failed, and then it is told to continue.
+fn park_wake(
+    agents: &crate::agents::AgentRegistry,
+    terminal: u32,
+    until: crate::control::ParkUntil,
+    at: i64,
+) -> Result<crate::agents::Wake, String> {
+    let (until, then) = match until {
+        crate::control::ParkUntil::At(until) => (until, None),
+        crate::control::ParkUntil::Reset => {
+            let reset = agents.failure_since(terminal).and_then(|(words, since)| {
+                let when = crate::control::limit_resets(&words)?;
+                crate::schedule::reset_at(when, since, crate::schedule::system_zone())
+            });
+            let Some(reset) = reset else {
+                return Err(format!(
+                    "terminal {terminal} did not stop on a usage limit with a reset time"
+                ));
+            };
+            (reset, Some(crate::control::CONTINUE.to_string()))
+        }
+    };
+    if until <= at {
+        return Err(match then {
+            Some(_) => format!("terminal {terminal}'s usage limit has lifted already"),
+            None => "that moment has already passed".into(),
+        });
+    }
+    Ok(crate::agents::Wake {
+        parked_at: at,
+        until,
+        then,
+        generation: agents.agent(terminal).map(|a| a.belief.generation),
+    })
+}
+
+/// One park's moment came: take it back as a person would, under its space's lock and only
+/// while it is still that park, then type its words into the same process if it is at rest
+/// and nobody has a draft in it. What is not typed is said in the daemon's log.
+async fn end_park(
+    agents: &crate::agents::AgentRegistry,
+    terminals: &Arc<TerminalRegistry>,
+    books: &Bookkeeping,
+    stream: u32,
+    wake: crate::agents::Wake,
+) {
+    let Some(workspace) = terminals.workspace_of(stream) else {
+        return;
+    };
+    {
+        let _held = books.lock_of(workspace).lock_owned().await;
+        if agents.parked_at(stream) != Some(wake.parked_at) {
+            return;
+        }
+        let at = crate::agents::now_unix();
+        agents.set_parked(stream, false, at);
+        if let Err(e) = books.store.set_parked(stream, false, at).await {
+            // The registry put back as the store still has it: parked, with no end now.
+            agents.set_parked(stream, true, wake.parked_at);
+            crate::say!("qoopd: tab {stream}'s park could not be ended, so it stays: {e}");
+            return;
+        }
+    }
+    let Some(text) = wake.then else {
+        return;
+    };
+    let why = untyped_because(
+        agents.agent(stream).map(|a| a.belief.generation) == wake.generation,
+        crate::asks::standing(agents, terminals, stream).as_ref(),
+        agents
+            .person_until(stream, crate::agents::now_unix())
+            .is_some(),
+    );
+    match why {
+        Some(why) => crate::say!("qoopd: tab {stream}'s park ended; {text:?} not typed: {why}"),
+        None => {
+            if let Err(e) = crate::asks::type_into(terminals, stream, &text).await {
+                crate::say!("qoopd: tab {stream}'s park ended; {text:?} not typed: {e}");
+            }
+        }
+    }
+}
+
+/// Why an ended park's words must not be typed, if they must not: the process it was made for
+/// is gone (`same` false), the agent is not at rest (a failed one is: its limit stopped it), or
+/// a person has a draft in it, which the words and the Enter after them would send.
+fn untyped_because(
+    same: bool,
+    standing: Option<&crate::asks::Standing>,
+    drafting: bool,
+) -> Option<&'static str> {
+    let at_rest = standing.is_some_and(|s| {
+        matches!(s.state.as_str(), "idle" | "done" | "failed")
+            && s.readiness == "ready"
+            && crate::asks::refusal(&s.state, &s.readiness).is_none()
+    });
+    if !same {
+        Some("another process is in it now")
+    } else if !at_rest {
+        Some("it is not at rest")
+    } else if drafting {
+        Some("a person is typing in it")
+    } else {
+        None
+    }
+}
+
 /// Take parks that an answer ended out of the store. Under the space's lock and only while
 /// the registry still says unparked, so a park made again in the meantime (which takes the
 /// same lock) is never written over.
@@ -8397,6 +8595,57 @@ fn quiet_differs(was: Option<&serde_json::Value>, now: Option<&serde_json::Value
             }
             now != *was
         }
+    }
+}
+
+#[cfg(test)]
+mod park_wake_tests {
+    use super::untyped_because;
+    use crate::asks::Standing;
+
+    fn at(state: &str, readiness: &str) -> Standing {
+        Standing {
+            state: state.into(),
+            readiness: readiness.into(),
+            session: None,
+        }
+    }
+
+    /// `continue` goes only into the process the park was made for, at rest (a usage limit left
+    /// it failed), with nobody's draft in it.
+    #[test]
+    fn an_ended_parks_words_go_only_into_the_same_agent_at_rest() {
+        for state in ["failed", "idle", "done"] {
+            assert_eq!(
+                untyped_because(true, Some(&at(state, "ready")), false),
+                None
+            );
+        }
+        assert_eq!(
+            untyped_because(false, Some(&at("failed", "ready")), false),
+            Some("another process is in it now")
+        );
+        for (state, readiness) in [
+            ("working", "ready"),
+            ("blocked", "ready"),
+            ("starting", "booting"),
+            ("sleeping", "ready"),
+            ("idle", "trust_required"),
+        ] {
+            assert_eq!(
+                untyped_because(true, Some(&at(state, readiness)), false),
+                Some("it is not at rest"),
+                "{state} {readiness}"
+            );
+        }
+        assert_eq!(
+            untyped_because(true, None, false),
+            Some("it is not at rest")
+        );
+        assert_eq!(
+            untyped_because(true, Some(&at("failed", "ready")), true),
+            Some("a person is typing in it")
+        );
     }
 }
 

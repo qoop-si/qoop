@@ -722,6 +722,66 @@ pub fn parse_at(text: &str, now: i64, zone: Zone) -> Result<i64, String> {
     Ok(at)
 }
 
+/// The moment a usage limit lifts, from what Claude wrote after `resets`: `3pm`, `3:40pm`, or
+/// `Nov 12 at 9am`. The hook drops the zone it named, which is this machine's own, so it is read
+/// on this machine's clock: the first such moment after two hours before `from`, when the limit
+/// was reported (a report can come late, and one already past is not tomorrow's). A minute is
+/// added, since the text has no seconds. `None` for any other text, or for a moment more than
+/// 8 days after `from`, which no limit runs for.
+pub fn reset_at(text: &str, from: i64, zone: Zone) -> Option<i64> {
+    let (date, time) = match text.trim().split_once(" at ") {
+        Some((date, time)) => (Some(date), time),
+        None => (None, text.trim()),
+    };
+    let (hour, minute) = twelve_hour(time)?;
+    let today = (zone.local)(from);
+    // The limit was written before `from`: a moment up to two hours before it is that moment,
+    // reported late, and not tomorrow's (no limit says a time it is 22 hours away from).
+    let after = from - LATE_REPORT_SECS;
+    let at = match date {
+        None => [-1, 0, 1]
+            .into_iter()
+            .map(|days| Naive::from_secs(today.secs() + days * 86_400))
+            .map(|d| instant_of(zone, Naive::new(d.year, d.month, d.day, hour, minute)))
+            .find(|at| *at > after)?,
+        Some(date) => {
+            let (month, day) = date.split_once(' ')?;
+            let month = MONTHS.iter().position(|m| m.eq_ignore_ascii_case(month))? as u32 + 1;
+            let day = Some(day)
+                .filter(|d| (1..=2).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))?
+                .parse::<u32>()
+                .ok()?;
+            [today.year - 1, today.year, today.year + 1]
+                .into_iter()
+                .filter(|year| (1..=days_in_month(*year, month)).contains(&day))
+                .map(|year| instant_of(zone, Naive::new(year, month, day, hour, minute)))
+                .find(|at| *at > after)?
+        }
+    };
+    (at - from <= 8 * 86_400).then_some(at + 60)
+}
+
+/// How late a usage limit's report may come after the moment it names: see [`reset_at`].
+const LATE_REPORT_SECS: i64 = 2 * 3600;
+
+/// `3pm` or `3:40pm` as a 24 hour clock.
+fn twelve_hour(text: &str) -> Option<(u32, u32)> {
+    let (clock, pm) = match text.strip_suffix("pm") {
+        Some(clock) => (clock, true),
+        None => (text.strip_suffix("am")?, false),
+    };
+    let (hour, minute) = clock.split_once(':').unwrap_or((clock, "00"));
+    let digits = |s: &str, most: usize| {
+        (1..=most).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit())
+    };
+    if !digits(hour, 2) || !digits(minute, 2) || minute.len() != 2 {
+        return None;
+    }
+    let (hour, minute) = (hour.parse::<u32>().ok()?, minute.parse::<u32>().ok()?);
+    ((1..=12).contains(&hour) && minute < 60)
+        .then_some((hour % 12 + if pm { 12 } else { 0 }, minute))
+}
+
 /// What became of a run, as every list of runs says it: `done in 12m`, `running for 1h 5m`,
 /// a skip or a failure to start as the start said it, or `starting`.
 pub fn run_words(run: &ScheduleRun, now: i64) -> String {
@@ -788,6 +848,57 @@ mod tests {
                     daylight
                 }
             },
+        }
+    }
+
+    /// Claude's reset times, as the owner's transcripts show them, read on a clock three hours
+    /// ahead of UTC: the next such moment after the limit was hit, a minute on.
+    #[test]
+    fn a_usage_limits_reset_is_the_next_such_moment_after_the_limit() {
+        let zone = plus3();
+        // Hit at 14:10 local (11:10 UTC).
+        let hit = utc(2026, 12, 11, 11, 10);
+        let at = |text: &str| reset_at(text, hit, zone);
+        assert_eq!(at("3pm"), Some(utc(2026, 12, 11, 12, 0) + 60));
+        assert_eq!(at("3:40pm"), Some(utc(2026, 12, 11, 12, 40) + 60));
+        assert_eq!(at(" 3:40pm "), Some(utc(2026, 12, 11, 12, 40) + 60));
+        // Past already today: tomorrow's.
+        assert_eq!(at("9am"), Some(utc(2026, 12, 12, 6, 0) + 60));
+        assert_eq!(at("12am"), Some(utc(2026, 12, 11, 21, 0) + 60));
+        assert_eq!(at("12pm"), Some(utc(2026, 12, 12, 9, 0) + 60));
+        // Up to two hours past: the same moment, reported late (it has lifted already).
+        assert_eq!(at("2pm"), Some(utc(2026, 12, 11, 11, 0) + 60));
+        assert_eq!(at("12:20pm"), Some(utc(2026, 12, 11, 9, 20) + 60));
+        assert_eq!(
+            reset_at("11pm", utc(2026, 12, 11, 21, 30), zone),
+            Some(utc(2026, 12, 11, 20, 0) + 60),
+            "00:30 local, a report of 23:00 the day before"
+        );
+        // A weekly limit names its day; one in January is next year's.
+        assert_eq!(at("Dec 14 at 9am"), Some(utc(2026, 12, 14, 6, 0) + 60));
+        assert_eq!(at("dec 14 at 9:30am"), Some(utc(2026, 12, 14, 6, 30) + 60));
+        assert_eq!(
+            reset_at("Jan 2 at 9am", utc(2026, 12, 30, 10, 0), zone),
+            Some(utc(2027, 1, 2, 6, 0) + 60)
+        );
+        // No limit runs for more than a week.
+        assert_eq!(at("Dec 25 at 9am"), None);
+        for junk in [
+            "",
+            "3",
+            "15:40",
+            "13pm",
+            "0am",
+            "3:4pm",
+            "3:400pm",
+            "Dec at 9am",
+            "Dec 32 at 9am",
+            "Foo 3 at 9am",
+            "Feb 30 at 9am",
+            "tomorrow",
+            "3pm (Europe/Istanbul)",
+        ] {
+            assert_eq!(at(junk), None, "{junk}");
         }
     }
 
