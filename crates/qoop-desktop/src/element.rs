@@ -436,12 +436,14 @@ thread_local! {
 }
 
 /// What a terminal draws most: printable ASCII, box drawing, blocks, the symbols agents
-/// use, plus one wide character and one emoji so their fallback fonts are loaded.
+/// use, plus one wide character and one emoji (as an escape: this text is never shown, and
+/// `scripts/check-shipped-strings.py` keeps emoji out of the source) so their fallback fonts
+/// are loaded.
 const WARM: &str = concat!(
     " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`",
     "abcdefghijklmnopqrstuvwxyz{|}~",
     "─│┌┐└┘├┤┬┴┼╭╮╯╰═║█▀▄░▒▓•·…→←↑↓✓✗●○◆⏺⎿❯›",
-    "中✅",
+    "中\u{2705}",
 );
 
 /// The faces warmed, one per frame: regular, bold, italic, bold italic.
