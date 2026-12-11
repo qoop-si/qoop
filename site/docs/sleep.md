@@ -19,6 +19,10 @@ each tab that can and says which stayed awake. When nothing is awake and no inte
 attached, the daemon itself leaves ten seconds later, so a machine with everything asleep
 runs nothing of qoop; the next `qoop` starts it and wakes the tab that slept last.
 
+A tab that has been idle and unwatched for 30 minutes sleeps by itself. `[sleep] idle_minutes`
+changes the time and `0` turns it off; qass's own space follows it unless
+`qass_idle_minutes` says otherwise.
+
 A space's row shows `+` and `⋯`; the `⋯` slides out the rest of its controls (sleep or
 wake, keep awake, settings, close) and turns into `›` to put them back. With `[sleep]
 idle_minutes` set, the cup on an agent's row or in a space's drawer keeps it out of idle

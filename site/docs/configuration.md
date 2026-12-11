@@ -11,7 +11,7 @@ icons = "auto"      # auto | on | off: icons where they were seen to draw, plain
 desktop = true
 sound = false
 [sleep]
-idle_minutes = 0    # 0 = never; else a tab idle and unwatched this long sleeps
+idle_minutes = 30   # 0 = never; else a tab idle and unwatched this long sleeps
 [daemon]
 exit_when_asleep = true   # leave when nothing is awake and nobody is attached
 [update]
@@ -24,7 +24,7 @@ auto = true               # update this computer and the ones it connects to on 
 | `theme` | `"auto"` | `auto` asks the terminal for its background and follows it, including when it switches between light and dark; `dark` and `light` fix it |
 | `notify.desktop` | `true` | desktop notifications, see [Notifications](#notifications) |
 | `notify.sound` | `false` | a sound with each notification |
-| `sleep.idle_minutes` | `0` | a tab idle and unwatched this many minutes sleeps by itself; `0` is never. See [Sleep](#sleep) |
+| `sleep.idle_minutes` | `30` | a tab idle and unwatched this many minutes sleeps by itself; `0` is never. See [Sleep](#sleep) |
 | `daemon.exit_when_asleep` | `true` | the daemon leaves ten seconds after nothing is awake and no interface is attached |
 | `update.auto` | `true` | update this computer and the ones it connects to on their own, a few minutes after qoop starts and every six hours; `false` leaves every update to `qoop update` |
 
