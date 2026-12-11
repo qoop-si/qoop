@@ -9222,8 +9222,16 @@ async fn adopt_terminals(into: &Restore, handoff: crate::handoff::Handoff) -> Ve
             carried.child,
             carried.child_start,
         );
+        let exited = carried.exited.clone();
         match adopt_one(into, carried) {
-            Ok(()) => adopted.push(id),
+            Ok(()) => {
+                // The agent this tab lost to a kill is still lost: a wake resumes it. Set
+                // once the tab stands, so the row and every client hear it.
+                if exited.is_some() {
+                    into.agents.set_exited(id, exited);
+                }
+                adopted.push(id);
+            }
             Err(refused) if refused.ended => {
                 // The shell ended while the daemon moved: the tab is closed, as it would
                 // have been had nobody been moving.
@@ -9563,10 +9571,13 @@ async fn restore_rows(
             .agent_session
             .as_deref()
             .filter(|session| resumable(row.agent.as_deref(), session));
+        // Started as it was: a sleep and wake inside one daemon still holds what the agent
+        // was launched with. After a daemon restart nothing does, and the plain line is typed.
+        let launch = into.agents.launch_of(stream);
         let mut resume = row
             .agent
             .as_deref()
-            .and_then(|agent| qoop_detect::resume_argv(agent, session))
+            .and_then(|agent| qoop_detect::resume_argv_with(agent, session, launch.as_ref()))
             .or_else(|| {
                 board_page
                     .clone()
@@ -10294,12 +10305,14 @@ async fn resume_exited(
             exited.program
         ));
     }
-    let argv = qoop_detect::resume_argv(&exited.program, session).ok_or_else(|| {
-        format!(
-            "tab {stream}: no conversation of {} to resume",
-            exited.program
-        )
-    })?;
+    let launch = into.agents.launch_of(stream);
+    let argv = qoop_detect::resume_argv_with(&exited.program, session, launch.as_ref())
+        .ok_or_else(|| {
+            format!(
+                "tab {stream}: no conversation of {} to resume",
+                exited.program
+            )
+        })?;
     if let Some(session) = session {
         into.terminals.set_session(
             stream,
@@ -11091,6 +11104,7 @@ async fn hand_over(into: &Restore, exe: &Path, streams: &[u32]) -> Result<Handed
             agent: paused.agent,
             session: handle.session.clone(),
             session_said: handle.session_said.clone(),
+            exited: into.agents.exited_of(stream),
         });
         kept.push(master);
     }
@@ -15228,6 +15242,7 @@ mod adoption_tests {
             agent: None,
             session: None,
             session_said: None,
+            exited: None,
         }
     }
 

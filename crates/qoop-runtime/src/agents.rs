@@ -151,6 +151,10 @@ pub struct AgentCarry {
     pub seen: Option<String>,
     pub screen_rule: Option<String>,
     pub screen_manifest: Option<String>,
+    /// What the agent was launched with, which a resume after a kill types again. Absent
+    /// from a daemon that predates it.
+    #[serde(default)]
+    pub launch: Option<qoop_detect::Launch>,
 }
 
 /// How long after a foreground change the weak idle fallback stays quiet: ADR-008's
@@ -278,6 +282,9 @@ pub struct AgentRegistry {
     /// The agent each terminal lost to a kill (`exited` of its row), until an agent is there
     /// again or the tab closes. Memory only: a live restart forgets it.
     exited: Mutex<BTreeMap<u32, Exited>>,
+    /// What the agent last seen in each terminal was launched with, kept past its end (a
+    /// resume types it again) and past a sleep, and dropped when the tab closes for good.
+    launch: Mutex<BTreeMap<u32, qoop_detect::Launch>>,
     /// The terminals that hold an open task, read from the store at start and after every task
     /// write: a plain shell, or qass's tab, never makes a board read again.
     task_terminals: Mutex<BTreeSet<u32>>,
@@ -772,9 +779,12 @@ impl AgentRegistry {
         *self.parked.lock().unwrap() = parked;
     }
 
-    /// A terminal closed for good is parked no more: its id may be handed out again.
+    /// A terminal closed for good is parked no more: its id may be handed out again. Nor does
+    /// its agent's launch stay: every path that closes a tab for good, a sleeping one
+    /// included, comes through here, and a sleep (`forget`) never does.
     pub fn drop_parked(&self, stream: u32) {
         self.parked.lock().unwrap().remove(&stream);
+        self.launch.lock().unwrap().remove(&stream);
     }
 
     /// The parks answers took back since the last ask, for the store.
@@ -865,6 +875,49 @@ impl AgentRegistry {
         }
     }
 
+    /// The one place an agent process is identified, shared by every site that mints an
+    /// identity (a new leader, a wrapper looked at again, an exec): when the answer is an
+    /// agent, what it was launched with replaces what was held, or clears it when this
+    /// launch has nothing to repeat. A shell or another reading leaves it, since the agent
+    /// that just ended is the one a resume is typed for.
+    fn read_identity(&self, stream: u32, pid: Pid, generation: GenerationId) -> AgentIdentity {
+        let (identity, read) = identity_of(pid, generation);
+        self.note_launch(stream, &identity, read);
+        identity
+    }
+
+    /// Hold what a reading of an agent found. A reading that failed keeps what is held,
+    /// unless that was another program's.
+    fn note_launch(&self, stream: u32, identity: &AgentIdentity, read: LaunchRead) {
+        let AgentIdentity::Known {
+            program,
+            agent: true,
+            ..
+        } = identity
+        else {
+            return;
+        };
+        let mut held = self.launch.lock().unwrap();
+        match read {
+            Some(Some(launch)) => {
+                held.insert(stream, launch);
+            }
+            Some(None) => {
+                held.remove(&stream);
+            }
+            None => {
+                if held.get(&stream).is_some_and(|l| l.program != *program) {
+                    held.remove(&stream);
+                }
+            }
+        }
+    }
+
+    /// What the agent in `stream` was launched with, for the line that resumes it.
+    pub fn launch_of(&self, stream: u32) -> Option<qoop_detect::Launch> {
+        self.launch.lock().unwrap().get(&stream).cloned()
+    }
+
     /// The agent `stream` lost to a kill, if it did and it is not a day old: a shell that has
     /// run other things since is not one to type a resume line into.
     pub fn exited_of(&self, stream: u32) -> Option<Exited> {
@@ -929,7 +982,7 @@ fn subagents(agent: &TerminalAgent) -> usize {
 /// An agent that was killed in its live tab: its program, its conversation (the store forgets
 /// the id once the agent has left), when (unix seconds), and how many background jobs it had,
 /// which the resumed agent is told it lost.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Exited {
     pub program: String,
     pub session: Option<String>,
@@ -1093,6 +1146,7 @@ impl AgentRegistry {
             tokens: Mutex::new(BTreeMap::new()),
             lost_background: Mutex::new(BTreeMap::new()),
             exited: Mutex::new(BTreeMap::new()),
+            launch: Mutex::new(BTreeMap::new()),
             task_terminals: Mutex::new(BTreeSet::new()),
             tasks_due: Arc::new(AtomicBool::new(false)),
             by_pid: Mutex::new(HashMap::new()),
@@ -1234,6 +1288,7 @@ impl AgentRegistry {
             seen: self.seen.lock().unwrap().get(&stream).cloned(),
             screen_rule: agent.screen_rule.clone(),
             screen_manifest: agent.screen_manifest.clone(),
+            launch: self.launch.lock().unwrap().get(&stream).cloned(),
         })
     }
 
@@ -1268,6 +1323,21 @@ impl AgentRegistry {
         }
         agent.screen_rule = carry.screen_rule;
         agent.screen_manifest = carry.screen_manifest;
+        // A record from a daemon that predates the launch has none: the agent is still the
+        // same process, so it is read once now, as at its start.
+        match carry.launch {
+            Some(launch) => {
+                self.launch.lock().unwrap().insert(stream, launch);
+            }
+            None => {
+                if let Some(pid) = carry.leader
+                    && matches!(agent.identity, AgentIdentity::Known { agent: true, .. })
+                {
+                    let (fresh, read) = identity_of(Pid(pid), carry.generation);
+                    self.note_launch(stream, &fresh, read);
+                }
+            }
+        }
         agent.born = None;
         if let Some(pid) = carry.leader.map(Pid)
             && matches!(self.watch.watch(pid), Ok(true))
@@ -1809,7 +1879,7 @@ impl AgentRegistry {
             // generation of every terminal running a wrapper several times a second, and a
             // generation is how everything else knows something actually changed.
             let current = agent.identity.generation().unwrap_or(GenerationId::FIRST);
-            let program = match identity_of(pid, current) {
+            let program = match self.read_identity(stream, pid, current) {
                 AgentIdentity::Known {
                     program,
                     agent: true,
@@ -1868,7 +1938,7 @@ impl AgentRegistry {
                 self.by_pid.lock().unwrap().insert(pid.0, stream);
                 // A pid that is already gone is not watched and is not an identity.
                 match self.watch.watch(pid) {
-                    Ok(true) => identity_of(pid, generation),
+                    Ok(true) => self.read_identity(stream, pid, generation),
                     _ => AgentIdentity::None,
                 }
             }
@@ -1936,7 +2006,7 @@ impl AgentRegistry {
             } else {
                 // The same pid, a different program. This is the case a pid keyed identity
                 // gets wrong, and it is the common one: a shell that becomes an agent.
-                agent.identity = identity_of(pid, generation);
+                agent.identity = self.read_identity(stream, pid, generation);
             }
             changed.push(stream);
         }
@@ -2418,17 +2488,39 @@ fn harness_text(label: &str) -> bool {
     name.contains(['-', '_']) && matches!(after, Some('>' | ' '))
 }
 
-fn identity_of(pid: Pid, generation: GenerationId) -> AgentIdentity {
+/// What an agent process was started with, as its manifest says a resume repeats it: read
+/// from its argv and the environment it was started with.
+fn launch_of_process(program: &str, pid: Pid, argv: &[String]) -> LaunchRead {
+    // An empty argv is a process that could not be read (gone, or not ours), not one that
+    // was started with nothing: what is held of it stays.
+    if argv.is_empty() {
+        return None;
+    }
+    Some(qoop_detect::launch_of(program, argv, |name| {
+        qoop_pty::sys::env_of(pid, name)
+    }))
+}
+
+/// What reading a process for its launch found: `None` when it could not be read, and
+/// `Some(None)` when it was read and there is nothing a resume repeats.
+type LaunchRead = Option<Option<qoop_detect::Launch>>;
+
+/// What runs in a terminal whose foreground leader is `pid`, and what the agent in it was
+/// launched with when one is (the leader, or a member of its group behind a wrapper).
+fn identity_of(pid: Pid, generation: GenerationId) -> (AgentIdentity, LaunchRead) {
     // The leader of the foreground group first, since it is the process a person started
     // and the answer in every ordinary case.
     let leader = match qoop_pty::sys::program_of(pid) {
-        None => return AgentIdentity::None,
+        None => return (AgentIdentity::None, None),
         Some(path) => match boundary_for(&path) {
             Some(boundary) => {
-                return AgentIdentity::Unavailable {
-                    boundary,
-                    generation,
-                };
+                return (
+                    AgentIdentity::Unavailable {
+                        boundary,
+                        generation,
+                    },
+                    None,
+                );
             }
             None => {
                 // The name a person would say, not the executable that happens to be
@@ -2436,10 +2528,16 @@ fn identity_of(pid: Pid, generation: GenerationId) -> AgentIdentity {
                 // /path/cli.js`, and an index that says `node` has told nobody anything.
                 // `qoop_domain::program` decides; the argv is only fetched here.
                 let argv = qoop_pty::sys::argv_of(pid);
-                qoop_domain::program::identify(&path, &argv)
+                let program = qoop_domain::program::identify(&path, &argv);
+                let launch = program
+                    .agent
+                    .then(|| launch_of_process(&program.name, pid, &argv))
+                    .flatten();
+                (program, launch)
             }
         },
     };
+    let (leader, leader_launch) = leader;
     // An agent started through a wrapper is not the leader: the wrapper is. Both are in the
     // foreground group, because starting one job puts the whole job in one group, so the
     // agent is in there somewhere. Measured on a real machine: opencode launched through a
@@ -2461,22 +2559,32 @@ fn identity_of(pid: Pid, generation: GenerationId) -> AgentIdentity {
                 }
                 let argv = qoop_pty::sys::argv_of(member);
                 let program = qoop_domain::program::identify(&path, &argv);
-                program.agent.then_some(program)
+                program.agent.then(|| {
+                    let launch = launch_of_process(&program.name, member, &argv);
+                    (program, launch)
+                })
             })
             .next()
         {
-            return AgentIdentity::Known {
-                program: found.name,
-                generation,
-                agent: true,
-            };
+            let (found, launch) = found;
+            return (
+                AgentIdentity::Known {
+                    program: found.name,
+                    generation,
+                    agent: true,
+                },
+                launch,
+            );
         }
     }
-    AgentIdentity::Known {
-        program: leader.name,
-        generation,
-        agent: leader.agent,
-    }
+    (
+        AgentIdentity::Known {
+            program: leader.name,
+            generation,
+            agent: leader.agent,
+        },
+        leader_launch,
+    )
 }
 
 /// The token a terminal's child is launched with.
@@ -2706,6 +2814,144 @@ mod tests {
             new.agent(7).unwrap().capability.generation,
             before.capability.generation
         );
+    }
+
+    /// What an agent was launched with travels with it, survives a sleep (`forget` runs for a
+    /// tab that sleeps), and goes only when the tab closes for good. A record from a daemon
+    /// that predates it reads as none.
+    #[test]
+    fn a_launch_travels_with_the_agent_and_outlives_a_forget() {
+        let launch = qoop_detect::Launch {
+            program: "claude".into(),
+            flags: vec!["--dangerously-skip-permissions".into()],
+            env: vec![("CLAUDE_CONFIG_DIR".into(), "/acct".into())],
+        };
+        let old = registry();
+        old.register(7, TerminalId::new("7"), mint_token(7));
+        let mut carry = old.export(7).expect("a record");
+        assert_eq!(carry.launch, None);
+        let mut wire = serde_json::to_value(&carry).expect("serialises");
+        wire.as_object_mut().unwrap().remove("launch");
+        let older: AgentCarry = serde_json::from_value(wire).expect("a record without it");
+        assert_eq!(older.launch, None);
+
+        carry.launch = Some(launch.clone());
+        let wire = serde_json::to_string(&carry).expect("serialises");
+        let carry: AgentCarry = serde_json::from_str(&wire).expect("reads back");
+        let new = registry();
+        new.register(7, TerminalId::new("7"), mint_token(7));
+        new.adopt(7, carry);
+        assert_eq!(new.launch_of(7), Some(launch.clone()));
+        assert_eq!(new.export(7).unwrap().launch, Some(launch.clone()));
+
+        new.forget(7);
+        assert_eq!(new.launch_of(7), Some(launch), "a sleeping tab keeps it");
+        // Every path that closes a tab for good, a sleeping one too, drops the park.
+        new.drop_parked(7);
+        assert_eq!(new.launch_of(7), None);
+    }
+
+    /// A reading that failed leaves what is held, unless it was another program's; a reading
+    /// that found nothing to repeat clears it; a shell says nothing about the agent.
+    #[test]
+    fn a_failed_reading_keeps_the_launch_that_is_held() {
+        let held = || qoop_detect::Launch {
+            program: "claude".into(),
+            flags: vec!["--dangerously-skip-permissions".into()],
+            env: vec![],
+        };
+        let known = |program: &str, agent: bool| AgentIdentity::Known {
+            program: program.into(),
+            generation: GenerationId::FIRST,
+            agent,
+        };
+        let r = registry();
+        r.note_launch(1, &known("claude", true), Some(Some(held())));
+        r.note_launch(1, &known("claude", true), None);
+        assert_eq!(r.launch_of(1), Some(held()), "an unreadable process");
+        r.note_launch(1, &known("zsh", false), Some(None));
+        assert_eq!(r.launch_of(1), Some(held()), "a shell is not the agent");
+        r.note_launch(1, &known("codex", true), None);
+        assert_eq!(r.launch_of(1), None, "another program's launch goes");
+        r.note_launch(1, &known("claude", true), Some(Some(held())));
+        r.note_launch(1, &known("claude", true), Some(None));
+        assert_eq!(r.launch_of(1), None, "read, and nothing to repeat");
+    }
+
+    /// An agent adopted from a daemon that predates the launch is read once on adoption, so a
+    /// later kill still resumes it with its flag and account folder.
+    #[test]
+    fn an_adopted_agent_without_a_carried_launch_is_read_once() {
+        let held = tempfile::tempdir().expect("a folder");
+        // Compiled, not a shell script: another process cannot read the environment of one
+        // running a system binary (`/bin/sh`).
+        let source = held.path().join("agent.rs");
+        std::fs::write(
+            &source,
+            "fn main() { std::thread::sleep(std::time::Duration::from_secs(30)); }\n",
+        )
+        .expect("source");
+        let script = held.path().join("claude");
+        let built = std::process::Command::new("rustc")
+            .arg(&source)
+            .arg("-o")
+            .arg(&script)
+            .output()
+            .expect("run rustc");
+        assert!(
+            built.status.success(),
+            "{}",
+            String::from_utf8_lossy(&built.stderr)
+        );
+        let mut child = std::process::Command::new(&script)
+            .arg("--dangerously-skip-permissions")
+            .env("CLAUDE_CONFIG_DIR", held.path())
+            .spawn()
+            .expect("a stand-in agent");
+        let pid = Pid(child.id() as i32);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !qoop_pty::sys::argv_of(pid)
+            .iter()
+            .any(|a| a == "--dangerously-skip-permissions")
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let old = registry();
+        old.register(9, TerminalId::new("9"), mint_token(9));
+        let mut carry = old.export(9).expect("a record");
+        carry.identity = AgentIdentity::Known {
+            program: "claude".into(),
+            generation: GenerationId::FIRST,
+            agent: true,
+        };
+        carry.leader = Some(pid.0);
+        assert_eq!(carry.launch, None);
+        let new = registry();
+        new.register(9, TerminalId::new("9"), mint_token(9));
+        new.adopt(9, carry.clone());
+        let read = new.launch_of(9);
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(
+            read,
+            Some(qoop_detect::Launch {
+                program: "claude".into(),
+                flags: vec!["--dangerously-skip-permissions".into()],
+                env: vec![(
+                    "CLAUDE_CONFIG_DIR".into(),
+                    held.path().display().to_string()
+                )],
+            })
+        );
+
+        // A leader that cannot be read leaves nothing, and an adoption of a shell reads none.
+        let gone = registry();
+        gone.register(9, TerminalId::new("9"), mint_token(9));
+        carry.leader = Some(i32::MAX);
+        gone.adopt(9, carry);
+        assert_eq!(gone.launch_of(9), None);
     }
 
     /// A stranger's program sharing an agent's name is read by the generic rules: the

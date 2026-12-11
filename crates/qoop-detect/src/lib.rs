@@ -26,7 +26,7 @@ use std::fmt;
 use std::sync::{OnceLock, RwLock};
 
 use regex::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use qoop_domain::AgentRuntimeState;
 
@@ -66,12 +66,99 @@ pub struct Resume {
     /// Carry on the newest conversation in the directory, for when no id was ever learnt.
     /// Empty when the agent cannot do that either, and then a restored tab is just a shell.
     pub latest: Vec<String>,
+    /// The flags of the agent's own launch that a resume types again (an exact match, no
+    /// value): the permission flags. Everything else the agent was started with is dropped,
+    /// so a token in a `--settings` or a prompt is never copied.
+    pub keep: Vec<String>,
+    /// The environment variables of the agent's launch that a resume types again, such as
+    /// the folder an account switcher points the agent at.
+    pub keep_env: Vec<String>,
+}
+
+/// What an agent was started with that a resume has to start it with again, read from the
+/// running process and cut down to what its manifest's `[resume]` table lists. Never the
+/// whole argv or environment.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Launch {
+    /// The agent this was read from: a launch is never applied to another program.
+    pub program: String,
+    pub flags: Vec<String>,
+    pub env: Vec<(String, String)>,
+}
+
+/// A value of a kept variable is typed into a shell, and is a folder: absolute and made of
+/// printable characters only, none of them a replacement character (a name that was not
+/// text, which the lossy read of the process table turned into one).
+fn env_value_ok(value: &str) -> bool {
+    value.starts_with('/') && !value.chars().any(|c| c.is_control() || c == '\u{FFFD}')
 }
 
 /// What `{session}` is replaced with.
 const SESSION_PLACEHOLDER: &str = "{session}";
 
 impl Resume {
+    /// The flags and variables of `argv` and the environment this table keeps. `None` when
+    /// there is nothing to keep, and when the process is a print run (`-p`), which is no
+    /// conversation a tab holds. The scan ends at a bare `--`: what follows is a prompt.
+    fn launch_of(
+        &self,
+        program: &str,
+        argv: &[String],
+        env: impl Fn(&str) -> Option<String>,
+    ) -> Option<Launch> {
+        let mut flags: Vec<String> = Vec::new();
+        for arg in argv.iter().take_while(|a| *a != "--") {
+            if arg == "-p" || arg == "--print" {
+                return None;
+            }
+            if self.keep.contains(arg) && !flags.contains(arg) {
+                flags.push(arg.clone());
+            }
+        }
+        let env: Vec<(String, String)> = self
+            .keep_env
+            .iter()
+            .filter_map(|name| Some((name.clone(), env(name)?)))
+            .filter(|(_, value)| env_value_ok(value))
+            .collect();
+        (!flags.is_empty() || !env.is_empty()).then(|| Launch {
+            program: program.to_string(),
+            flags,
+            env,
+        })
+    }
+
+    /// The resume line, started as `launch` started the agent: its flags after the line, its
+    /// variables in front through `env`. Only what this table keeps is typed, whatever
+    /// `launch` says, since a launch also comes from a file a daemon handed over.
+    fn argv_with(&self, session: Option<&str>, launch: &Launch) -> Option<Vec<String>> {
+        let mut argv = self.argv(session)?;
+        for flag in launch.flags.iter().filter(|f| self.keep.contains(f)) {
+            if !argv.contains(flag) {
+                argv.push(flag.clone());
+            }
+        }
+        // The folder has to be there still: an account switcher's session folder that was
+        // deleted since would start the agent logged out, so the plain line is typed.
+        let env: Vec<String> = launch
+            .env
+            .iter()
+            .filter(|(name, value)| {
+                self.keep_env.contains(name)
+                    && env_value_ok(value)
+                    && std::path::Path::new(value).is_dir()
+            })
+            .map(|(name, value)| format!("{name}={value}"))
+            .collect();
+        if env.is_empty() {
+            return Some(argv);
+        }
+        let mut with = vec!["env".to_string()];
+        with.extend(env);
+        with.extend(argv);
+        Some(with)
+    }
+
     /// The command line to run, given what is known about the conversation.
     ///
     /// An id is used when the agent can take one and one was learnt. Otherwise the newest
@@ -321,6 +408,10 @@ struct RawResume {
     session: Vec<String>,
     #[serde(default)]
     latest: Vec<String>,
+    #[serde(default)]
+    keep: Vec<String>,
+    #[serde(default)]
+    keep_env: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -432,9 +523,22 @@ fn compile_resume(id: &str, raw: RawResume) -> Result<Resume, ManifestError> {
             return Err(bad("has an empty argument, which no agent takes"));
         }
     }
+    if raw.keep.iter().any(|f| !f.starts_with('-') || f == "--") {
+        return Err(bad("has a keep entry that is not a flag"));
+    }
+    let name_ok = |n: &String| {
+        !n.is_empty()
+            && n.chars()
+                .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+    };
+    if !raw.keep_env.iter().all(name_ok) {
+        return Err(bad("has a keep_env entry that is not a variable name"));
+    }
     Ok(Resume {
         session: raw.session,
         latest: raw.latest,
+        keep: raw.keep,
+        keep_env: raw.keep_env,
     })
 }
 
@@ -445,6 +549,33 @@ fn compile_resume(id: &str, raw: RawResume) -> Result<Resume, ManifestError> {
 /// is a file the person edits rather than a release they wait for.
 pub fn resume_argv(program: &str, session: Option<&str>) -> Option<Vec<String>> {
     for_program(program)?.resume()?.argv(session)
+}
+
+/// What `program` was started with that its manifest says a resume repeats, from the argv
+/// and environment of its running process. `None` when there is none.
+pub fn launch_of(
+    program: &str,
+    argv: &[String],
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<Launch> {
+    for_program(program)?
+        .resume()?
+        .launch_of(program, argv, env)
+}
+
+/// [`resume_argv`], started the way `launch` started the agent. A launch of another program
+/// is not applied.
+pub fn resume_argv_with(
+    program: &str,
+    session: Option<&str>,
+    launch: Option<&Launch>,
+) -> Option<Vec<String>> {
+    let manifest = for_program(program)?;
+    let resume = manifest.resume()?;
+    match launch.filter(|l| l.program == program) {
+        Some(launch) => resume.argv_with(session, launch),
+        None => resume.argv(session),
+    }
 }
 
 /// Whether a program can be resumed into a named conversation, not only the latest one.
@@ -2491,5 +2622,167 @@ mod against_a_real_screen {
         assert_eq!(keys(&stuck, &retry, false).as_deref(), Some(&b"\r"[..]));
         // Only a setup gate answers: a rule without an accept has none.
         assert!(rules_for("claude").is_some_and(|m| m.accept_of("first_run_dialog").is_none()));
+    }
+
+    fn words(argv: &[&str]) -> Vec<String> {
+        argv.iter().map(|a| a.to_string()).collect()
+    }
+
+    fn env_of<'a>(pairs: &'a [(&'a str, &'a str)]) -> impl Fn(&str) -> Option<String> + 'a {
+        move |name| {
+            pairs
+                .iter()
+                .find(|(k, _)| *k == name)
+                .map(|(_, v)| v.to_string())
+        }
+    }
+
+    #[test]
+    fn a_launch_keeps_only_the_flags_and_the_env_the_manifest_lists() {
+        let argv = words(&[
+            "/x/fnm/bin/claude",
+            "--dangerously-skip-permissions",
+            "--model",
+            "opus",
+            "--dangerously-skip-permissions",
+            "--resume",
+            "abc",
+            "--settings",
+            "{\"apiKeyHelper\":\"s3cret\"}",
+            "do the thing",
+        ]);
+        let env = [
+            ("CLAUDE_CONFIG_DIR", "/Users/x/.claude-swap/session-2"),
+            ("ANTHROPIC_API_KEY", "sk-secret"),
+        ];
+        let launch = launch_of("claude", &argv, env_of(&env)).expect("a launch");
+        assert_eq!(launch.program, "claude");
+        assert_eq!(launch.flags, words(&["--dangerously-skip-permissions"]));
+        assert_eq!(
+            launch.env,
+            vec![(
+                "CLAUDE_CONFIG_DIR".to_string(),
+                "/Users/x/.claude-swap/session-2".to_string()
+            )]
+        );
+        let all = format!("{launch:?}");
+        assert!(
+            !all.contains("s3cret") && !all.contains("sk-secret"),
+            "{all}"
+        );
+    }
+
+    #[test]
+    fn a_launch_stops_at_a_bare_double_dash_and_skips_a_print_run() {
+        let after = words(&["claude", "--", "--dangerously-skip-permissions"]);
+        assert_eq!(launch_of("claude", &after, env_of(&[])), None);
+        for print in ["-p", "--print"] {
+            let argv = words(&["claude", "--dangerously-skip-permissions", print, "hi"]);
+            assert_eq!(launch_of("claude", &argv, env_of(&[])), None, "{print}");
+        }
+        // Nothing to carry is no launch, and an agent with no list never has one.
+        assert_eq!(launch_of("claude", &words(&["claude"]), env_of(&[])), None);
+        let argv = words(&["codex", "--dangerously-skip-permissions"]);
+        assert_eq!(launch_of("codex", &argv, env_of(&[])), None);
+    }
+
+    #[test]
+    fn a_config_dir_is_kept_only_when_absolute_and_clean() {
+        for bad in ["relative/dir", "/tmp/a\nb", "/tmp/a\u{1b}[2J", ""] {
+            let env = [("CLAUDE_CONFIG_DIR", bad)];
+            assert_eq!(
+                launch_of("claude", &words(&["claude"]), env_of(&env)),
+                None,
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_config_dir_that_is_gone_or_not_text_is_not_typed() {
+        let held = tempfile::tempdir().expect("a folder");
+        let there = held.path().display().to_string();
+        let launch = |dir: &str| Launch {
+            program: "claude".into(),
+            flags: words(&["--dangerously-skip-permissions"]),
+            env: vec![("CLAUDE_CONFIG_DIR".into(), dir.to_string())],
+        };
+        let plain_with_flag = resume_argv_with(
+            "claude",
+            Some("id-1"),
+            Some(&Launch {
+                env: vec![],
+                ..launch(&there)
+            }),
+        );
+        let gone = held.path().join("deleted-session").display().to_string();
+        assert_eq!(
+            resume_argv_with("claude", Some("id-1"), Some(&launch(&gone))),
+            plain_with_flag,
+            "a deleted folder is skipped and the plain line, flag included, is typed"
+        );
+        let not_text = format!("{there}/\u{FFFD}");
+        assert_eq!(
+            resume_argv_with("claude", Some("id-1"), Some(&launch(&not_text))),
+            plain_with_flag
+        );
+        let kept = resume_argv_with("claude", Some("id-1"), Some(&launch(&there))).expect("a line");
+        assert_eq!(
+            kept[..2],
+            words(&["env", &format!("CLAUDE_CONFIG_DIR={there}")])[..]
+        );
+    }
+
+    #[test]
+    fn a_resume_line_carries_the_launch_and_ignores_another_programs() {
+        let held = tempfile::tempdir().expect("a folder");
+        let dir = held.path().display().to_string();
+        let config = format!("CLAUDE_CONFIG_DIR={dir}");
+        let launch = Launch {
+            program: "claude".into(),
+            flags: words(&["--dangerously-skip-permissions"]),
+            env: vec![("CLAUDE_CONFIG_DIR".into(), dir)],
+        };
+        assert_eq!(
+            resume_argv_with("claude", Some("id-1"), Some(&launch)),
+            Some(words(&[
+                "env",
+                &config,
+                "claude",
+                "--resume",
+                "id-1",
+                "--dangerously-skip-permissions",
+            ]))
+        );
+        assert_eq!(
+            resume_argv_with("claude", None, Some(&launch)),
+            Some(words(&[
+                "env",
+                &config,
+                "claude",
+                "--continue",
+                "--dangerously-skip-permissions",
+            ]))
+        );
+        let other = Launch {
+            program: "codex".into(),
+            ..launch.clone()
+        };
+        let plain = resume_argv("claude", Some("id-1"));
+        assert_eq!(
+            resume_argv_with("claude", Some("id-1"), Some(&other)),
+            plain
+        );
+        assert_eq!(resume_argv_with("claude", Some("id-1"), None), plain);
+        // A flag the manifest does not list is never typed, whatever a carried launch says.
+        let forged = Launch {
+            flags: words(&["--settings", "{}"]),
+            env: vec![("ANTHROPIC_API_KEY".into(), "k".into())],
+            ..launch
+        };
+        assert_eq!(
+            resume_argv_with("claude", Some("id-1"), Some(&forged)),
+            plain
+        );
     }
 }

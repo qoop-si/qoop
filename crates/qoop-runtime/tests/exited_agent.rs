@@ -35,6 +35,11 @@ impl Env {
     fn seen(&self) -> PathBuf {
         self.dir.path().join("seen")
     }
+
+    /// The `CLAUDE_CONFIG_DIR` and the `ANTHROPIC_API_KEY` that run of `claude` was given.
+    fn seen_env(&self) -> PathBuf {
+        self.dir.path().join("seen-env")
+    }
 }
 
 /// The environment every daemon of this binary inherits, written once: the tests run side by
@@ -51,7 +56,8 @@ fn env() -> &'static Env {
         std::fs::write(
             &source,
             r#"fn main() {
-    let mut args = std::env::args().skip(1);
+    // Flags are the launch's, not this program's: only the positionals are read.
+    let mut args = std::env::args().skip(1).filter(|a| !a.starts_with("--"));
     std::fs::write(args.next().unwrap(), std::process::id().to_string()).unwrap();
     println!("> ready");
     let secs: u64 = args.next().unwrap().parse().unwrap();
@@ -78,7 +84,8 @@ fn env() -> &'static Env {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" \"${{ANTHROPIC_API_KEY-unset}}\" > '{}'\nprintf '%s\\n' \"$@\" > '{}'\n",
+                root.join("seen-env").display(),
                 root.join("seen").display()
             ),
         )
@@ -126,15 +133,22 @@ fn is_claude(d: &TestDaemon, tab: u32) -> bool {
 
 /// Starts the stand in, typed as a person would (`person`), or sent the way a restore types a
 /// resume line, which the daemon does not count as typing (every wire client's input does).
-/// Answers its pid.
-async fn start_agent(d: &TestDaemon, person: bool, secs: u64) -> (TestClient, u32, i32) {
+/// Answers its pid. `assign` is shell assignments before the command (its environment) and
+/// `flags` the flags after it, which is how a launch gets what a resume has to repeat.
+async fn start_agent(
+    d: &TestDaemon,
+    person: bool,
+    secs: u64,
+    assign: &str,
+    flags: &str,
+) -> (TestClient, u32, i32) {
     let env = env();
     let mut c = d.attach("exited").await;
     let tab = d.terminals().streams()[0];
     assert!(c.wait_for_text("t>", PATIENCE).await, "no prompt");
     let pid_file = env.dir.path().join(format!("pid-{tab}-{person}-{secs}"));
     let line = format!(
-        "'{}' '{}' {secs}\n",
+        "{assign} '{}' {flags} '{}' {secs}\n",
         env.stand_in().display(),
         pid_file.display()
     );
@@ -224,9 +238,21 @@ fn kill(pid: i32) {
 /// the awake tab types the agent's own resume line.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
+    let _seen = SEEN.lock().await;
+    let _ = std::fs::remove_file(env().seen());
     let d = daemon().await;
     let env = env();
-    let (mut c, tab, pid) = start_agent(&d, false, 60).await;
+    // Started with a permission flag, a config folder of its own, a secret in its environment
+    // and a flag a resume must not repeat: the line that resumes it repeats the first two only.
+    let account = env.dir.path().join("account-2");
+    // It has to exist at the resume: a folder that was deleted since is not typed.
+    std::fs::create_dir_all(&account).expect("the account's folder");
+    let assign = format!(
+        "CLAUDE_CONFIG_DIR='{}' ANTHROPIC_API_KEY=sk-secret",
+        account.display()
+    );
+    let flags = "--dangerously-skip-permissions --chrome --dangerously-skip-permissions";
+    let (mut c, tab, pid) = start_agent(&d, false, 60, &assign, flags).await;
     report_session(&d, &mut c, tab).await;
     assert!(exited(&mut c, tab).await.is_null(), "exited while it ran");
 
@@ -254,7 +280,16 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let args = std::fs::read_to_string(env.seen()).expect("claude was never run");
-    assert_eq!(args.lines().collect::<Vec<_>>(), ["--resume", SESSION]);
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        ["--resume", SESSION, "--dangerously-skip-permissions"]
+    );
+    let given = std::fs::read_to_string(env.seen_env()).expect("the environment it ran in");
+    assert_eq!(
+        given.lines().collect::<Vec<_>>(),
+        [account.display().to_string().as_str(), "unset"],
+        "the account's folder is repeated and the secret is not"
+    );
     // A second wake does not type the line again: refused while the agent is still starting,
     // and nothing to do once it is back (the stand in is seen as the agent by then).
     let again = c
@@ -277,11 +312,108 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
     );
 }
 
+/// Held by the tests that read what the `claude` a resume runs recorded: one file for all.
+static SEEN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A tab put to sleep and woken inside one daemon starts its agent as it was started: the
+/// registry still holds the launch when the wake types the line.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sleep_and_wake_start_the_agent_with_its_permission_flag() {
+    let _seen = SEEN.lock().await;
+    let d = daemon().await;
+    let env = env();
+    let (mut c, tab, _pid) =
+        start_agent(&d, false, 60, "", "--dangerously-skip-permissions --chrome").await;
+    report_session(&d, &mut c, tab).await;
+    let token = d
+        .terminals()
+        .get(tab)
+        .expect("the tab")
+        .token
+        .as_str()
+        .to_string();
+    let idle = c
+        .control(
+            &ControlRequest::ReportAgentState {
+                from: None,
+                id: "idle".into(),
+                terminal: tab,
+                token,
+                state: "idle".into(),
+                visible_blocker: false,
+                visible_idle: true,
+                visible_working: false,
+                clock: 0,
+                session: None,
+                event: None,
+                label: None,
+                said: None,
+            },
+            PATIENCE,
+        )
+        .await;
+    assert!(
+        matches!(idle, Some(ControlResponse::AgentStateReported { .. })),
+        "{idle:?}"
+    );
+    let space = d.workspace();
+    let deadline = Instant::now() + PATIENCE;
+    let asleep = loop {
+        let answer = c
+            .control(
+                &ControlRequest::SleepWorkspace {
+                    id: "sleep".into(),
+                    workspace: space,
+                    terminal: Some(tab),
+                },
+                PATIENCE,
+            )
+            .await;
+        let starting = matches!(&answer, Some(ControlResponse::Failed { reason, .. })
+            if reason.contains("starting") || reason.contains("not been read"));
+        if !starting || Instant::now() > deadline {
+            break answer;
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    };
+    assert!(
+        matches!(asleep, Some(ControlResponse::WorkspaceAsleep { .. })),
+        "the tab did not sleep: {asleep:?}"
+    );
+    let _ = std::fs::remove_file(env.seen());
+    let woken = c
+        .control(
+            &ControlRequest::WakeWorkspace {
+                id: "wake".into(),
+                workspace: Some(space),
+                terminal: Some(tab),
+            },
+            PATIENCE,
+        )
+        .await;
+    assert!(
+        matches!(
+            woken,
+            Some(ControlResponse::WorkspaceAwake { resumed: 1, .. })
+        ),
+        "the wake answered {woken:?}"
+    );
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline && !env.seen().exists() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let args = std::fs::read_to_string(env.seen()).expect("claude was never run");
+    assert_eq!(
+        args.lines().collect::<Vec<_>>(),
+        ["--resume", SESSION, "--dangerously-skip-permissions"]
+    );
+}
+
 /// An agent that ends by itself with status 0 (`/exit`) is not a death.
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_that_ended_cleanly_is_not_marked() {
     let d = daemon().await;
-    let (mut c, tab, _pid) = start_agent(&d, false, 1).await;
+    let (mut c, tab, _pid) = start_agent(&d, false, 1, "", "").await;
     tokio::time::sleep(PAST_GRACE).await;
     assert!(exited(&mut c, tab).await.is_null());
 }
@@ -290,7 +422,7 @@ async fn an_agent_that_ended_cleanly_is_not_marked() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_kill_just_after_typing_is_not_marked() {
     let d = daemon().await;
-    let (mut c, tab, pid) = start_agent(&d, true, 60).await;
+    let (mut c, tab, pid) = start_agent(&d, true, 60, "", "").await;
     kill(pid);
     tokio::time::sleep(PAST_GRACE).await;
     assert!(exited(&mut c, tab).await.is_null());

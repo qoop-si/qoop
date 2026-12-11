@@ -63,9 +63,31 @@ impl Daemon {
         d
     }
 
-    /// Start `qoop daemon` from a copy of this build of its own, still this version.
+    /// A daemon whose tabs run `zsh`, which reports the status of what it ran (a kill is told
+    /// from a quit by it), and whose Claude conversations are kept in a folder of its own
+    /// holding the one transcript `SESSION` names. The binary on disk is its own version, the
+    /// move of `qoop restart`.
+    fn start_with_claude() -> Self {
+        Self::start_installed_with("/bin/zsh", true)
+    }
+
     fn start_installed() -> Self {
+        Self::start_installed_with("/bin/sh", false)
+    }
+
+    /// Start `qoop daemon` from a copy of this build of its own, still this version.
+    fn start_installed_with(shell: &str, claude_config: bool) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
+        let config = dir.path().join("claude-config");
+        if claude_config {
+            let project = config.join("projects/-w");
+            std::fs::create_dir_all(&project).expect("project");
+            std::fs::write(
+                project.join(format!("{SESSION}.jsonl")),
+                "{\"type\":\"user\"}\n",
+            )
+            .expect("transcript");
+        }
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
             .expect("chmod");
         let installed = dir.path().join("installed");
@@ -80,11 +102,24 @@ impl Daemon {
             bin.display(),
             std::env::var("PATH").unwrap_or_default()
         );
-        let child = qoop_testkit::sandboxed(&exe)
+        let mut command = qoop_testkit::sandboxed(&exe);
+        if claude_config {
+            // A home of its own with a quiet `.zshrc`: zsh asks a question without one.
+            let home = dir.path().join("home");
+            std::fs::create_dir_all(&home).expect("home");
+            std::fs::write(home.join(".zshrc"), "PROMPT='t> '\n").expect("zshrc");
+            command
+                .env("CLAUDE_CONFIG_DIR", &config)
+                .env("HOME", &home)
+                .env("skip_global_compinit", "1")
+                .env_remove("ZDOTDIR")
+                .env_remove("QOOP_ZDOTDIR");
+        }
+        let child = command
             .arg("daemon")
             .env("QOOP_RUNTIME_DIR", dir.path())
             .env("XDG_CONFIG_HOME", dir.path().join("config"))
-            .env("SHELL", "/bin/sh")
+            .env("SHELL", shell)
             .env("PATH", path)
             .env_remove("QOOP_SESSION")
             .env_remove("QORO_SESSION")
@@ -801,6 +836,70 @@ fn a_working_agent_goes_through_the_move_as_the_same_agent() {
         "the agent was started again: {screen}"
     );
     assert!(screen.contains("DROID-WORKING"), "{screen}");
+}
+
+/// A killed agent is still marked exited after a live restart, and a wake resumes it with the
+/// permission flag it was started with: the note and the launch both crossed the handover.
+#[test]
+fn a_killed_agent_is_still_exited_after_a_restart_and_wakes_with_its_flag() {
+    let mut d = Daemon::start_with_claude();
+    d.install_program(
+        "claude",
+        &format!(
+            "echo CLAUDE-PID=$$ ARGS \"$@\"\n\
+             '{q}' hook-report --state idle --session-id {SESSION}\n\
+             while read -r l; do :; done\n",
+            q = env!("CARGO_BIN_EXE_qoop"),
+        ),
+    );
+    d.send(1, "claude --dangerously-skip-permissions --chrome");
+    d.wait_for_row(1, "was in a named conversation", |row| {
+        row.program.as_deref() == Some("claude") && row.agent_session.as_deref() == Some(SESSION)
+    });
+    let screen = text(&d.run(&["read", "1"]).stdout);
+    let agent = number_after(&screen, "CLAUDE-PID=").expect("the agent's pid");
+    // A kill is told from a quit by nobody typing for a minute (`DEATH_WINDOW_SECS`), and a
+    // line sent through the socket counts as typing: so the test waits that minute out.
+    std::thread::sleep(Duration::from_secs(62));
+    // SAFETY: the pid of the stand-in this test started, and a valid signal.
+    assert_eq!(unsafe { libc::kill(agent as i32, libc::SIGTERM) }, 0);
+    d.wait_for_row(1, "was marked exited", |row| row.exited.is_some());
+
+    let restarted = d.run(&["restart"]);
+    let log = std::fs::read_to_string(&d.log).unwrap_or_default();
+    assert!(
+        restarted.status.success(),
+        "{}\n{log}",
+        text(&restarted.stderr)
+    );
+    assert_eq!(d.starts(), 2, "the daemon never moved: {log}");
+    assert!(d.running(), "the daemon exited instead of moving: {log}");
+    let row = d
+        .agents()
+        .into_iter()
+        .find(|row| row.terminal == 1)
+        .expect("the tab's row");
+    assert_eq!(
+        row.exited.as_ref().map(|e| e.program.as_str()),
+        Some("claude"),
+        "the note did not cross the move: {row:?}"
+    );
+
+    let woken = d.run(&["wake", "--tab", "1"]);
+    assert!(woken.status.success(), "{}", text(&woken.stderr));
+    d.wait_for_screen(1, &format!("ARGS --resume {SESSION}"));
+    // Exactly the resume line's arguments: the flag once, and nothing else of the launch (not
+    // `--chrome`, which the manifest does not keep).
+    let screen = text(&d.run(&["read", "1"]).stdout);
+    let typed = screen
+        .lines()
+        .filter_map(|line| line.split_once(" ARGS ").map(|(_, args)| args.trim_end()))
+        .next_back()
+        .expect("the resumed agent printed its arguments");
+    assert_eq!(
+        typed,
+        format!("--resume {SESSION} --dangerously-skip-permissions")
+    );
 }
 
 /// The screen is in the tab the moment the move is over, before the program prints another
