@@ -42,7 +42,9 @@
 # - At once, with whatever is held: ->blocked, ->failed, ->closed, a task stage that just
 #   became waiting-human, a first claim of done (:claimed), hands-off->idle, daemon-gone with agents on it, a link down for
 #   QASS_LINKDOWN seconds (60). Everything else is held, one entry per agent, and printed in
-#   one block, so Monitor brings several in one wake.
+#   one block, so Monitor brings several in one wake. A ->blocked line with the seal of its
+#   agent's blocked line said last, and no write from qass since, is the same question still up
+#   (its state flickered): `menu: same seal` in quiet.log, not said (`same_menu`).
 # - Short hold (QASS_SETTLE): a line about work qass started (the newest record in
 #   prompted.log for that terminal comes from qass's own terminal, written by `qoop prompt`,
 #   `qoop send` and on.sh), new, restarted and starting lines, remote agents, and work in
@@ -390,7 +392,7 @@ tag_line() { # line tag
 # A machine's own files: "" is this Mac, any other label a remote.
 snapshot_file() { if [ -z "$1" ]; then echo "$dir/last.json"; else echo "$dir/last-$1.json"; fi; }
 # Quiet: its held lines, "<t> <gen> <short|long|ride|routine|person> <due> <arrival> <line>", and
-# its said lines, "<t> <gen> <state> <stage> <arrival> <stop> <printed> <run>". Not the settle files: an older watcher still
+# its said lines, "<t> <gen> <state> <stage> <arrival> <stop> <printed> <run> <seal>". Not the settle files: an older watcher still
 # running from an older install reads and clears those.
 held_file() { if [ -z "$1" ]; then echo "$dir/held"; else echo "$dir/held-$1"; fi; }
 said_file() { if [ -z "$1" ]; then echo "$dir/said"; else echo "$dir/said-$1"; fi; }
@@ -430,22 +432,24 @@ claims_said() {
 note() { printf '%s %s %s\n' "$(date +%s)" "$1" "$2" >> "$dir/quiet.log" 2>/dev/null || true; }
 
 # A line's parts, in L_LABEL L_T L_G L_FROM L_STATE L_STAGE ("-" with no task) L_STOP ("?" with
-# none). Fails for a line that is not about an agent (daemon-gone, link-down).
+# none) L_SEAL ("-" with no menu). Fails for a line that is not about an agent (daemon-gone,
+# link-down).
 parse_line() {
     local re='^(([A-Za-z0-9_-]+)/)?T([0-9]+) g([^ ]+) [^ ]+ ([a-z-]+)->([a-z]+)'
     local task=' task:[^: ]+:([a-z-]+)(:claimed)?( |$)'
-    local stop=' stop:([^ ]+)'
-    L_LABEL="" L_T="" L_G="" L_FROM="" L_STATE="" L_STAGE="-" L_CLAIMED="" L_STOP="?"
+    local stop=' stop:([^ ]+)' seal=' seal:([0-9]+)'
+    L_LABEL="" L_T="" L_G="" L_FROM="" L_STATE="" L_STAGE="-" L_CLAIMED="" L_STOP="?" L_SEAL="-"
     [[ "$1" =~ $re ]] || return 1
     L_LABEL="${BASH_REMATCH[2]}" L_T="${BASH_REMATCH[3]}" L_G="${BASH_REMATCH[4]}"
     L_FROM="${BASH_REMATCH[5]}" L_STATE="${BASH_REMATCH[6]}"
     if [[ "$1" =~ $task ]]; then L_STAGE="${BASH_REMATCH[1]}" L_CLAIMED="${BASH_REMATCH[2]}"; fi
     if [[ "$1" =~ $stop ]]; then L_STOP="${BASH_REMATCH[1]}"; fi
+    if [[ "$1" =~ $seal ]]; then L_SEAL="${BASH_REMATCH[1]}"; fi
     return 0
 }
 
 # The said line of terminal $2 on machine $1, as "<t> <gen> <state> <stage> <arrival> <stop>
-# <printed> <run>" (an older watcher's has the first five or seven).
+# <printed> <run> <seal>" (an older watcher's has the first five, seven or eight).
 said_of() { grep "^$2 " "$(said_file "$1")" 2>/dev/null | tail -1 || true; }
 
 # Whether a line is said at once (see the top of this file). Run parse_line first.
@@ -618,7 +622,7 @@ said_put() { # line arrival printed
         [ "$L_STOP" = "?" ] || [ "${s_stop:-}" != "$L_STOP" ] || run="${s_run:-0}"
     fi
     { grep -v "^$L_T " "$f" 2>/dev/null || true
-      [ "$L_STATE" = closed ] || echo "$L_T $L_G $L_STATE $L_STAGE${L_CLAIMED} $2 $L_STOP $3 $run"; } > "$f.tmp"
+      [ "$L_STATE" = closed ] || echo "$L_T $L_G $L_STATE $L_STAGE${L_CLAIMED} $2 $L_STOP $3 $run $L_SEAL"; } > "$f.tmp"
     mv "$f.tmp" "$f"
 }
 
@@ -645,6 +649,30 @@ handled_of() { # terminal printed
     echo "$h ${rested:--} $wrote"
 }
 
+# Whether qass wrote to agent $1 (`T<n>`, or `<remote>/T<n>`) at or after unix time $2, by its
+# prompted.log records. A log that cannot be read counts as written.
+wrote_since() { # agent unix
+    [ -e "$dir/prompted.log" ] || return 1
+    [ -r "$dir/prompted.log" ] || return 0
+    tail -n 2000 "$dir/prompted.log" |
+        awk -v t="$1" -v me="$self" -v p="$2" '$3 == t && $2 == me && $1 >= p { f = 1 } END { exit !f }'
+}
+
+# Whether the ->blocked line $1 shows the menu its agent's line said last showed: the same
+# generation and seal, the state said last blocked, and no write from qass to it since. Its state
+# flickered to working and back while that question stayed up (a sub-agent's dialog redraws),
+# so the line tells qass nothing new. A new seal is a new question; a leave that was said (to
+# idle, failed, closed) is no longer blocked there. The seal's limit is `qoop send --seal`'s: a
+# question asked again before the daemon saw its menu go keeps the seal it had.
+same_menu() { # line
+    local s_t s_gen s_state s_stage s_arr s_stop s_printed s_run s_seal _
+    parse_line "$1" && [ "$L_STATE" = blocked ] && [ "$L_SEAL" != - ] || return 1
+    read -r s_t s_gen s_state s_stage s_arr s_stop s_printed s_run s_seal _ <<< "$(said_of "$L_LABEL" "$L_T")"
+    [ "${s_gen:-}" = "$L_G" ] && [ "${s_state:-}" = blocked ] && [ "${s_seal:-}" = "$L_SEAL" ] &&
+        [ -n "${s_printed:-}" ] || return 1
+    ! wrote_since "${L_LABEL:+$L_LABEL/}T$L_T" "$s_printed"
+}
+
 # Whether the held line just parsed is a rest qass already had and handled, so saying it again
 # tells qass nothing: an agent at rest (idle or done, not new, restarted or hands-off) with the
 # generation, state and stage of its line said last, qass at rest since that print (A3's rest
@@ -666,9 +694,7 @@ handled_rest() {
         [ -n "${s_printed:-}" ] || return 1
     read -r _ rested _ <<< "$(handled_of "$L_T" "$s_printed")"
     [ "${rested:--}" != - ] && [ "$rested" -gt "$s_printed" ] || return 1
-    [ ! -e "$dir/prompted.log" ] || { [ -r "$dir/prompted.log" ] && ! tail -n 2000 "$dir/prompted.log" |
-        awk -v t="$who" -v me="$self" -v p="$s_printed" '$3 == t && $2 == me && $1 >= p { f = 1 } END { exit !f }'; } ||
-        return 1
+    ! wrote_since "$who" "$s_printed" || return 1
     n="$(qoop ask ls --json 2>/dev/null | jq -r --arg a "$who" --argjson p "$s_printed" "$cards" 2>/dev/null)" ||
         return 1
     [ "$n" = 0 ] || return 1
@@ -1194,8 +1220,10 @@ follow() {
                 if [ "$quiet" = 1 ]; then
                     l="$(limit_line "$label" "$l")"
                     [ -n "$l" ] || continue
-                    if urgent "$l"; then now_lines="$now_lines$l
-"; elif settle_locked bg_hold "$label" "$l"; then :
+                    if urgent "$l"; then
+                        if same_menu "$l"; then note "menu: same seal" "$l"; else now_lines="$now_lines$l
+"; fi
+                    elif settle_locked bg_hold "$label" "$l"; then :
                     elif routine_quiet && routine "$l"; then quiet_routine "$label" "$l"
                     else quiet_hold "$label" "$l"; fi
                     [ -z "${BG_DROP:-}" ] || settle_locked bg_drop "$label"
