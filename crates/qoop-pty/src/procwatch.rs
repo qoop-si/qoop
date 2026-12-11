@@ -122,6 +122,10 @@ mod imp {
             Ok(true)
         }
 
+        /// The kernel queues an exec as it happens, so there is no recorded program to bring
+        /// up to date (the Linux probe's `resync`).
+        pub fn resync(&self, _pid: Pid) {}
+
         pub fn unwatch(&self, pid: Pid) {
             let ev = libc::kevent {
                 ident: pid.0 as usize,
@@ -277,6 +281,18 @@ mod imp {
             self.watched.lock().unwrap().remove(&pid.0);
         }
 
+        /// Take the program the process runs now as the one it was running, for a caller that
+        /// is about to read what it is and mint a generation for it: the exec that brought it
+        /// there is then not reported a second time by the next `drain`. Nothing for a pid
+        /// that is not watched.
+        pub fn resync(&self, pid: Pid) {
+            if let Some(now) = program(pid.0)
+                && let Some(was) = self.watched.lock().unwrap().get_mut(&pid.0)
+            {
+                *was = now;
+            }
+        }
+
         pub fn drain(&self) -> Vec<ProcEvent> {
             let mut out = Vec::new();
             let mut watched = self.watched.lock().unwrap();
@@ -386,6 +402,29 @@ mod tests {
         }
         let _ = child.wait();
         assert!(saw_exec, "an in place exec was not reported");
+    }
+
+    /// A look that read the program after its exec has seen that exec: the probe does not
+    /// report it again (which would mint a second generation for one program).
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn an_exec_already_looked_at_is_not_reported_again() {
+        let watch = ProcWatch::new().expect("watch");
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "sleep 0.3; exec /bin/sleep 5"])
+            .spawn()
+            .expect("spawn");
+        let pid = Pid(child.id() as i32);
+        assert!(watch.watch(pid).expect("watch"));
+        // Past the exec, which nothing has drained yet.
+        std::thread::sleep(Duration::from_millis(1200));
+        watch.resync(pid);
+        assert!(
+            watch.drain().is_empty(),
+            "the exec was reported after a look"
+        );
+        let _ = child.kill();
+        let _ = child.wait();
     }
 
     /// Start a binary a test just wrote. A fork in another test can hold the write
