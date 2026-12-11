@@ -746,8 +746,8 @@ pub(crate) fn run_focus(terminal: u32) -> std::io::Result<Vec<u32>> {
     })
 }
 
-/// `qoop park [--off]`: the agent in this terminal sets itself aside to answer later, or takes
-/// that back. Run inside its own turn: the row reads working until the turn ends, then parked.
+/// `qoop park [--until WHEN] [--tab TERMINAL] [--off]`: an agent is set aside to answer later, or
+/// taken back. Run inside its own turn: the row reads working until the turn ends, then parked.
 pub(crate) fn run_park(args: &[String]) -> std::io::Result<()> {
     let park = parse_park(&args[2.min(args.len())..])?;
     let (by, token) = crate::task::here();
