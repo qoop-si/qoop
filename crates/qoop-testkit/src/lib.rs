@@ -73,6 +73,25 @@ pub fn place_binary(built: &Path, dest: &Path) {
     assert!(copied.success(), "cp {built:?} {dest:?} failed");
 }
 
+/// Put a program whose text is `text` (a script) at `path`, to be run from there. Written by a
+/// `cp` child from a text file beside it, for the reason `place_binary` gives: a descriptor
+/// this process held open for writing can be inherited by another test thread's fork, and
+/// Linux refuses to run the file until that child execs ("text file busy"). Never a hard link
+/// of the text file: that is the same file, the one this process wrote.
+pub fn write_program(path: &Path, text: &str) {
+    let source = PathBuf::from(format!("{}.text", path.display()));
+    std::fs::write(&source, text).expect("write the program's text");
+    // Gone first: `cp` over a file already there would write into it in place.
+    let _ = std::fs::remove_file(path);
+    let copied = std::process::Command::new("cp")
+        .arg(&source)
+        .arg(path)
+        .status()
+        .expect("run cp");
+    assert!(copied.success(), "cp {source:?} {path:?} failed");
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+}
+
 /// `program` as a test may start it: a home, a temp directory and no `XDG_*` or
 /// `CLAUDE_CONFIG_DIR` of its own, no tab or runtime variables of whoever runs the suite, and
 /// the mark that says it is a test.
