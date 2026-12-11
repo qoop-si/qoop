@@ -47,6 +47,7 @@ case "$*" in
         done < "$STUB/remote-snaps"
         sleep "${REMOTE_HOLD:-1}" ;;
     --version) echo "qoop 1" ;;
+    "ask ls --json") cat "$STUB/remote-asks.json" 2>/dev/null || echo '{"live":[],"ended":[]}' ;;
     *) echo '[]' ;;
 esac
 "#;
@@ -1625,6 +1626,107 @@ fn a_handled_same_rest_stays_quiet_unless_something_changed() {
                     );
                     assert!(w.read("data/held").is_empty(), "{case}");
                     assert_eq!(w.read("data/said"), record, "{case}");
+                }
+            });
+        }
+    });
+}
+
+/// A remote agent's rest qass already had and handled stays quiet when its `again` hold ends, as a
+/// local one does: its said record in `said-ubox`, qass at rest since that print, nothing written
+/// to `ubox/T2` since, no card of it on the remote's list or on this Mac's. A write from qass, a
+/// card on the remote opened since, one of this Mac's about it answered since, a remote list that
+/// cannot be read and qass not yet at rest each say it.
+#[test]
+fn a_handled_remote_rest_stays_quiet_unless_something_changed() {
+    let asks = |card: &str, agent: &str, closed: bool| {
+        let (status, at) = if closed {
+            ("answered", (now() - 600).to_string())
+        } else {
+            ("open", "null".into())
+        };
+        format!(
+            r#"{{"live":[],"ended":[{{"card":"{card}","agent":"{agent}","status":"{status}","opened_at":{},"closed_at":{at}}}]}}"#,
+            now() - 700
+        )
+    };
+    let cases = [
+        ("handled", "idle", None, None, None, false),
+        ("written since", "idle", Some(700), None, None, true),
+        (
+            "a card on the remote since",
+            "idle",
+            None,
+            Some(asks("Q3", "T2", false)),
+            None,
+            true,
+        ),
+        (
+            "a card here answered since",
+            "idle",
+            None,
+            None,
+            Some(asks("E4", "ubox/T2", true)),
+            true,
+        ),
+        (
+            "the remote list unreadable",
+            "idle",
+            None,
+            Some("not json".into()),
+            None,
+            true,
+        ),
+        ("qass still working", "working", None, None, None, true),
+    ];
+    std::thread::scope(|scope| {
+        for (case, qass, write, remote_asks, local_asks, said) in cases {
+            scope.spawn(move || {
+                let w = Watch::new();
+                let now = now();
+                let record = format!("2 1 idle implementing {} 90.1 {}\n", now - 2000, now - 1000);
+                w.put("data/said-ubox", &record);
+                if let Some(ago) = write {
+                    w.put(
+                        "data/prompted.log",
+                        &format!("{} {QASS} ubox/T2\n", now - ago),
+                    );
+                }
+                if let Some(a) = remote_asks {
+                    w.put("stub/remote-asks.json", &a);
+                }
+                if let Some(a) = local_asks {
+                    w.put("stub/asks.json", &a);
+                }
+                w.put("stub/remotes", "ubox\n");
+                w.put("data/last-ubox.json", &rows(&[row(2, "working", "")]));
+                w.put(
+                    "stub/remote-snaps",
+                    &format!("{}\n", rows(&[row(2, "idle", r#","stop":"100.1""#)])),
+                );
+                // qass rested after the line went out (1000 s ago), or works still.
+                let qass = qass_row(qass, now - 500);
+                w.put("data/last.json", &rows(std::slice::from_ref(&qass)));
+                w.snaps(&[rows(&[qass])]);
+                let (lines, _) = w.run(12, &[("QASS_QUIET_HOLD", "5"), ("REMOTE_HOLD", "20")]);
+                let quiet = w.read("data/quiet.log");
+                let out: Vec<_> = lines.iter().filter(|l| l.starts_with("ubox/T2 ")).collect();
+                if said {
+                    assert_eq!(out.len(), 1, "{case}: {lines:?}");
+                    assert!(
+                        out[0].starts_with("ubox/T2 g1 claude working->idle ")
+                            && out[0].contains(" stop:100.1 "),
+                        "{case}: {lines:?}"
+                    );
+                    assert!(!quiet.contains(" same: quiet "), "{case}: {quiet}");
+                } else {
+                    assert!(out.is_empty(), "{case}: {lines:?}");
+                    assert!(
+                        quiet.contains(" same: quiet ubox/T2 g1 claude working->idle "),
+                        "{case}: {quiet}"
+                    );
+                    assert!(w.read("data/held-ubox").is_empty(), "{case}");
+                    assert_eq!(w.read("data/said-ubox"), record, "{case}");
                 }
             });
         }
