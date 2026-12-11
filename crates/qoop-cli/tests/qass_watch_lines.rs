@@ -741,6 +741,93 @@ fn only_a_handled_stop_rides() {
     }
 }
 
+/// A menu that stays up while the agent's state flickers to working and back is said once:
+/// the same seal again is noted `menu: same seal`, a new seal is said (T1255, 2026-12-11: 22
+/// lines in five minutes for a few sub-agent dialogs).
+#[test]
+fn a_menu_still_up_is_said_once_per_seal() {
+    let w = Watch::new();
+    let qass = qass_row("idle", now());
+    let blocked = |seal: u32| row(5, "blocked", &format!(r#","menu_seal":{seal}"#));
+    w.put(
+        "data/last.json",
+        &rows(&[row(5, "working", ""), qass.clone()]),
+    );
+    w.snaps(&[
+        rows(&[blocked(812), qass.clone()]),
+        rows(&[row(5, "working", ""), qass.clone()]),
+        rows(&[blocked(812), qass.clone()]),
+        rows(&[row(5, "working", ""), qass.clone()]),
+        rows(&[blocked(812), qass.clone()]),
+        rows(&[row(5, "working", ""), qass.clone()]),
+        rows(&[blocked(813), qass]),
+    ]);
+    let (lines, _) = w.run(0, &[]);
+    let said: Vec<_> = of(&lines, 5)
+        .iter()
+        .map(|l| {
+            l.split(" seal:")
+                .nth(1)
+                .unwrap_or("")
+                .split(' ')
+                .next()
+                .unwrap_or("")
+        })
+        .collect();
+    assert_eq!(said, ["812", "813"], "{lines:?}");
+    let quiet = w.read("data/quiet.log");
+    assert_eq!(quiet.matches(" menu: same seal T5 ").count(), 2, "{quiet}");
+}
+
+/// The same seal again is said when qass wrote to the agent since that line went out (its
+/// answer did not take), and when the line said last was no blocked one or had no seal (a
+/// record from an older watcher).
+#[test]
+fn the_same_seal_is_said_after_a_write_or_another_state() {
+    let cases = [
+        ("handled", "blocked", " 812", None, false),
+        ("written since", "blocked", " 812", Some(QASS), true),
+        ("another agent wrote", "blocked", " 812", Some(8), false),
+        ("said last idle", "idle", " -", None, true),
+        ("an older record", "blocked", "", None, true),
+        ("another seal", "blocked", " 811", None, true),
+    ];
+    std::thread::scope(|scope| {
+        for (case, state, seal, writer, said) in cases {
+            scope.spawn(move || {
+                let w = Watch::new();
+                let now = now();
+                w.put(
+                    "data/said",
+                    &format!(
+                        "5 1 {state} implementing {} ? {} 0{seal}\n",
+                        now - 200,
+                        now - 100
+                    ),
+                );
+                if let Some(from) = writer {
+                    w.put("data/prompted.log", &format!("{} {from} T5\n", now - 50));
+                }
+                let qass = qass_row("idle", now - 10);
+                w.put(
+                    "data/last.json",
+                    &rows(&[row(5, "working", ""), qass.clone()]),
+                );
+                w.snaps(&[rows(&[row(5, "blocked", r#","menu_seal":812"#), qass])]);
+                let (lines, _) = w.run(0, &[]);
+                let quiet = w.read("data/quiet.log");
+                if said {
+                    assert_eq!(of(&lines, 5).len(), 1, "{case}: {lines:?}");
+                    assert!(!quiet.contains(" menu: same seal "), "{case}: {quiet}");
+                } else {
+                    assert!(of(&lines, 5).is_empty(), "{case}: {lines:?}");
+                    assert!(quiet.contains(" menu: same seal T5 g1 "), "{case}: {quiet}");
+                }
+            });
+        }
+    });
+}
+
 /// A blocked agent is said at once, its stop handled or not.
 #[test]
 fn a_blocked_line_is_said_whatever_its_stop() {
@@ -2007,6 +2094,12 @@ fn the_again_hold_doubles_with_the_run_up_to_an_hour() {
     }
 }
 
+/// The run of a said record, its eighth field ("<t> <gen> <state> <stage> <arrival> <stop>
+/// <printed> <run> <seal>").
+fn run_of(said: &str) -> &str {
+    said.split_whitespace().nth(7).unwrap_or("")
+}
+
 /// Saying the rest said last again counts one more in its run; after a write from qass, or for
 /// another rest, the run is 0.
 #[test]
@@ -2016,7 +2109,7 @@ fn saying_the_same_rest_again_counts_its_run() {
     let (lines, w) = rest_again(Some("implementing"), None, &snaps, 11, &env);
     assert_eq!(lines, [staged_line("implementing", "100.1")]);
     assert!(
-        w.read("data/said").trim_end().ends_with(" 1"),
+        run_of(&w.read("data/said")) == "1",
         "{}",
         w.read("data/said")
     );
@@ -2024,7 +2117,7 @@ fn saying_the_same_rest_again_counts_its_run() {
     let (lines, w) = rest_again(Some("implementing"), Some(1500), &snaps, 0, &[]);
     assert_eq!(lines, [staged_line("implementing", "100.1")]);
     assert!(
-        w.read("data/said").trim_end().ends_with(" 0"),
+        run_of(&w.read("data/said")) == "0",
         "{}",
         w.read("data/said")
     );
@@ -2032,7 +2125,7 @@ fn saying_the_same_rest_again_counts_its_run() {
     let (lines, w) = rest_again(Some("investigating"), None, &snaps, 0, &[]);
     assert_eq!(lines, [staged_line("implementing", "100.1")]);
     assert!(
-        w.read("data/said").trim_end().ends_with(" 0"),
+        run_of(&w.read("data/said")) == "0",
         "{}",
         w.read("data/said")
     );
