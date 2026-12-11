@@ -24,7 +24,7 @@ pub async fn run_quiet() -> ScenarioOutcome {
     settle(&mut client).await;
 
     match run_samples(&mut client, "Q", false).await {
-        Ok(samples) => {
+        Ok((samples, _)) => {
             let budget = Budget {
                 stat: CheckStat::P50,
                 limit: 2.0,
@@ -63,13 +63,13 @@ pub async fn run_noisy() -> ScenarioOutcome {
     tokio::time::sleep(Duration::from_millis(200)).await;
 
     match result {
-        Ok(samples) => {
+        Ok((samples, lost)) => {
             let budget = Budget {
                 stat: CheckStat::P95,
                 limit: 8.0,
                 description: "p95 under 8 ms, section 7",
             };
-            ScenarioOutcome::measured(name, "ms", summarize(&samples), Some(budget))
+            ScenarioOutcome::measured(name, "ms", summarize(&samples), Some(budget)).with_lost(lost)
         }
         Err(e) => ScenarioOutcome::failed(name, e),
     }
@@ -112,7 +112,7 @@ async fn run_samples(
     client: &mut TestClient,
     prefix: &str,
     scrolls: bool,
-) -> Result<Vec<f64>, String> {
+) -> Result<(Vec<f64>, usize), String> {
     let mut samples = Vec::with_capacity(SAMPLES);
     let mut warmed_up = 0usize;
     let mut censored = 0usize;
@@ -192,5 +192,5 @@ async fn run_samples(
             "note: {warmup_timeouts} {prefix}-prefixed warmup round trips timed out before the first measured sample"
         );
     }
-    Ok(samples)
+    Ok((samples, unobservable))
 }

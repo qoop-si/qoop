@@ -48,6 +48,9 @@ pub enum ScenarioOutcome {
         unit: &'static str,
         stats: Percentiles,
         budget: Option<Budget>,
+        /// Round trips whose echo never reached any snapshot and were left out of `stats`.
+        /// Reported so a build that loses more echoes cannot look faster by dropping them.
+        lost: usize,
     },
     Failed {
         name: String,
@@ -74,7 +77,15 @@ impl ScenarioOutcome {
             unit,
             stats,
             budget,
+            lost: 0,
         }
+    }
+
+    pub fn with_lost(mut self, count: usize) -> Self {
+        if let Self::Measured { lost, .. } = &mut self {
+            *lost = count;
+        }
+        self
     }
 
     /// Whether this scenario produced a real number at all. A missed budget is a finding to
@@ -144,15 +155,17 @@ struct JsonlRow<'a> {
     unit: Option<&'a str>,
     p50: Option<f64>,
     p90: Option<f64>,
+    p95: Option<f64>,
     p99: Option<f64>,
     samples: usize,
+    lost: usize,
     timestamp_unix: u64,
     git_rev: Option<&'a str>,
     error: Option<&'a str>,
 }
 
-/// One JSONL row per scenario: name, unit, p50, p90, p99, samples, timestamp, git rev when
-/// available. A scenario that could not be measured still gets a row, with `error` set and
+/// One JSONL row per scenario: name, unit, p50, p90, p95, p99, samples, lost echoes, timestamp,
+/// git rev when available. A scenario that could not be measured still gets a row, with `error` set and
 /// every numeric field absent rather than a plausible-looking zero.
 pub fn print_jsonl(outcomes: &[ScenarioOutcome], git_rev: Option<&str>) {
     let timestamp_unix = SystemTime::now()
@@ -162,14 +175,20 @@ pub fn print_jsonl(outcomes: &[ScenarioOutcome], git_rev: Option<&str>) {
     for o in outcomes {
         let row = match o {
             ScenarioOutcome::Measured {
-                name, unit, stats, ..
+                name,
+                unit,
+                stats,
+                lost,
+                ..
             } => JsonlRow {
                 name,
                 unit: Some(unit),
                 p50: Some(stats.p50),
                 p90: Some(stats.p90),
+                p95: Some(stats.p95),
                 p99: Some(stats.p99),
                 samples: stats.samples,
+                lost: *lost,
                 timestamp_unix,
                 git_rev,
                 error: None,
@@ -179,8 +198,10 @@ pub fn print_jsonl(outcomes: &[ScenarioOutcome], git_rev: Option<&str>) {
                 unit: None,
                 p50: None,
                 p90: None,
+                p95: None,
                 p99: None,
                 samples: 0,
+                lost: 0,
                 timestamp_unix,
                 git_rev,
                 error: Some(reason),
