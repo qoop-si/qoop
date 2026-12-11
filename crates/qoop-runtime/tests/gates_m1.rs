@@ -1073,18 +1073,14 @@ async fn a_refused_size_takes_effect_when_the_owner_leaves() {
     );
 }
 
-/// Ask the child for its size, optionally after (re)sending a resize, until `want` shows
-/// on the screen or `PATIENCE` runs out.
-async fn size_settles(
-    client: &mut qoop_testkit::TestClient,
-    resize: Option<(u16, u16)>,
-    want: &str,
-) -> bool {
+/// Ask the child for its size until `want` shows on the screen or `PATIENCE` runs out.
+///
+/// It never resends a resize: a resize equal to the current size is a nudge (one row fewer
+/// for 30 ms, to force a repaint), and a `stty size` typed right after it reads the shrunken
+/// size, every time.
+async fn size_settles(client: &mut qoop_testkit::TestClient, want: &str) -> bool {
     let deadline = std::time::Instant::now() + PATIENCE;
     while std::time::Instant::now() < deadline {
-        if let Some((cols, rows)) = resize {
-            client.resize(cols, rows).await;
-        }
         client.input(b"stty size\n").await;
         if client.wait_for_text(want, Duration::from_millis(250)).await {
             return true;
@@ -1127,7 +1123,7 @@ async fn an_owner_that_ends_on_an_error_still_releases_ownership() {
     // its own: ask the child until it reports the size.
     let mut witness = d.attach("witness").await;
     assert!(
-        size_settles(&mut witness, None, "40 120").await,
+        size_settles(&mut witness, "40 120").await,
         "the owner's resize never reached the child, so this proves nothing"
     );
 
@@ -1141,10 +1137,11 @@ async fn an_owner_that_ends_on_an_error_still_releases_ownership() {
     owner_wr.write_all(&bad).await.expect("write");
 
     // The witness, which is writable and attached, must now be able to take the geometry.
-    // Until the daemon has seen the owner's connection end its resize is refused, so it is
-    // sent again with every look rather than once after a guessed delay.
+    // Until the daemon has seen the owner's connection end its resize is refused and kept,
+    // and the daemon applies the kept size when the owner leaves, so it is asked for once.
+    witness.resize(90, 30).await;
     assert!(
-        size_settles(&mut witness, Some((90, 30)), "30 90").await,
+        size_settles(&mut witness, "30 90").await,
         "ownership was stranded by a connection that ended on an error, so no later client \
          can ever resize this terminal"
     );
