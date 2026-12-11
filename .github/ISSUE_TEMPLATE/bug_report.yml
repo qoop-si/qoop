@@ -1,0 +1,96 @@
+name: Bug report
+description: Something in qoop does not work the way it should.
+title: "bug: "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time. Search the open issues first, and keep one problem to a report.
+        A security problem goes through [SECURITY.md](https://github.com/qoop-si/qoop/blob/main/SECURITY.md), never an issue.
+
+  - type: input
+    id: version
+    attributes:
+      label: qoop version
+      description: The output of `qoop --version`.
+      placeholder: qoop 0.29.0
+    validations:
+      required: true
+
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and architecture
+      description: The system and its version, and the processor.
+      placeholder: macOS 15.3, arm64
+    validations:
+      required: true
+
+  - type: dropdown
+    id: agent
+    attributes:
+      label: Which agent
+      description: The coding agent in the terminal where it happens.
+      options:
+        - Claude Code
+        - Codex
+        - OpenCode
+        - Other
+        - No agent involved
+    validations:
+      required: true
+
+  - type: input
+    id: agent-version
+    attributes:
+      label: Agent version
+      description: The agent's own version, for example the output of `claude --version`. Write "none" if no agent is involved.
+      placeholder: 2.1.0
+    validations:
+      required: true
+
+  - type: textarea
+    id: happened
+    attributes:
+      label: What happened
+      description: What you saw. Paste the text of an error if there is one.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: The shortest list of steps that shows it.
+      placeholder: |
+        1. Open qoop with ...
+        2. Start an agent in ...
+        3. ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: explain
+    attributes:
+      label: Output of qoop agents explain
+      description: When the bug is about an agent's state (busy, waiting, done, blocked), run `qoop agents explain <target>` on that terminal and paste the output here.
+      render: text
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: redacted
+    attributes:
+      label: Before you send
+      options:
+        - label: I removed paths, names and tokens from everything I pasted.
+          required: true
