@@ -775,20 +775,26 @@ pub fn read_hub_link() -> HubLink {
 }
 
 /// Why the hub is not reached, as the state file says.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HubDown {
-    /// The bridge runs and says it lost the hub: it keeps trying on its own.
-    Unreached,
+    /// The bridge runs and says it lost the hub: it keeps trying on its own. `step` is the
+    /// step of the link that failed, in the bridge's word (`dns`, `tls`, `unlinked`), when the
+    /// bridge names one.
+    Unreached { step: Option<String> },
     /// The bridge went quiet: its last line is a stale `connected`, or it cannot be read.
     BridgeQuiet,
 }
 
 /// The reason a down hub state line gives. The bridge renews a `disconnected` line on every
 /// retry, so its stamp says when it last tried, never since when the hub is lost: no time is
-/// read from it.
+/// read from it. A bridge that knows why writes the failed step as the third word
+/// (`disconnected <unix> dns <unix>`); an older one writes two words.
 pub fn hub_down_from(text: Option<&str>) -> HubDown {
-    match text.and_then(|t| t.split_whitespace().next()) {
-        Some("disconnected") => HubDown::Unreached,
+    let mut words = text.unwrap_or_default().split_whitespace();
+    match words.next() {
+        Some("disconnected") => HubDown::Unreached {
+            step: words.nth(1).map(str::to_string),
+        },
         _ => HubDown::BridgeQuiet,
     }
 }
@@ -1290,7 +1296,15 @@ mod tests {
     fn a_down_hub_says_whether_the_bridge_still_tries() {
         assert_eq!(
             hub_down_from(Some("disconnected 1750000000\n")),
-            HubDown::Unreached
+            HubDown::Unreached { step: None }
+        );
+        assert_eq!(
+            hub_down_from(Some(
+                "disconnected 1750000060 dns 1750000000\nno such host\n"
+            )),
+            HubDown::Unreached {
+                step: Some("dns".into())
+            }
         );
         assert_eq!(
             hub_down_from(Some("connected 1750000000")),

@@ -122,16 +122,43 @@ fn say(state: &mut State, text: String) {
 
 /// What a click on `offline` says: why the hub is not reached, as the state file tells it.
 fn hub_down_notice() -> String {
-    hub_notice(qoop_runtime::paths::read_hub_down()).to_string()
+    hub_notice(&qoop_runtime::paths::read_hub_down())
 }
 
-fn hub_notice(why: qoop_runtime::paths::HubDown) -> &'static str {
+fn hub_notice(why: &qoop_runtime::paths::HubDown) -> String {
     match why {
-        qoop_runtime::paths::HubDown::Unreached => "hub unreachable, the bridge keeps trying",
+        qoop_runtime::paths::HubDown::Unreached { step } => {
+            match step.as_deref().and_then(hub_step_words) {
+                Some(words) => {
+                    format!("hub unreachable: {words}; `qoop bridge status` says more")
+                }
+                None => "hub unreachable, the bridge keeps trying".into(),
+            }
+        }
         qoop_runtime::paths::HubDown::BridgeQuiet => {
-            "the bridge is not running: `qoop bridge reload`"
+            "the bridge is not running: `qoop bridge reload`".into()
         }
     }
+}
+
+/// The failed step of the hub link in a few words, from the bridge's word for it. A word this
+/// build does not know (a newer bridge) says nothing, and the plain notice stands.
+fn hub_step_words(step: &str) -> Option<&'static str> {
+    Some(match step {
+        "address" => "the saved hub address is not valid",
+        "dns" => "the hub's name did not resolve",
+        "tcp" => "no connection to the hub's address",
+        "tls" => "the secure handshake failed",
+        "clock" => "the certificate dates do not match this computer's clock",
+        "upgrade" => "the address answered but not as a hub",
+        "challenge" => "the hub did not start the handshake",
+        "proof" => "the hub refused this computer's proof",
+        "refused" => "the hub refused this computer",
+        "unlinked" => "this computer is not linked to an account, run `qoop login`",
+        "quiet" => "the connection went quiet, the bridge reconnects",
+        "closed" => "the hub closed the connection, the bridge reconnects",
+        _ => return None,
+    })
 }
 
 /// The toast to draw, if one is still standing.
@@ -31020,15 +31047,32 @@ mod tests {
         assert!(at(|c| matches!(c, Clicked::HubDown)).is_empty());
     }
 
-    /// What `offline` says: a bridge that lost the hub keeps trying, a quiet one needs a reload.
+    /// What `offline` says: a bridge that lost the hub keeps trying and names the step that
+    /// failed when it knows it, a quiet one needs a reload.
     #[test]
     fn the_offline_notice_says_whether_the_bridge_still_tries() {
+        use qoop_runtime::paths::HubDown;
+        let unreached = |step: Option<&str>| {
+            hub_notice(&HubDown::Unreached {
+                step: step.map(str::to_string),
+            })
+        };
+        assert_eq!(unreached(None), "hub unreachable, the bridge keeps trying");
         assert_eq!(
-            hub_notice(qoop_runtime::paths::HubDown::Unreached),
+            unreached(Some("dns")),
+            "hub unreachable: the hub's name did not resolve; `qoop bridge status` says more"
+        );
+        assert_eq!(
+            unreached(Some("unlinked")),
+            "hub unreachable: this computer is not linked to an account, run `qoop login`; \
+             `qoop bridge status` says more"
+        );
+        assert_eq!(
+            unreached(Some("a-step-from-a-newer-bridge")),
             "hub unreachable, the bridge keeps trying"
         );
         assert_eq!(
-            hub_notice(qoop_runtime::paths::HubDown::BridgeQuiet),
+            hub_notice(&HubDown::BridgeQuiet),
             "the bridge is not running: `qoop bridge reload`"
         );
     }
