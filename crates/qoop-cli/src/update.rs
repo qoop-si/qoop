@@ -847,25 +847,28 @@ where
     Fut: std::future::Future<Output = std::io::Result<String>>,
 {
     let deadline = std::time::Instant::now() + within;
+    // What the last look that finished saw. A look the deadline cuts off tells nothing new,
+    // and where it lands among the looks is luck, so it does not replace this.
+    let mut finished: Option<String> = None;
     loop {
         // One look is bounded by what is left of the budget, not only the wait between
         // them: a connection and a handshake can each take far longer than the budget.
         let left = deadline.saturating_duration_since(std::time::Instant::now());
-        let looked = tokio::time::timeout(left.max(Duration::from_millis(1)), again())
-            .await
-            .unwrap_or_else(|_| {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::TimedOut,
-                    "no answer in time",
-                ))
-            });
+        let looked = tokio::time::timeout(left.max(Duration::from_millis(1)), again()).await;
+        let completed = looked.is_ok();
         let seen = match looked {
-            Ok(running) if running == version => {
+            Ok(Ok(running)) if running == version => {
                 return Ok(format!("moving to {} now", plain(version)));
             }
-            Ok(running) => format!("runs {}, not {}", plain(&running), plain(version)),
-            Err(e) => format!("did not come back as {version}: {}", plain(&e.to_string())),
+            Ok(Ok(running)) => format!("runs {}, not {}", plain(&running), plain(version)),
+            Ok(Err(e)) => format!("did not come back as {version}: {}", plain(&e.to_string())),
+            Err(_) => finished
+                .clone()
+                .unwrap_or_else(|| format!("did not come back as {version}: no answer in time")),
         };
+        if completed {
+            finished = Some(seen.clone());
+        }
         if std::time::Instant::now() >= deadline {
             return Err(format!("closed the connection and {seen}"));
         }
@@ -1711,6 +1714,25 @@ mod tests {
         .await;
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         assert!(said.is_err(), "{said:?}");
+    }
+
+    /// A look the deadline cuts off tells nothing new: what the looks before it saw is what is
+    /// said, not that the last one got no answer in time.
+    #[tokio::test]
+    async fn a_look_cut_off_by_the_deadline_keeps_what_the_looks_before_it_saw() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let calls = AtomicU32::new(0);
+        let said = came_back("0.7.0", std::time::Duration::from_millis(600), || async {
+            if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Ok("0.6.0".to_string());
+            }
+            std::future::pending().await
+        })
+        .await;
+        assert_eq!(
+            said,
+            Err("closed the connection and runs 0.6.0, not 0.7.0".to_string())
+        );
     }
 
     /// A remote's own words never reach the terminal as anything but text: what the daemon says
