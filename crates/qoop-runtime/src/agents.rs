@@ -2278,7 +2278,7 @@ impl AgentRegistry {
 
     /// What a terminal's agent is doing right now, from its newest focus events: the
     /// newest non-empty tool or blocked label, `thinking` when a prompt is newer than any
-    /// such label, and `None` once the turn ended or before anything was said.
+    /// such label, and `None` once the turn ended or failed, or before anything was said.
     ///
     /// Labels, not the prompt: a `user` event reads as the word `thinking`, so what a
     /// person typed is not shown as activity. Its redacted head is kept apart (`prompts`)
@@ -2290,7 +2290,9 @@ impl AgentRegistry {
         let focus = self.focus.lock().unwrap();
         for event in focus.get(&stream)?.iter().rev() {
             match event.kind.as_str() {
-                "done" => return None,
+                // A failure ends a turn as a finish does: what it said is `failure`'s, and only
+                // while the agent still reads failed. A resumed one says nothing of it.
+                "done" | "failed" => return None,
                 "user" => return Some("thinking".to_string()),
                 // A dialog's label is the daemon's, not a word for the sidebar.
                 "tool" | "blocked"
@@ -2302,6 +2304,17 @@ impl AgentRegistry {
             }
         }
         None
+    }
+
+    /// Why the terminal's agent failed, in words, when its newest focus event is the failure
+    /// its hook reported; `None` once anything came after it, or when no hook said why.
+    pub fn failure(&self, stream: u32) -> Option<String> {
+        let focus = self.focus.lock().unwrap();
+        focus
+            .get(&stream)?
+            .back()
+            .filter(|e| e.kind == "failed" && !e.label.is_empty())
+            .map(|e| e.label.clone())
     }
 
     /// The terminal's current stop, `<at>.<seq>`: the newest admitted turn end (or, for an agent
@@ -4322,6 +4335,38 @@ mod tests {
         );
         assert!(r.shield_fresh(1, NOW + 10, 1800));
         assert!(!r.shield_fresh(2, NOW + 10, 1800), "never cross-terminal");
+    }
+
+    /// A failure its hook explained is the newest word until anything follows it, and never
+    /// the activity: a resumed agent does not keep saying why it once stopped.
+    #[test]
+    fn a_failure_is_said_until_anything_follows_it() {
+        let r = registry();
+        let event = |kind: &str, label: &str, at_unix| crate::control::FocusEvent {
+            kind: kind.into(),
+            label: label.into(),
+            at_unix,
+        };
+        r.push_focus_event(1, event("tool", "Bash cargo test", NOW));
+        assert_eq!(r.failure(1), None);
+        r.push_focus_event(
+            1,
+            event("failed", "usage limit reached, resets 5pm", NOW + 1),
+        );
+        assert_eq!(
+            r.failure(1).as_deref(),
+            Some("usage limit reached, resets 5pm")
+        );
+        assert_eq!(r.activity(1), None, "the failure is not a tool label");
+        // A quota resume waiting for Enter: a label-less blocked after it.
+        r.push_focus_event(1, event("blocked", "", NOW + 2));
+        assert_eq!(r.failure(1), None);
+        assert_eq!(r.activity(1), None, "no older tool label resurfaces");
+        r.push_focus_event(1, event("user", "go on", NOW + 3));
+        assert_eq!(r.activity(1).as_deref(), Some("thinking"));
+        // A failure no hook explained says nothing of its own.
+        r.push_focus_event(2, event("failed", "", NOW));
+        assert_eq!(r.failure(2), None);
     }
 
     /// A prompt head starting with `<` is a harness message, never a goal: the request

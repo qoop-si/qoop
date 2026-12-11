@@ -2053,6 +2053,91 @@ mod tests {
         assert_eq!(slow.len(), 1, "never twice: {slow:?}");
     }
 
+    /// A turn that failed says why: Claude Code's `error` class as a `failed` event, a usage
+    /// limit with when it resets and without its zone, a class that is not one as `unknown`.
+    /// A qoop older than the event refuses it, so the failure goes again bare and arrives.
+    #[test]
+    fn the_claude_hook_says_why_a_turn_failed() {
+        use std::os::unix::fs::PermissionsExt;
+        // The reports one StopFailure makes against a fake qoop whose `hook-report` runs `refuse`.
+        let reports_with = |error: &str, message: &str, refuse: &str| -> Vec<String> {
+            let dir = tempfile::tempdir().expect("a directory");
+            let log = dir.path().join("reports");
+            let fake = dir.path().join("qoop");
+            std::fs::write(
+                &fake,
+                format!(
+                    "#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\n{refuse}\nexit 0\n",
+                    log.display()
+                ),
+            )
+            .expect("write");
+            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            let script = dir.path().join("qoop-hook.sh");
+            std::fs::write(&script, target("claude").body).expect("write");
+            // The shape a real StopFailure had (Claude Code 2.1.341, an invalid key).
+            let payload = serde_json::json!({
+                "session_id": "0858f7c4-c5eb-4881-9a81-28a70f30008f",
+                "transcript_path": dir.path().join("none.jsonl"), "cwd": dir.path(),
+                "hook_event_name": "StopFailure", "error": error,
+                "last_assistant_message": message});
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg(&script)
+                .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                .env("QOOP_TERMINAL", "1")
+                .env("QOOP_TOKEN", "t")
+                .stdin(std::process::Stdio::piped())
+                .spawn()
+                .expect("run the hook");
+            feed(&mut child, payload.to_string().as_bytes());
+            assert!(child.wait().expect("wait").success());
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .split("hook-report|")
+                .filter(|r| r.contains("--state|failed"))
+                .map(str::to_string)
+                .collect()
+        };
+        let key = reports_with(
+            "authentication_failed",
+            "Invalid API key · Fix external API key",
+            "",
+        );
+        assert_eq!(key.len(), 1, "{key:?}");
+        assert!(
+            key[0].contains("--event|failed|--label|authentication_failed|"),
+            "{key:?}"
+        );
+        let limit = reports_with(
+            "rate_limit",
+            "You've hit your session limit · resets 5pm (Europe/Istanbul)",
+            "",
+        );
+        assert_eq!(limit.len(), 1, "{limit:?}");
+        assert!(
+            limit[0].contains("--label|rate_limit resets 5pm|"),
+            "{limit:?}"
+        );
+        let odd = reports_with("Rate Limit; rm -rf", "", "");
+        assert_eq!(odd.len(), 1, "{odd:?}");
+        assert!(odd[0].contains("--label|unknown|"), "{odd:?}");
+        // A daemon slow to answer a failure it took is not sent it twice.
+        let slow = reports_with(
+            "server_error",
+            "",
+            "echo 'qoop: no answer from the daemon' >&2; exit 1",
+        );
+        assert_eq!(slow.len(), 1, "never twice: {slow:?}");
+        let older = reports_with(
+            "server_error",
+            "API Error: Connection lost mid-response.",
+            "for a in \"$@\"; do [ \"$a\" = failed ] && [ \"$prev\" = --event ] && echo 'qoop: unknown focus event \"failed\"' >&2 && exit 2; prev=$a; done",
+        );
+        assert_eq!(older.len(), 2, "{older:?}");
+        assert!(!older[1].contains("--event"), "{older:?}");
+        assert!(older[1].contains("--session-id|"), "{older:?}");
+    }
+
     /// A turn's end carries its last paragraph as one line, markdown off, read from the
     /// payload's own message, else the transcript, so the daemon can tell whether it asks the
     /// owner and put it in his inbox; a long one keeps both ends within the label's 120

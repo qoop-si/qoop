@@ -485,7 +485,7 @@ pub enum ControlRequest {
         /// do not report it and a daemon that predates the field ignores it.
         #[serde(default)]
         session: Option<String>,
-        /// What happened, as a closed kind: `user`, `tool`, `blocked`, `done`.
+        /// What happened, as a closed kind: `user`, `tool`, `blocked`, `done`, `failed`.
         ///
         /// Display only: it never enters the belief, the push payload or the
         /// store. Absent or outside the closed set means "a state report with
@@ -2614,7 +2614,8 @@ pub enum ControlResponse {
 ///
 /// Plain strings on the wire, like `AgentRow`: a client that does not
 /// recognise a kind renders the string it was given. The daemon only ever
-/// stores the closed set (`user`, `tool`, `blocked`, `done`), so an unknown
+/// stores the closed set (`user`, `tool`, `blocked`, `done`, `failed`, whose
+/// label is the failure in words, [`failure_words`]), so an unknown
 /// kind here would be a daemon bug, not a version skew.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FocusEvent {
@@ -2976,7 +2977,9 @@ pub struct AgentRow {
     /// What the agent is doing right now, as its own hook last said it: the newest tool
     /// label (`Edit src/a.rs`, `Bash cargo test`), or `thinking` after a prompt and before
     /// any tool. Only while the agent is working, starting, blocked or failed, and `None`
-    /// otherwise or from a daemon that predates it. Raw: the client words it. The prompt
+    /// otherwise or from a daemon that predates it. Raw: the client words it, except for a
+    /// failed agent whose hook said why: then the daemon's words for it ([`failure_words`]),
+    /// the one value a push may carry ([`is_failure_words`]). The prompt
     /// itself never travels here: focus events stay out of the push payload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub activity: Option<String>,
@@ -3373,7 +3376,56 @@ pub const MAX_FOCUS_LABEL_CHARS: usize = 120;
 /// where a second protocol grows. Anything else means "a state report with
 /// nothing to show", never a failure: older hooks predate the field.
 pub fn parse_focus_event(kind: &str) -> bool {
-    matches!(kind, "user" | "tool" | "blocked" | "done")
+    matches!(kind, "user" | "tool" | "blocked" | "done" | "failed")
+}
+
+/// Why a turn failed, in the words every surface shows, by the class the agent's hook
+/// reported (Claude Code's `StopFailure` `error`). A class nobody taught this reads as
+/// [`API_ERROR`]. One table, so the sidebar, the focus view and the phone say the same.
+const FAILURE_WORDS: [(&str, &str); 10] = [
+    ("rate_limit", "usage limit reached"),
+    ("authentication_failed", "login failed"),
+    ("oauth_org_not_allowed", "organization not allowed"),
+    ("account_on_hold", "account on hold"),
+    ("billing_error", "billing problem"),
+    ("invalid_request", "request rejected"),
+    ("model_not_found", "model not found"),
+    ("server_error", "API server error"),
+    ("max_output_tokens", "reply hit the length limit"),
+    ("cloud_credential_error", "cloud credentials failed"),
+];
+
+/// What a failure says for anything not in [`FAILURE_WORDS`].
+const API_ERROR: &str = "API error";
+
+/// A failed event's label (`<class>[ resets <when>]`) in words: `rate_limit resets 5pm`
+/// reads `usage limit reached, resets 5pm`. The reset is the agent's own text, already
+/// cut and cleaned by [`truncate_focus_label`].
+pub fn failure_words(label: &str) -> String {
+    let (class, rest) = label.trim().split_once(' ').unwrap_or((label.trim(), ""));
+    let words = FAILURE_WORDS
+        .iter()
+        .find(|(c, _)| *c == class)
+        .map_or(API_ERROR, |(_, w)| *w);
+    // At most 40 characters of it, as the hook sends: any other sender stays a row's width.
+    let when: String = rest
+        .trim()
+        .strip_prefix("resets ")
+        .unwrap_or("")
+        .chars()
+        .take(40)
+        .collect();
+    match when.trim() {
+        when if !when.is_empty() => format!("{words}, resets {when}"),
+        _ => words.to_string(),
+    }
+}
+
+/// Whether a row's activity is a failure's words, so a push may say it: a failed row
+/// from an older hook still carries its last tool label, which never leaves the machine.
+pub fn is_failure_words(activity: &str) -> bool {
+    let head = activity.split(", resets ").next().unwrap_or("");
+    head == API_ERROR || FAILURE_WORDS.iter().any(|(_, w)| *w == head)
 }
 
 /// What a hook says about an agent's sub-agents, each named by the agent's own id for it.
@@ -4205,8 +4257,37 @@ mod tests {
     }
 
     #[test]
-    fn only_the_four_focus_kinds_count_as_an_event() {
-        for kind in ["user", "tool", "blocked", "done"] {
+    fn a_failure_reads_in_words_and_only_its_words_count_as_one() {
+        assert_eq!(failure_words("authentication_failed"), "login failed");
+        assert_eq!(
+            failure_words("rate_limit resets 5pm"),
+            "usage limit reached, resets 5pm"
+        );
+        assert_eq!(failure_words("rate_limit resets "), "usage limit reached");
+        let long = format!("rate_limit resets {}", "x".repeat(200));
+        assert_eq!(
+            failure_words(&long).chars().count(),
+            "usage limit reached, resets ".len() + 40
+        );
+        assert_eq!(failure_words("unknown"), "API error");
+        assert_eq!(failure_words("some_new_class"), "API error");
+        assert_eq!(failure_words(""), "API error");
+        for words in [
+            "login failed",
+            "usage limit reached, resets 5pm",
+            "API error",
+        ] {
+            assert!(is_failure_words(words), "{words}");
+        }
+        // A tool label stays on the machine: never taken for a cause.
+        for label in ["Bash cargo publish", "Edit src/a.rs", "thinking", ""] {
+            assert!(!is_failure_words(label), "{label}");
+        }
+    }
+
+    #[test]
+    fn only_the_five_focus_kinds_count_as_an_event() {
+        for kind in ["user", "tool", "blocked", "done", "failed"] {
             assert!(parse_focus_event(kind), "{kind}");
         }
         // Anything else is a state report with nothing to show, never a failure.

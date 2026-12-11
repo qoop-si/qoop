@@ -132,7 +132,7 @@ Notes:
   or its task moves. A hook installed before this sends no type, and its
   dialogs get no draft.
 - focus events (claude, codex, gemini, opencode): the scripts add `--event
-  user|tool|blocked|done` with a one-line `--label` beside the unchanged
+  user|tool|blocked|done|failed` with a one-line `--label` beside the unchanged
   state word. The daemon keeps the last 50 per terminal in memory for the
   focus view: no journal, no push payload, nothing written to the store. Labels are
   best-effort (tool name plus its command, path or pattern, cut to 120
@@ -179,7 +179,7 @@ Notes:
 ```text
 qoop hook-report --state <starting|idle|working|blocked|done|failed|unknown>
     [--agent NAME] [--terminal N] [--token T] [--session-id S]
-    [--event user|tool|blocked|done] [--label ...]
+    [--event user|tool|blocked|done|failed] [--label ...]
     [--visible-blocker] [--visible-idle] [--visible-working]
 qoop hook-report --session-id S [--agent NAME] [--terminal N] [--token T]
 ```
@@ -193,6 +193,12 @@ sets the terminal's conversation, state or activity. A report without `--agent` 
 a usage error before anything reaches the daemon. An out-of-set `--event`
 is rejected the same way, while the daemon itself stays tolerant: a report
 with no (or an unknown) event still applies its state and records no row.
+
+A `failed` event's label is why the turn failed: Claude Code's `StopFailure` `error` class
+(`rate_limit`, `authentication_failed`, `server_error`, ...), for a usage limit followed by
+`resets <when>` from its own message. The daemon puts it in words once (`usage limit reached,
+resets 5pm`, `login failed`, `API error` for a class it does not know), and a failed agent's
+row carries those words as its activity until anything else happens in its tab.
 
 `--terminal` and `--token` default to the environment. It prints nothing on
 success and the reason on stderr with a non-zero exit on failure.
