@@ -90,7 +90,10 @@ pub struct Launch {
 /// printable characters only, none of them a replacement character (a name that was not
 /// text, which the lossy read of the process table turned into one).
 fn env_value_ok(value: &str) -> bool {
-    value.starts_with('/') && !value.chars().any(|c| c.is_control() || c == '\u{FFFD}')
+    value.starts_with('/')
+        && !value
+            .chars()
+            .any(|c| c.is_control() || c == char::REPLACEMENT_CHARACTER)
 }
 
 /// What `{session}` is replaced with.
@@ -2721,7 +2724,7 @@ mod against_a_real_screen {
             plain_with_flag,
             "a deleted folder is skipped and the plain line, flag included, is typed"
         );
-        let not_text = format!("{there}/\u{FFFD}");
+        let not_text = format!("{there}/{}", char::REPLACEMENT_CHARACTER);
         assert_eq!(
             resume_argv_with("claude", Some("id-1"), Some(&launch(&not_text))),
             plain_with_flag

@@ -1879,6 +1879,10 @@ impl AgentRegistry {
             // generation of every terminal running a wrapper several times a second, and a
             // generation is how everything else knows something actually changed.
             let current = agent.identity.generation().unwrap_or(GenerationId::FIRST);
+            // Before the read, as at a new leader: the exec this look is about to find is
+            // then seen, and the next probe does not report it a second time and mint another
+            // generation, which would void a conversation id a hook said in between.
+            self.watch.resync(pid);
             let program = match self.read_identity(stream, pid, current) {
                 AgentIdentity::Known {
                     program,
