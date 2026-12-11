@@ -255,6 +255,26 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
     }
     let args = std::fs::read_to_string(env.seen()).expect("claude was never run");
     assert_eq!(args.lines().collect::<Vec<_>>(), ["--resume", SESSION]);
+    // A second wake does not type the line again: refused while the agent is still starting,
+    // and nothing to do once it is back (the stand in is seen as the agent by then).
+    let again = c
+        .control(
+            &ControlRequest::WakeWorkspace {
+                id: "wake2".into(),
+                workspace: None,
+                terminal: Some(tab),
+            },
+            PATIENCE,
+        )
+        .await;
+    assert!(
+        match &again {
+            Some(ControlResponse::Failed { reason, .. }) => reason.contains("a moment ago"),
+            Some(ControlResponse::WorkspaceAwake { resumed, .. }) => *resumed == 0,
+            _ => false,
+        },
+        "a second wake answered {again:?}"
+    );
 }
 
 /// An agent that ends by itself with status 0 (`/exit`) is not a death.
