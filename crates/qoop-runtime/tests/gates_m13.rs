@@ -745,6 +745,17 @@ async fn a_failure_its_hook_explained_rides_the_row_in_words() {
             .find(|r| r.terminal == terminal)
             .expect("the row")
     }
+    // The shell's prompt is drawn first, as an agent's screen is drawn before its stop hook
+    // fires: a prompt drawn after the reports is newer on-screen idle and outranks them (CI
+    // caught the row back at the shell's idle).
+    let deadline = std::time::Instant::now() + qoop_testkit::PATIENCE;
+    while row(&mut client, terminal, "settled").await.rule.as_deref() != Some("shell_prompt_idle") {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the shell's prompt was never seen"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
     for (id, state, event, label) in [
         ("tool", "working", "tool", "Bash cargo test"),
         ("failed", "failed", "failed", "rate_limit resets 5pm"),
