@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.29.0](https://github.com/qoop-si/qoop/compare/v0.28.1...v0.29.0) (2026-12-11)
+
+
+### New
+
+* **desktop:** list and search earlier chats in New agent ([4dbb27d](https://github.com/qoop-si/qoop/commit/4dbb27d47969d5d477b52a6628cc363527105b4f))
+* **desktop:** rename an agent's conversation from its page ([350ceee](https://github.com/qoop-si/qoop/commit/350ceee136e95bce3e8b131b5f260043901b87ad))
+* **runtime:** tell an agent which background jobs a restart ended ([a7e0451](https://github.com/qoop-si/qoop/commit/a7e0451f881827cb55be5237381f329b72cf6e1e))
+* **tui:** search earlier conversations by first message and branch ([f048d67](https://github.com/qoop-si/qoop/commit/f048d67047f060426bffa07dc7b80fb8350a1fb5))
+
+
+### Fixed
+
+* **store:** writes wait out another writer's lock ([6e5aaeb](https://github.com/qoop-si/qoop/commit/6e5aaebd65128beeaf5f7fc2d6d47f8705202943))
+
+
+### Faster
+
+* **cli:** a watch waits 3 s for a daemon that just dropped before saying it is gone ([3fb7d18](https://github.com/qoop-si/qoop/commit/3fb7d185c9760dbdf196f4ccf6705d92993db1c9))
+* **qass:** compact at 300k tokens and keep its start under the hook limit ([edf591c](https://github.com/qoop-si/qoop/commit/edf591c89d8b55ad737b5a30bed00fdaf456535f))
+* **qass:** hold an idle agent until none of its background jobs run ([72a2e8e](https://github.com/qoop-si/qoop/commit/72a2e8ed5a3080e7afb3d7821ad8832d7793948a))
+
 ## [0.28.1](https://github.com/qoop-si/qoop/compare/v0.28.0...v0.28.1) (2026-12-08)
 
 
