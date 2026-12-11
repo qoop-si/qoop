@@ -7805,6 +7805,11 @@ fn plural(n: usize) -> &'static str {
 
 /// The answer to "close it?": `Y` closes, anything else is a no and is not typed.
 fn confirm_key(state: &mut State, bytes: &[u8], request: &mut u64) -> ModeOutcome {
+    // Not the mouse: the release of the click that asked is the next thing read, and it is
+    // neither a yes nor a no.
+    if is_mouse(bytes) || is_report_head(bytes) {
+        return ModeOutcome::Stay;
+    }
     let Some((terminal, _)) = state.modes.confirm_close.take() else {
         return ModeOutcome::Passthrough(bytes.to_vec());
     };
@@ -22910,6 +22915,36 @@ mod tests {
         assert!(matches!(
             apply_menu_choice(&mut state, gap, &mut request),
             MenuSend::Nothing
+        ));
+    }
+
+    /// The release of the click that opened the close question is not its answer: the
+    /// question stays until a key answers it, and only a capital Y closes.
+    #[test]
+    fn the_close_question_outlives_the_release_of_the_click_that_asked() {
+        let mut state = bare_state();
+        state.modes.confirm_close = Some((2, "close claude (working)?".to_string()));
+        let mut request = 0;
+        for report in [
+            &b"\x1b[<0;142;3m"[..],
+            &b"\x1b[<0;142;3M"[..],
+            &b"\x1b[<35;9;9M"[..],
+        ] {
+            assert!(matches!(
+                confirm_key(&mut state, report, &mut request),
+                ModeOutcome::Stay
+            ));
+            assert!(
+                state.modes.confirm_close.is_some(),
+                "{report:?} answered it"
+            );
+        }
+        assert!(state.modes.outbox.is_empty());
+        confirm_key(&mut state, b"Y", &mut request);
+        assert!(state.modes.confirm_close.is_none());
+        assert!(matches!(
+            state.modes.outbox.last(),
+            Some(ControlRequest::CloseTerminal { terminal: 2, .. })
         ));
     }
 
