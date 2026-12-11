@@ -911,7 +911,6 @@ mod tests {
     /// tab qass starts runs it by its bare name.
     #[test]
     fn only_an_agent_its_tab_can_start_by_name_is_here() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().unwrap();
         let on_path = crate::hooks::on_path("claude");
         assert_eq!(here("claude", Some(home.path())), on_path);
@@ -920,9 +919,7 @@ mod tests {
         assert!(here("claude", Some(home.path())));
         let bin = home.path().join(".local/bin");
         std::fs::create_dir_all(&bin).unwrap();
-        std::fs::write(bin.join("gemini"), "#!/bin/sh\n").unwrap();
-        std::fs::set_permissions(bin.join("gemini"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        qoop_testkit::write_program(&bin.join("gemini"), "#!/bin/sh\n");
         assert_eq!(
             here("gemini", Some(home.path())),
             crate::hooks::on_path("gemini")

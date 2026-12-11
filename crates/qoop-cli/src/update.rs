@@ -1493,10 +1493,8 @@ mod tests {
     /// A stand-in release tarball: a script answering `--version` the way the
     /// real binary does, packed the way the release script packs it.
     fn fake_release(dir: &std::path::Path, reported: &str) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("qoop");
-        std::fs::write(&script, format!("#!/bin/sh\necho \"qoop {reported}\"\n")).expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        qoop_testkit::write_program(&script, format!("#!/bin/sh\necho \"qoop {reported}\"\n"));
         let tarball = dir.join("qoop-aarch64-apple-darwin.tar.gz");
         let status = std::process::Command::new("tar")
             .args(["-czf"])
@@ -1993,16 +1991,13 @@ mod tests {
     /// A release tarball whose `qoop` answers `--version` and `--hello` as a build with this
     /// codec generation (or `codec`) does.
     fn release_with_codec(dir: &std::path::Path, reported: &str, codec: u32) -> String {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &script,
             format!(
                 "#!/bin/sh\nif [ \"$1\" = --hello ]; then echo '{{\"version\":\"{reported}\",\"codec_generation\":{codec}}}'; exit 0; fi\necho \"qoop {reported}\"\n"
             ),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let tarball = dir.join(MAC_ARM);
         let status = std::process::Command::new("tar")
             .args(["-czf"])
@@ -2017,10 +2012,8 @@ mod tests {
 
     /// An installed binary that says it is `version`, in a directory of its own.
     fn installed(dir: &std::path::Path, version: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let exe = dir.join("qoop");
-        std::fs::write(&exe, format!("#!/bin/sh\necho \"qoop {version}\"\n")).expect("old");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        qoop_testkit::write_program(&exe, format!("#!/bin/sh\necho \"qoop {version}\"\n"));
         exe
     }
 
@@ -2328,10 +2321,8 @@ mod tests {
 
     /// A program on disk that is the child: a shell script with this body.
     fn child(dir: &std::path::Path, body: &str) -> std::path::PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let exe = dir.join("child");
-        std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).expect("script");
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        qoop_testkit::write_program(&exe, format!("#!/bin/sh\n{body}\n"));
         exe
     }
 

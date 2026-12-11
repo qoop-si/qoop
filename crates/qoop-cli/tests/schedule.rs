@@ -36,9 +36,7 @@ impl Stack {
             "#!/bin/sh\nt=$(/usr/bin/mktemp)\nprintf '%s\\n' \"$@\" > \"$t\"\n/bin/cat \"$t\" >> '{}'\n/bin/rm -f \"$t\"\n",
             dir.path().join("claude.args").display()
         );
-        std::fs::write(bin.join("claude"), agent).unwrap();
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        qoop_testkit::write_program(&bin.join("claude"), &agent);
         let mut stack = Self { child: None, dir };
         stack.spawn_daemon();
         stack

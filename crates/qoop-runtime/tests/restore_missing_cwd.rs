@@ -58,15 +58,13 @@ fn ground(base: &Path) -> Ground {
     let marks = base.join("marks");
     std::fs::create_dir(&marks).expect("mkdir");
     let shell = base.join("recording-shell");
-    std::fs::write(
+    qoop_testkit::write_program(
         &shell,
         format!(
             "#!/bin/sh\npwd -P > \"{0}/$QOOP_TERMINAL.pwd\"\ntee \"{0}/$QOOP_TERMINAL.typed\" | /bin/sh\n",
             marks.display()
         ),
-    )
-    .expect("write");
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     Ground { marks, shell }
 }
 

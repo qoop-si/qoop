@@ -74,12 +74,13 @@ pub fn place_binary(built: &Path, dest: &Path) {
 }
 
 /// Put a program whose text is `text` (a script) at `path`, to be run from there. Written by a
-/// `cp` child from a text file beside it, for the reason `place_binary` gives: a descriptor
-/// this process held open for writing can be inherited by another test thread's fork, and
-/// Linux refuses to run the file until that child execs ("text file busy"). Never a hard link
-/// of the text file: that is the same file, the one this process wrote.
-pub fn write_program(path: &Path, text: &str) {
-    let source = PathBuf::from(format!("{}.text", path.display()));
+/// `cp` child from a text file in a scratch folder, for the reason `place_binary` gives: a
+/// descriptor this process held open for writing can be inherited by another test thread's
+/// fork, and Linux refuses to run the file until that child execs ("text file busy"). Never a
+/// hard link of the text file: that is the same file, the one this process wrote.
+pub fn write_program(path: &Path, text: impl AsRef<[u8]>) {
+    let scratch = tempfile::tempdir().expect("a scratch folder");
+    let source = scratch.path().join("program");
     std::fs::write(&source, text).expect("write the program's text");
     // Gone first: `cp` over a file already there would write into it in place.
     let _ = std::fs::remove_file(path);

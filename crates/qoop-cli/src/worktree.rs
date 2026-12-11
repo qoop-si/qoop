@@ -2328,9 +2328,7 @@ mod tests {
             assert!(ok, "git {args:?}");
         };
         let gh = at("gh");
-        std::fs::write(&gh, "#!/bin/sh\necho Pat\n").expect("gh");
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&gh, "#!/bin/sh\necho Pat\n");
         for (name, origin) in [
             ("own", "git@github.com:pat/own.git"),
             ("org", "https://github.com/bigco/app"),
@@ -2441,9 +2439,7 @@ mod tests {
             assert!(ok, "git {args:?}");
         };
         let gh = at("gh");
-        std::fs::write(&gh, "#!/bin/sh\necho pat\n").expect("gh");
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&gh, "#!/bin/sh\necho pat\n");
         for name in ["named/qoop", "elsewhere/qoop"] {
             std::fs::create_dir_all(at(name)).expect("repo");
             git(&at(name), &["init", "-q"]);
@@ -2529,16 +2525,13 @@ mod tests {
         }
         let pids = dir.path().join("pids");
         let gh = dir.path().join("gh");
-        std::fs::write(
+        qoop_testkit::write_program(
             &gh,
             format!(
                 "#!/bin/sh\nsleep 30 &\necho $$ $! > '{}'\nwait\necho us\n",
                 pids.display()
             ),
-        )
-        .expect("gh");
-        std::fs::set_permissions(&gh, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        );
         // The gh stub sleeps 30 s: back long before it means the deadline held. Loose on purpose,
         // a loaded machine runs the git calls slowly too.
         let start = std::time::Instant::now();

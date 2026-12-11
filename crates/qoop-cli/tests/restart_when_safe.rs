@@ -293,8 +293,7 @@ impl Daemon {
     /// A program on the daemon's `PATH`: a shell script with this body.
     fn install_program(&self, name: &str, body: &str) {
         let path = self.bin.join(name);
-        std::fs::write(&path, format!("#!/bin/sh\n{body}")).expect("the program");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        qoop_testkit::write_program(&path, format!("#!/bin/sh\n{body}"));
     }
 
     /// The stand-in agent: says it is working in a conversation, then idle once `go`
@@ -314,8 +313,7 @@ impl Daemon {
             go = go.display(),
         );
         let path = self.bin.join("droid");
-        std::fs::write(&path, script).expect("the agent");
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        qoop_testkit::write_program(&path, &script);
     }
 }
 
@@ -1928,7 +1926,7 @@ fn serve_release(d: &Daemon, handoff: bool) -> PathBuf {
         std::fs::create_dir_all(dir).expect("dir");
     }
     let fresh = pack.join("qoop");
-    std::fs::write(
+    qoop_testkit::write_program(
         &fresh,
         format!(
             "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'qoop {NEXT}'; exit 0; fi\n{}exec '{}' \"$@\"\n",
@@ -1939,9 +1937,7 @@ fn serve_release(d: &Daemon, handoff: bool) -> PathBuf {
             },
             env!("CARGO_BIN_EXE_qoop")
         ),
-    )
-    .expect("script");
-    std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let tarball = pack.join("release.tar.gz");
     let tar = Command::new("tar")
         .arg("-czf")
@@ -2095,8 +2091,7 @@ fn install_script(exe: &Path, version: &str, extra: &str) {
         "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'qoop {version}'; exit 0; fi\n{extra}exec '{}' \"$@\"\n",
         env!("CARGO_BIN_EXE_qoop")
     );
-    std::fs::write(&next, script).expect("script");
-    std::fs::set_permissions(&next, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    qoop_testkit::write_program(&next, &script);
     std::fs::rename(&next, exe).expect("replace");
 }
 
@@ -2605,15 +2600,13 @@ fn the_daemon_says_when_a_newer_qoop_is_on_disk_and_runs_the_file_once() {
     // A newer one, which counts its own runs.
     let runs = d.dir.path().join("runs");
     let counting = d.exe.with_file_name("counting");
-    std::fs::write(
+    qoop_testkit::write_program(
         &counting,
         format!(
             "#!/bin/sh\necho x >> '{}'\necho 'qoop {NEXT}'\n",
             runs.display()
         ),
-    )
-    .expect("script");
-    std::fs::set_permissions(&counting, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     std::fs::rename(&counting, &d.exe).expect("replace");
     let socket = d.socket();
     let asks: Vec<_> = (0..4)
@@ -2669,12 +2662,10 @@ fn a_binary_that_fails_to_say_its_version_is_not_run_for_every_ask() {
     let d = Daemon::start_installed();
     let runs = d.dir.path().join("runs");
     let broken = d.exe.with_file_name("broken");
-    std::fs::write(
+    qoop_testkit::write_program(
         &broken,
         format!("#!/bin/sh\necho x >> '{}'\nexit 1\n", runs.display()),
-    )
-    .expect("script");
-    std::fs::set_permissions(&broken, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     std::fs::rename(&broken, &d.exe).expect("replace");
     let ready = |d: &Daemon| match d.ask_as_watcher(ControlRequest::UpdateState {
         id: format!("state-{}", unique()),

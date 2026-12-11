@@ -189,16 +189,13 @@ mod tests {
     /// up, a second look writes nothing, and an agent removed on purpose stays removed.
     #[test]
     fn a_look_sets_up_what_arrived_once_and_respects_a_removal() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().expect("home");
         let home = home.path();
         let config = home.join(".config/qoop");
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).expect("bin");
         for agent in ["claude", "gemini"] {
-            std::fs::write(bin.join(agent), "#!/bin/sh\n").expect("agent");
-            std::fs::set_permissions(bin.join(agent), std::fs::Permissions::from_mode(0o755))
-                .expect("mode");
+            qoop_testkit::write_program(&bin.join(agent), "#!/bin/sh\n");
         }
         crate::hooks::set_off(&config, "skills", &["claude"], true).expect("off");
 

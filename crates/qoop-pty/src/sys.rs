@@ -1510,12 +1510,7 @@ mod identity_chain {
         let dir = std::env::temp_dir().join(format!("qoop-ident-{}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("dir");
         let script = dir.join("claude");
-        std::fs::write(&script, "#!/bin/sh\nsleep 5\n").expect("write");
-        std::fs::set_permissions(
-            &script,
-            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-        )
-        .expect("chmod");
+        qoop_testkit::write_program(&script, "#!/bin/sh\nsleep 5\n");
 
         let mut child = std::process::Command::new(&script).spawn().expect("spawn");
         let pid = Pid(child.id() as i32);

@@ -1728,19 +1728,16 @@ mod tests {
     /// blocked; a payload with no kind at all is an older build and stays blocked.
     #[test]
     fn the_claude_hook_reports_blocked_only_for_notifications_that_wait_on_the_person() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let script = dir.path().join("qoop-hook.sh");
         std::fs::write(&script, target("claude").body).expect("write");
         // A stand-in `qoop` that writes down what it was asked to report.
         let log = dir.path().join("reports");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let report = |payload: &str| -> String {
             let _ = std::fs::remove_file(&log);
             let mut child = std::process::Command::new("/bin/sh")
@@ -1793,18 +1790,15 @@ mod tests {
     /// reported as one, every surface showed a closing tab as done for a moment.
     #[test]
     fn the_claude_hook_says_done_for_a_turn_end_only() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let script = dir.path().join("qoop-hook.sh");
         std::fs::write(&script, target("claude").body).expect("write");
         let log = dir.path().join("reports");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let report = |payload: &str| -> String {
             let _ = std::fs::remove_file(&log);
             let mut child = std::process::Command::new("/bin/sh")
@@ -1834,18 +1828,15 @@ mod tests {
     /// onboarding conversation, its title and its subagent under another space's tab.
     #[test]
     fn the_claude_hook_reports_nothing_from_a_backgrounded_session() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let script = dir.path().join("qoop-hook.sh");
         std::fs::write(&script, target("claude").body).expect("write");
         let log = dir.path().join("reports");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let report = |job_dir: &str| -> String {
             let _ = std::fs::remove_file(&log);
             let mut child = std::process::Command::new("/bin/sh")
@@ -1879,20 +1870,17 @@ mod tests {
     /// installed earlier still pass `working` for it, and still report `starting`.
     #[test]
     fn a_session_start_reports_starting() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let log = dir.path().join("reports");
         let fake = dir.path().join("qoop");
         // The rules a session start also asks for are not a report.
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!(
                 "#!/bin/sh\n[ \"$1\" = task ] && exit 0\necho \"$*\" >> '{}'\n",
                 log.display()
             ),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let report = |agent: &str, arg: &str, payload: &str| -> String {
             let _ = std::fs::remove_file(&log);
             let script = dir.path().join(format!("{agent}.sh"));
@@ -1956,7 +1944,6 @@ mod tests {
     /// do, so its repo block is that repository's; not where the hook happened to start.
     #[test]
     fn the_rules_run_in_the_payloads_cwd() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let repo = dir.path().join("work repo");
         let elsewhere = dir.path().join("elsewhere");
@@ -1965,12 +1952,10 @@ mod tests {
         }
         let repo = repo.canonicalize().expect("real path");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             "#!/bin/sh\n[ \"$1 $2\" = \"task rules\" ] && echo \"rules in $(pwd -P)\"\nexit 0\n",
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let payload = serde_json::json!({"hook_event_name": "SessionStart", "cwd": repo});
         for (agent, arg) in [("claude", ""), ("codex", "working"), ("gemini", "working")] {
             let script = dir.path().join(format!("{agent}.sh"));
@@ -2001,21 +1986,18 @@ mod tests {
     /// (a daemon slow to answer a report it took) is not sent twice.
     #[test]
     fn the_claude_hook_still_reports_a_turns_end_to_an_older_qoop() {
-        use std::os::unix::fs::PermissionsExt;
         // The reports one Stop makes against a fake qoop whose `hook-report` runs `refuse`.
         let reports_with = |refuse: &str| -> Vec<String> {
             let dir = tempfile::tempdir().expect("a directory");
             let log = dir.path().join("reports");
             let fake = dir.path().join("qoop");
-            std::fs::write(
+            qoop_testkit::write_program(
                 &fake,
                 format!(
                     "#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\n{refuse}\nexit 0\n",
                     log.display()
                 ),
-            )
-            .expect("write");
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            );
             let script = dir.path().join("qoop-hook.sh");
             std::fs::write(&script, target("claude").body).expect("write");
             let payload = serde_json::json!({
@@ -2058,21 +2040,18 @@ mod tests {
     /// A qoop older than the event refuses it, so the failure goes again bare and arrives.
     #[test]
     fn the_claude_hook_says_why_a_turn_failed() {
-        use std::os::unix::fs::PermissionsExt;
         // The reports one StopFailure makes against a fake qoop whose `hook-report` runs `refuse`.
         let reports_with = |error: &str, message: &str, refuse: &str| -> Vec<String> {
             let dir = tempfile::tempdir().expect("a directory");
             let log = dir.path().join("reports");
             let fake = dir.path().join("qoop");
-            std::fs::write(
+            qoop_testkit::write_program(
                 &fake,
                 format!(
                     "#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\n{refuse}\nexit 0\n",
                     log.display()
                 ),
-            )
-            .expect("write");
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            );
             let script = dir.path().join("qoop-hook.sh");
             std::fs::write(&script, target("claude").body).expect("write");
             // The shape a real StopFailure had (Claude Code 2.1.341, an invalid key).
@@ -2144,16 +2123,13 @@ mod tests {
     /// characters.
     #[test]
     fn the_claude_hook_reports_the_turns_last_paragraph_at_its_end() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let log = dir.path().join("reports");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\nprintf '%s|' \"$@\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let script = dir.path().join("qoop-hook.sh");
         std::fs::write(&script, target("claude").body).expect("write");
         // A Stop payload as a real one has it (captured from Claude Code), with the transcript
@@ -2358,18 +2334,15 @@ mod tests {
     /// otherwise put a tab whose own turn is over back to working.
     #[test]
     fn the_claude_hook_reports_nothing_for_a_subagent() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let script = dir.path().join("qoop-hook.sh");
         std::fs::write(&script, target("claude").body).expect("write");
         let log = dir.path().join("reports");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let report = |payload: &str| -> String {
             let _ = std::fs::remove_file(&log);
             let mut child = std::process::Command::new("/bin/sh")
@@ -2655,13 +2628,10 @@ mod tests {
         let log = dir.path().join("argv");
         // A stand-in qoop that records its argv.
         let qoop = bin.join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &qoop,
             format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&qoop, std::fs::Permissions::from_mode(0o700)).expect("chmod");
+        );
         let hook = dir.path().join("qoop-droid-session.sh");
         std::fs::write(&hook, SESSION_HOOK).expect("write");
 
@@ -3060,16 +3030,13 @@ mod tests {
     /// older one on a remote) leaves the hook quiet and successful.
     #[test]
     fn a_session_start_prints_the_task_rules_and_nothing_else_does() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let fake = dir.path().join("qoop");
         let set_fake = |rules: &str| {
-            std::fs::write(
+            qoop_testkit::write_program(
                 &fake,
                 format!("#!/bin/sh\n[ \"$1\" = task ] && {rules}\nexit 0\n"),
-            )
-            .expect("write");
-            std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            );
         };
         let run = |agent: &str, payload: &str, inside: bool| -> String {
             let script = dir.path().join(format!("{agent}.sh"));
@@ -3261,16 +3228,13 @@ mod tests {
     /// knows it: Claude's own list, none for Gemini.
     #[test]
     fn every_hook_counts_sub_agents_and_claims_no_state_for_them() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let log = dir.path().join("calls");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let calls = |agent: &str, arg: &str, payload: &str| -> Vec<String> {
             let _ = std::fs::remove_file(&log);
             let script = dir.path().join(format!("{agent}.sh"));
@@ -3430,16 +3394,13 @@ mod tests {
     /// Gemini through `write_file` and `replace`. Codex and Gemini send the prompt head.
     #[test]
     fn an_edit_attempt_begins_the_task_and_nothing_else_does() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let log = dir.path().join("calls");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let calls = |agent: &str, arg: &str, payload: &str| -> String {
             let _ = std::fs::remove_file(&log);
             let script = dir.path().join(format!("{agent}.sh"));
@@ -3542,16 +3503,13 @@ mod tests {
     /// nothing does not. Measured on a real Claude: it wrote both files through Bash.
     #[test]
     fn a_turn_that_changed_the_repo_begins_the_task() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let log = dir.path().join("calls");
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             format!("#!/bin/sh\necho \"$*\" >> '{}'\n", log.display()),
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let repo = dir.path().join("repo");
         std::fs::create_dir(&repo).expect("repo");
         let git = |args: &[&str]| {

@@ -805,7 +805,6 @@ pub(crate) fn run(rest: &[String]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::os::unix::fs::PermissionsExt;
 
     const OPENED: i64 = 1_791_000_000;
 
@@ -909,8 +908,7 @@ mod tests {
 
         fn stub(&self, body: &str) {
             let gh = self.at("bin/gh");
-            std::fs::write(&gh, format!("#!/bin/sh\n{body}")).expect("gh");
-            std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+            qoop_testkit::write_program(&gh, format!("#!/bin/sh\n{body}"));
         }
 
         /// Only the stub's folder: a `gh` installed on the machine (CI runners have one) must

@@ -13,4 +13,5 @@ thiserror = { workspace = true }
 qoop-domain = { path = "../qoop-domain" }
 
 [dev-dependencies]
+qoop-testkit = { path = "../qoop-testkit" }
 proptest = { workspace = true }

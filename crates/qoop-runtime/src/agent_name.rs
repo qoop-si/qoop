@@ -163,7 +163,7 @@ mod tests {
     /// A program that is a shell script: `body` is its text.
     fn script(dir: &Path, name: &str, body: &str) -> PathBuf {
         let path = dir.join(name);
-        qoop_testkit::write_program(&path, &format!("#!/bin/sh\n{body}\n"));
+        qoop_testkit::write_program(&path, format!("#!/bin/sh\n{body}\n"));
         path
     }
 

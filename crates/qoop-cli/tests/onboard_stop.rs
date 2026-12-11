@@ -6,7 +6,6 @@
 #[test]
 fn ctrl_c_in_onboarding_says_the_next_step_and_exits_130() {
     use std::io::Write;
-    use std::os::unix::fs::PermissionsExt;
     use std::process::Stdio;
     use std::time::{Duration, Instant};
 
@@ -15,12 +14,10 @@ fn ctrl_c_in_onboarding_says_the_next_step_and_exits_130() {
     // An installed agent qass would start on, which writes down that it ran.
     std::fs::create_dir(at("bin")).expect("bin");
     let stub = at("bin").join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &stub,
         format!("#!/bin/sh\ntouch '{}'\n", at("ran").display()),
-    )
-    .expect("stub");
-    std::fs::set_permissions(&stub, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    );
     // `script` gives the wizard a terminal of its own; the shell around it reads the terminal's
     // settings before and after, and the exit code. The byte 0x03 reaches the wizard as Ctrl-C.
     let shell = format!(

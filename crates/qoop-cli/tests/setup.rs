@@ -44,9 +44,7 @@ impl Home {
         }
         std::fs::set_permissions(home.at("rt"), std::fs::Permissions::from_mode(0o700))
             .expect("chmod");
-        home.write("bin/qoop", STUB);
-        std::fs::set_permissions(home.at("bin/qoop"), std::fs::Permissions::from_mode(0o755))
-            .expect("chmod");
+        home.exe("bin/qoop", STUB);
         let (ok, out, err) = home.qoop(&["skills", "install"]);
         assert!(ok, "skills install: {out} {err}");
         home
@@ -61,6 +59,13 @@ impl Home {
         let path = self.at(rel);
         std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
         std::fs::write(path, body).expect("write");
+    }
+
+    /// A program at `rel`, written so this process never holds it open for writing.
+    fn exe(&self, rel: &str, body: &str) {
+        let path = self.at(rel);
+        std::fs::create_dir_all(path.parent().expect("parent")).expect("dir");
+        qoop_testkit::write_program(&path, body);
     }
 
     fn command(&self, program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
@@ -322,15 +327,10 @@ fn settings_tick_once_saved_and_clean() {
 fn settings_wait_on_how_the_agents_start_and_propose_only_flags_their_help_lists() {
     let home = Home::new();
     let stub = |name: &str, help: &str| {
-        home.write(
+        home.exe(
             &format!("bin/{name}"),
             &format!("#!/bin/sh\necho '{help}'\n"),
         );
-        std::fs::set_permissions(
-            home.at(&format!("bin/{name}")),
-            std::fs::Permissions::from_mode(0o755),
-        )
-        .expect("chmod");
     };
     stub(
         "claude",
@@ -591,9 +591,7 @@ fn what_i_may_do_shows_own_repo_for_each_picked_project() {
     // No `gh` on the path: nothing is anyone's own.
     let line = home.item(4);
     assert!(line.contains("own repo: api no, web no"), "{line}");
-    home.write("bin/gh", "#!/bin/sh\necho me\n");
-    std::fs::set_permissions(home.at("bin/gh"), std::fs::Permissions::from_mode(0o755))
-        .expect("chmod");
+    home.exe("bin/gh", "#!/bin/sh\necho me\n");
     // `own_repo` gives git and gh 300 ms: a loaded test run can miss that once, never thrice.
     let line = (0..3)
         .map(|_| home.item(4))
@@ -847,14 +845,12 @@ fn a_server_folder_gets_its_own_ssh_space_and_only_plain_words_reach_ssh() {
 #[test]
 fn a_server_s_projects_are_plain_absolute_folders_read_without_a_password() {
     let home = Home::new();
-    home.write(
+    home.exe(
         "bin/ssh",
         "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$SETUP_STUB/ssh.args\"\n\
          [ -f \"$SETUP_STUB/ssh.rc\" ] && exit \"$(cat \"$SETUP_STUB/ssh.rc\")\"\n\
          cat \"$SETUP_STUB/ssh.out\"\n",
     );
-    std::fs::set_permissions(home.at("bin/ssh"), std::fs::Permissions::from_mode(0o755))
-        .expect("chmod");
     home.write(
         "stub/ssh.out",
         "/home/u/api/.git\n/srv/shop/.git\n/home/u/x y/.git\n/srv/\x1b[31mred/.git\nrel/.git\n\
@@ -902,9 +898,7 @@ fn remotes(home: &Home, list: &[(&str, &str)]) {
 #[test]
 fn on_sh_hands_ssh_a_saved_target_whole_and_nothing_that_runs_a_command_here() {
     let home = Home::new();
-    home.write("bin/ssh", SSH_STUB);
-    std::fs::set_permissions(home.at("bin/ssh"), std::fs::Permissions::from_mode(0o755))
-        .expect("chmod");
+    home.exe("bin/ssh", SSH_STUB);
     let on = home.at("d/qoop/qass/.claude/skills/qass/on.sh");
     let run = |name: &str| {
         let _ = std::fs::remove_file(home.at("stub/ssh.log"));
@@ -956,9 +950,7 @@ fn on_sh_hands_ssh_a_saved_target_whole_and_nothing_that_runs_a_command_here() {
 #[test]
 fn a_folder_on_a_remote_gets_a_space_there_and_undo_says_how_to_take_qoop_off() {
     let home = Home::new();
-    home.write("bin/ssh", SSH_STUB);
-    std::fs::set_permissions(home.at("bin/ssh"), std::fs::Permissions::from_mode(0o755))
-        .expect("chmod");
+    home.exe("bin/ssh", SSH_STUB);
     let (ok, _, err) = home.setup(&["remote-space", "box", "/srv/shop"]);
     assert!(!ok && err.contains("not a qoop remote"), "{err}");
     remotes(&home, &[("box", "-p 2222 me@box")]);

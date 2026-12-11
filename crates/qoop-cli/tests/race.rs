@@ -42,9 +42,7 @@ impl Stack {
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_qoop"), bin.join("qoop")).unwrap();
         let stub = STUB.replace("@DIR@", &dir.path().display().to_string());
-        std::fs::write(bin.join("claude"), stub).unwrap();
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        qoop_testkit::write_program(&bin.join("claude"), &stub);
         std::fs::create_dir_all(dir.path().join("w")).unwrap();
         let mut stack = Self { child: None, dir };
         let child = stack

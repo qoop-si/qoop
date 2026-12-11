@@ -4160,6 +4160,7 @@ dependencies = [
  "libc",
  "proptest",
  "qoop-domain",
+ "qoop-testkit",
  "thiserror 2.0.20",
 ]
 
@@ -4169,6 +4170,7 @@ version = "0.29.0"
 dependencies = [
  "qoop-domain",
  "qoop-proto",
+ "qoop-testkit",
  "serde",
  "serde_json",
  "tempfile",
@@ -4206,6 +4208,7 @@ name = "qoop-setup"
 version = "0.29.0"
 dependencies = [
  "qoop-domain",
+ "qoop-testkit",
  "serde",
  "tempfile",
  "thiserror 2.0.20",
@@ -4270,6 +4273,7 @@ dependencies = [
  "qoop-proto",
  "qoop-remote",
  "qoop-runtime",
+ "qoop-testkit",
  "serde",
  "serde_json",
  "tempfile",

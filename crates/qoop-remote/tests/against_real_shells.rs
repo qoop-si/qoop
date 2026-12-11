@@ -105,10 +105,7 @@ fn a_remote_with_no_daemon_says_so() {
 fn something_that_is_not_a_daemon_is_not_mistaken_for_one() {
     let dir = tempfile::tempdir().expect("tempdir");
     let fake = dir.path().join("qoopd");
-    std::fs::write(&fake, "#!/bin/sh\necho 'I am not a daemon'\n").expect("write");
-    let mut perms = std::fs::metadata(&fake).expect("metadata").permissions();
-    <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&fake, perms).expect("chmod");
+    qoop_testkit::write_program(&fake, "#!/bin/sh\necho 'I am not a daemon'\n");
 
     let transport = LocalTransport::new("/bin/sh");
     let boot = Bootstrap::new(&transport, fake.display().to_string());
@@ -133,10 +130,7 @@ fn a_real_hello_is_read_through_a_noisy_login_shell() {
         "codec_generation": qoop_remote::CODEC_FLOOR,
         "platform": "linux",
     });
-    std::fs::write(&fake, format!("#!/bin/sh\necho '{hello}'\n")).expect("write");
-    let mut perms = std::fs::metadata(&fake).expect("metadata").permissions();
-    <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&fake, perms).expect("chmod");
+    qoop_testkit::write_program(&fake, format!("#!/bin/sh\necho '{hello}'\n"));
 
     let transport = LocalTransport::new("/bin/sh");
     let boot = Bootstrap::new(&transport, fake.display().to_string());
@@ -158,10 +152,7 @@ fn a_daemon_path_with_shell_characters_is_one_word() {
         "codec_generation": qoop_remote::CODEC_FLOOR,
         "platform": "linux",
     });
-    std::fs::write(&fake, format!("#!/bin/sh\necho '{hello}'\n")).expect("write");
-    let mut perms = std::fs::metadata(&fake).expect("metadata").permissions();
-    <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&fake, perms).expect("chmod");
+    qoop_testkit::write_program(&fake, format!("#!/bin/sh\necho '{hello}'\n"));
 
     let transport = LocalTransport::new("/bin/sh");
     let boot = Bootstrap::new(&transport, fake.display().to_string());

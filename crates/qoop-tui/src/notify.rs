@@ -1002,18 +1002,15 @@ mod tests {
     /// them runs.
     #[test]
     fn the_click_runs_through_a_real_shell_with_its_paths_whole() {
-        use std::os::unix::fs::PermissionsExt as _;
         let root = tempfile::tempdir().expect("tempdir");
         let odd = "it's a \"dir\" $(touch pwned) `touch pwned2`";
         let dir = root.path().join(odd);
         std::fs::create_dir_all(&dir).expect("dir");
         let qoop = dir.join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &qoop,
             "#!/bin/sh\nprintf '%s|%s|%s' \"$QOOP_RUNTIME_DIR\" \"$1\" \"$2\"\n",
-        )
-        .expect("script");
-        std::fs::set_permissions(&qoop, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let runtime = dir.join("run time");
         let click = Click {
             qoop,
