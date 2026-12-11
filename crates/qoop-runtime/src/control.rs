@@ -3047,6 +3047,11 @@ pub struct AgentRow {
     /// above zero, and zero from a daemon that predates it: an older client ignores the key.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub lost_background: u32,
+    /// The agent that was killed in this live tab (a nonzero exit with nobody typing), until an
+    /// agent runs here again: the row reads as a plain shell meanwhile, and `qoop wake --tab`
+    /// resumes it. Written only when there is one, and absent from a daemon that predates it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exited: Option<ExitedRow>,
     /// The task the agent in this terminal opened and has not had closed (`qoop task`).
     /// Absent when there is none, and from a daemon that predates tasks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3188,6 +3193,13 @@ pub struct MenuChoice {
     /// what to do differently"): a client offers it with a field, answered `AnswerMenuText`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tell: bool,
+}
+
+/// The agent a tab lost to a kill: its program, and when (unix seconds).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExitedRow {
+    pub program: String,
+    pub at: i64,
 }
 
 /// A command a shell finished. Says nothing of what the command was: any program can print
@@ -3909,6 +3921,7 @@ mod tests {
             background: 0,
             subagents: 0,
             lost_background: 0,
+            exited: None,
             task: None,
             terminal: 3,
             workspace: 1,

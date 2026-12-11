@@ -3,8 +3,9 @@
 #
 # Reads `qoop agents --watch --json` (the whole row array on every change) of this Mac and
 # of every remote in `qoop remote ls`, and prints a line only when an agent reaches a
-# state that waits on somebody (idle, blocked, failed, done, sleeping), or sleeps, or
-# closes. A row also changes on every tool call (activity, cwd), so only terminal,
+# state that waits on somebody (idle, blocked, failed, done, sleeping, exited), or sleeps, or
+# closes. `exited`: the agent was killed in its live tab (`exited` on its row), shown as that
+# agent's own row so the tab does not read as closed. A row also changes on every tool call (activity, cwd), so only terminal,
 # generation and state are compared. Its own terminal is skipped, and so is every tab the owner
 # asked qass to leave alone (`qass_skip` on its row): nothing is said of it, whatever it does.
 #
@@ -39,7 +40,7 @@
 #
 # Quiet (the default; QASS_QUIET=0 gives everything above and nothing below). Every line wakes
 # qass, and a wake re-reads its whole conversation, so only what needs it now is said now:
-# - At once, with whatever is held: ->blocked, ->failed, ->closed, a task stage that just
+# - At once, with whatever is held: ->blocked, ->failed, ->closed, ->exited, a task stage that just
 #   became waiting-human, a first claim of done (:claimed), hands-off->idle, daemon-gone with agents on it, a link down for
 #   QASS_LINKDOWN seconds (60). Everything else is held, one entry per agent, and printed in
 #   one block, so Monitor brings several in one wake.
@@ -124,10 +125,12 @@ watch_for="${QASS_WATCH_FOR:-1740}"
 started="$(date +%s)"
 
 defs='
-def rows: map(select(.agent == true and ($at != "" or .terminal != $self)
+def dead: .agent != true and (.exited // null) != null;
+def rows: map(select((.agent == true or dead) and ($at != "" or .terminal != $self)
                      and (.terminal as $t | $skip | index($t)) == null))
+          | map(if dead then . + {state: "exited", program: .exited.program} else . end)
           | map({key: (.terminal | tostring), value: .}) | from_entries;
-def waits: . as $s | ["idle", "blocked", "failed", "done", "sleeping"] | index($s) != null;
+def waits: . as $s | ["idle", "blocked", "failed", "done", "sleeping", "exited"] | index($s) != null;
 def clean: tostring | gsub("[^\\p{L}\\p{N} ._/-]"; "") | .[0:40];
 def place: tostring | gsub("[^\\p{L}\\p{N} ._/~-]"; "");
 def task: if .task == null then "" else
@@ -163,6 +166,9 @@ diff="$defs$handed"'
 ($a | rows) as $old | ($b | rows) as $new
 | ($new | to_entries[] | .value as $r | $old[.key] as $o
    | if handed($r; $o) then line($r; "handed")
+     # Before the generation check: the shell left behind is a new generation, but its news
+     # is that the agent died, not that one restarted.
+     elif $r.state == "exited" and $o != null and $o.state != "exited" then line($r; $o.state)
      elif $o == null then (if ($r.state | waits) then line($r; "new") else empty end)
      elif $o.generation != $r.generation then
        (if ($r.state | waits) then line($r; "restarted") else empty end)
@@ -354,7 +360,7 @@ facts() {
     while IFS= read -r l; do
         i=$((i + 1))
         [ -n "$l" ] && parse_line "$l" && [ -z "$L_LABEL" ] && [ "$n" -lt 12 ] || continue
-        case "$L_STATE" in closed | sleeping) continue ;; esac
+        case "$L_STATE" in closed | sleeping | exited) continue ;; esac
         n=$((n + 1))
         perl -e 'alarm 2; exec @ARGV' qoop qass brief "$L_T" --json < /dev/null > "$tmp/$i.out" 2>/dev/null &
         pids="$pids $i:$!"
@@ -453,7 +459,7 @@ urgent() {
     local s_t s_gen s_state s_stage _
     case "$1" in *daemon-gone | */link-down | */link-up) return 0 ;; esac
     parse_line "$1" || return 0
-    case "$L_STATE" in blocked | failed | closed | limited) return 0 ;; esac
+    case "$L_STATE" in blocked | failed | closed | limited | exited) return 0 ;; esac
     [ "$L_FROM" != hands-off ] || return 0
     if [ "$L_STAGE" = waiting-human ] || [ -n "$L_CLAIMED" ]; then
         read -r s_t s_gen s_state s_stage _ <<< "$(said_of "$L_LABEL" "$L_T")"

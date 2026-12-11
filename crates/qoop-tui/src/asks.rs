@@ -2861,6 +2861,7 @@ mod tests {
             background: 0,
             subagents: 0,
             lost_background: 0,
+            exited: None,
             task: None,
             news: false,
             terminal,

@@ -1463,10 +1463,9 @@ pub(crate) fn run_wake(args: &[String]) -> std::io::Result<()> {
         let spaces = link.spaces().await?;
         let workspace = match (&target.space, target.tab) {
             (Some(wanted), _) => Some(resolve_space(&spaces, wanted)?),
-            (None, Some(tab)) => Some(
-                space_of_tab(&spaces, tab)
-                    .ok_or_else(|| std::io::Error::other(format!("there is no tab {tab} asleep")))?,
-            ),
+            // Not asleep: the daemon finds its space, for a tab whose agent was killed (it
+            // resumes that one) and says so for a tab that is not there.
+            (None, Some(tab)) => space_of_tab(&spaces, tab),
             (None, None) => None,
         };
         match link
@@ -2400,6 +2399,7 @@ mod tests {
             background: 0,
             subagents: 0,
             lost_background: 0,
+            exited: None,
             task: None,
             news: false,
             terminal,

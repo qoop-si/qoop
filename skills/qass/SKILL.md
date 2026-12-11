@@ -103,8 +103,8 @@ for them. A task closed verified gets its one line at once: what now works and w
 ## On every event line
 
 A line looks like `T52 g3 claude working->idle "title" /path stop:<id> allowed:<verdict>@<unix>`; `->sleeping` and
-`->closed` go to "Asleep or gone". It may end `task:<id>:<stage>`, plus `:claimed` once the worker said done.
-A line starting with a remote's name (`ubox/T2 ...`) is an agent there: see "Remotes".
+`->closed` go to "Asleep or gone". `->exited`: its agent was killed and the tab is a shell now: `qoop wake --tab <n>`, then prompt it to check what it lost (its row's `lost_background`).
+It may end `task:<id>:<stage>`, plus `:claimed` once the worker said done. A line starting with a remote's name (`ubox/T2 ...`) is an agent there: see "Remotes".
 A line `ASK E75 answered a -> T224` (or `ASK E3 passed text -> qass`) says the owner answered a card
 from the inbox and it went out: it needs nothing, `qoop ask ls` still shows the card.
 One wake may bring several lines, most urgent first: handle each. Work in progress that stopped

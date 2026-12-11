@@ -43,6 +43,7 @@ fn agent(terminal: u32, workspace: i64, program: &str, state: &str) -> AgentRow 
         background: 0,
         subagents: 0,
         lost_background: 0,
+        exited: None,
         task: None,
         news: false,
         terminal,
