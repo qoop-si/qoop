@@ -63,16 +63,14 @@ fn an_update_leaves_hooks_and_skills_current() {
     let exe = root.join("bin/qoop");
     qoop_testkit::place_binary(Path::new(env!("CARGO_BIN_EXE_qoop")), &exe);
     let fresh = root.join("pack/qoop");
-    std::fs::write(
+    qoop_testkit::write_program(
         &fresh,
         format!(
             "#!/bin/sh\n[ \"$1\" = --version ] && {{ echo 'qoop 9.9.9'; exit 0; }}\n\
              exec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_qoop")
         ),
-    )
-    .expect("fresh");
-    std::fs::set_permissions(&fresh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let tarball = root.join("pack/release.tar.gz");
     let tar = Command::new("tar")
         .arg("-czf")

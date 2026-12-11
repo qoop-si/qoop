@@ -4,7 +4,6 @@
 //! losing work, the round trip that has to bring the same tabs back, and the paths that
 //! must not leave a space half awake.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -857,12 +856,10 @@ async fn a_program_posing_as_the_board_page_keeps_its_tab_awake() {
 async fn a_wake_types_the_board_page_only_into_qasss_board_tab() {
     let scratch = tempfile::tempdir().expect("tempdir");
     let exe = scratch.path().join("qoop-page");
-    std::fs::write(
+    qoop_testkit::write_program(
         &exe,
         "#!/bin/sh\necho \"PAGE-UP-$1-$2\"\nwhile read -r l; do :; done\n",
-    )
-    .expect("the stand-in");
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let d = TestDaemon::start_moving_onto(Path::new("/bin/sh"), Some(&exe)).await;
     let mut c = d.attach("page").await;
     let qass = new_space(&mut c, "qass").await;

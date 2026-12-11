@@ -27,9 +27,7 @@ impl Stack {
         std::fs::create_dir_all(&bin).unwrap();
         std::fs::create_dir_all(dir.path().join("work")).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_qoop"), bin.join("qoop")).unwrap();
-        std::fs::write(bin.join("claude"), qoop_testkit::STUB_AGENT).unwrap();
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        qoop_testkit::write_program(&bin.join("claude"), qoop_testkit::STUB_AGENT);
         let mut stack = Self { child: None, dir };
         stack.spawn_daemon();
         qoop_testkit::open_first_terminal(&qoop_testkit::socket_in(stack.dir.path()));

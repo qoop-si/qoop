@@ -1168,7 +1168,6 @@ mod tests {
     /// it asked nothing, and on the second stop.
     #[test]
     fn qass_stops_only_after_a_question_became_a_card() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().expect("a directory");
         let script = dir.path().join("cardcheck.sh");
         let body = QASS
@@ -1179,12 +1178,10 @@ mod tests {
         std::fs::write(&script, body).expect("write");
         // `qoop ask ls --json` answers one open card, `api`; `qoop qass persona`, plain.
         let fake = dir.path().join("qoop");
-        std::fs::write(
+        qoop_testkit::write_program(
             &fake,
             "#!/bin/sh\n[ \"$1\" = ask ] && echo '{\"live\":[{\"body\":{\"handle\":\"api\"}}],\"ended\":[]}'\ntrue\n",
-        )
-        .expect("write");
-        std::fs::set_permissions(&fake, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        );
         let stop = |said: &str, command: &str, active: bool| -> String {
             let transcript = dir.path().join("t.jsonl");
             let user = serde_json::json!({"message": {"role": "user", "content": "summary"}});
@@ -1326,7 +1323,6 @@ mod tests {
     /// voice and a failing `qoop` tell nothing; a changed skill still comes first.
     #[test]
     fn qass_hears_its_voice_once_it_changed() {
-        use std::os::unix::fs::PermissionsExt;
         let home = home_dir();
         let dirs = qass_dirs(&home);
         let skill = home.path().join("skill");
@@ -1346,17 +1342,14 @@ mod tests {
         // fails while `broken` exists.
         let voice = home.path().join("voice");
         let broken = home.path().join("broken");
-        std::fs::write(
-            bin.join("qoop"),
+        qoop_testkit::write_program(
+            &bin.join("qoop"),
             format!(
                 "#!/bin/sh\n[ -e '{}' ] && exit 1\n[ \"$1 $2\" = 'qass persona' ] && cat '{}' 2>/dev/null\ntrue\n",
                 broken.display(),
                 voice.display()
             ),
-        )
-        .expect("write");
-        std::fs::set_permissions(bin.join("qoop"), std::fs::Permissions::from_mode(0o755))
-            .expect("chmod");
+        );
         let run_with = |mode: &[&str], said: &str, active: bool, ran: &str| -> String {
             let transcript = home.path().join("t.jsonl");
             let user = serde_json::json!({"message": {"role": "user", "content": "wake"}});
@@ -1566,19 +1559,15 @@ mod tests {
     /// Each message of theirs checks the voice too.
     #[test]
     fn qass_starts_with_its_lessons_and_notes() {
-        use std::os::unix::fs::PermissionsExt;
         let home = tempfile::tempdir().expect("home");
         // A stand-in `qoop`, so no real one runs.
         let bin = home.path().join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
-        std::fs::write(
-            bin.join("qoop"),
+        qoop_testkit::write_program(
+            &bin.join("qoop"),
             // A long custom voice (about 2.9k), the worst case the start has to fit.
             "#!/bin/sh\n[ \"$1 $2\" = 'qass persona' ] && { echo 'Your voice: captain'; printf \"%${PAD:-2900}s\\n\" x; }\ntrue\n",
-        )
-        .expect("write");
-        std::fs::set_permissions(bin.join("qoop"), std::fs::Permissions::from_mode(0o755))
-            .expect("chmod");
+        );
         // A Mac's qass folder sits under `Application Support`: a space in every path.
         let dirs = QassDirs {
             data: home.path().join("Application Support/qass"),
@@ -1633,8 +1622,7 @@ mod tests {
             .find(|(n, _, _)| *n == "cardcheck.sh")
             .expect("cardcheck.sh")
             .1;
-        std::fs::write(&check, dirs.render(body)).expect("write");
-        std::fs::set_permissions(&check, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+        qoop_testkit::write_program(&check, dirs.render(body));
         let said = start();
         assert!(
             dirs.data.join("voice.log").exists(),

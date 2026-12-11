@@ -59,9 +59,7 @@ async fn a_checkout_is_read_against_where_it_left_main_and_runs_nothing_of_its_o
     let marked = |name: &str, marker: &Path| {
         let hook = dir.path().join(name);
         let script = format!("#!/bin/sh\ntouch '{}'\nexec cat \"$@\"\n", marker.display());
-        std::fs::write(&hook, script).expect("hook");
-        let exec = std::os::unix::fs::PermissionsExt::from_mode(0o755);
-        std::fs::set_permissions(&hook, exec).expect("chmod");
+        qoop_testkit::write_program(&hook, &script);
         hook.display().to_string()
     };
     let hook = marked("hook.sh", &marker);

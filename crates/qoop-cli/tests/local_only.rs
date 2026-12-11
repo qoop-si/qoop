@@ -178,15 +178,13 @@ fn scenario() {
     std::fs::create_dir_all(&bin).expect("bin");
     std::os::unix::fs::symlink(qoop(), bin.join("qoop")).expect("link qoop");
     let ssh = bin.join("ssh");
-    std::fs::write(
+    qoop_testkit::write_program(
         &ssh,
         format!(
             "#!/bin/sh\nfor a; do last=$a; done\nunset QOOP_SESSION\nQOOP_TEST_SANDBOX=1; HOME=\"$(dirname \"$0\")/home\"; export QOOP_TEST_SANDBOX HOME; mkdir -p \"$HOME\"\nQOOP_RUNTIME_DIR={} exec /bin/sh -c \"$last\"\n",
             remote.path().display()
         ),
-    )
-    .expect("ssh");
-    std::fs::set_permissions(&ssh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     // SAFETY: set before the runtime or any other thread but the listener's exists; the
     // listener reads no environment.
     unsafe {

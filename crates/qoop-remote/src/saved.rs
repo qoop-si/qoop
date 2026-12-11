@@ -438,9 +438,7 @@ mod tests {
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let fake = bin.join("qoop");
-        std::fs::write(&fake, "#!/bin/sh\nprintf '%s|' \"$@\"\n").expect("fake");
-        std::fs::set_permissions(&fake, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&fake, "#!/bin/sh\nprintf '%s|' \"$@\"\n");
         let out = std::process::Command::new("/bin/sh")
             .arg("-c")
             .arg(remote_command(&verb))

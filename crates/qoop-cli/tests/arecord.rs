@@ -2,7 +2,6 @@
 //! recording goes to the real `arecord` further along PATH (once, never back and forth),
 //! and with nothing to lend a microphone the answer is a failure, never silence.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Output;
 
@@ -23,12 +22,10 @@ fn arecord(dir: &Path, path: &str, args: &[&str], env: &[(&str, &str)]) -> Outpu
 /// A stand-in for a machine's own `arecord`, saying what it was given.
 fn real_arecord(dir: &Path) {
     let real = dir.join("arecord");
-    std::fs::write(
+    qoop_testkit::write_program(
         &real,
         "#!/bin/sh\necho \"real arecord $* handed=$QOOP_ARECORD_HANDED\"\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 }
 
 #[test]

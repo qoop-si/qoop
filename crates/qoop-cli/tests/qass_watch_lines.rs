@@ -3,7 +3,6 @@
 //! What each line says before it wakes qass: the brief's verdict (A1), a tab the owner is at held
 //! (A2), and a stop qass already handled riding (A3).
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -90,9 +89,7 @@ impl Watch {
     }
 
     fn exe(&self, rel: &str, body: &str) {
-        self.put(rel, body);
-        std::fs::set_permissions(self.path(rel), std::fs::Permissions::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&self.path(rel), body);
     }
 
     fn read(&self, rel: &str) -> String {

@@ -1109,9 +1109,7 @@ mod tests {
         let bin = home.join(".local/bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let qoop = bin.join("qoop");
-        std::fs::write(&qoop, what).expect("qoop");
-        std::fs::set_permissions(&qoop, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&qoop, what);
         qoop
     }
 
@@ -1139,9 +1137,7 @@ mod tests {
         let bin = home.path().join(".local/bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let qoro = bin.join("qoro");
-        std::fs::write(&qoro, b"#!/bin/sh\necho 'qoro 0.0.1'\n").expect("qoro");
-        std::fs::set_permissions(&qoro, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&qoro, "#!/bin/sh\necho 'qoro 0.0.1'\n");
         let out = swap(home.path(), "0.0.1", "0.0.2", &says("0.0.2"));
         assert!(
             out.status.success(),
@@ -1312,9 +1308,7 @@ mod tests {
         let real = home.path().join("opt");
         std::fs::create_dir_all(&real).expect("opt");
         let target = real.join("qoop");
-        std::fs::write(&target, says("0.0.1")).expect("qoop");
-        std::fs::set_permissions(&target, std::os::unix::fs::PermissionsExt::from_mode(0o755))
-            .expect("chmod");
+        qoop_testkit::write_program(&target, says("0.0.1"));
         let bin = home.path().join(".local/bin");
         std::fs::create_dir_all(&bin).expect("bin");
         std::os::unix::fs::symlink(&target, bin.join("qoop")).expect("link");

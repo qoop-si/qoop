@@ -1347,8 +1347,7 @@ fn fake_gh(dir: &Path, fails: bool) -> PathBuf {
          esac\n"
     };
     let gh = bin.join("gh");
-    std::fs::write(&gh, format!("#!/bin/sh\nd=$(dirname \"$0\")\n{body}")).expect("gh");
-    std::fs::set_permissions(&gh, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    qoop_testkit::write_program(&gh, format!("#!/bin/sh\nd=$(dirname \"$0\")\n{body}"));
     bin
 }
 
@@ -1601,12 +1600,10 @@ fn finish_pr_pushes_reuses_the_pr_and_keeps_the_worktree_until_gh_says_merged() 
         .expect("git on PATH");
     // A wrapper, not a symlink: git finds its helpers from its own path, not the link's.
     let wrapper = only_git.join("git");
-    std::fs::write(
+    qoop_testkit::write_program(
         &wrapper,
         format!("#!/bin/sh\nexec '{}' \"$@\"\n", real_git.display()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&wrapper, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let wt = add_worktree(&repo, "feat/h");
     commit(&wt, "h.txt", "h\n");
     let pr = qoop_alone(&repo, &["worktree", "finish", "feat/h", "--pr"], &only_git);
@@ -1746,8 +1743,7 @@ fn a_remote_step_that_fails_keeps_everything_and_a_rerun_finishes() {
 
     // The remote refuses every ref change while its update hook says no.
     let hook = bare.join("hooks/update");
-    std::fs::write(&hook, "#!/bin/sh\nexit 1\n").unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    qoop_testkit::write_program(&hook, "#!/bin/sh\nexit 1\n");
     let failed = qoop_in(&repo, &["worktree", "finish", "feat/r"], Some(&gh));
     std::fs::remove_file(&hook).unwrap();
     assert_eq!(failed.status.code(), Some(1), "{}", text(&failed.stdout));
@@ -1957,7 +1953,7 @@ fn a_branch_that_moved_after_its_proof_is_kept() {
     git(&repo, &["merge", "-q", "--ff-only", "refs/heads/feat/v"]);
     git(&repo, &["push", "-q", "origin", "main"]);
     let hook = bare.join("hooks/update");
-    std::fs::write(
+    qoop_testkit::write_program(
         &hook,
         format!(
             "#!/bin/sh\n\
@@ -1969,9 +1965,7 @@ fn a_branch_that_moved_after_its_proof_is_kept() {
              exit 0\n",
             repo.join(".git").display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     let kept = qoop_in(&repo, &["worktree", "finish", "feat/v"], Some(&gh));
     assert_eq!(kept.status.code(), Some(1), "{}", text(&kept.stdout));
     assert!(

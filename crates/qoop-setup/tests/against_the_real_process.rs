@@ -47,7 +47,7 @@ fn what_the_child_really_got(setup: &Setup) -> (Vec<String>, String, String) {
 
 fn reporter_script(dir: &std::path::Path) -> std::path::PathBuf {
     let path = dir.join("report.sh");
-    std::fs::write(
+    qoop_testkit::write_program(
         &path,
         // Reports what this process actually received: its own arguments, its own working
         // directory, and one variable from its own environment.
@@ -55,11 +55,7 @@ fn reporter_script(dir: &std::path::Path) -> std::path::PathBuf {
          printf '%s' \"$0\" > \"$REPORT_TO\"\n\
          for a in \"$@\"; do printf '\\001%s' \"$a\" >> \"$REPORT_TO\"; done\n\
          printf '\\n%s\\n%s\\n' \"$(pwd)\" \"$NODE_OPTIONS\" >> \"$REPORT_TO\"\n",
-    )
-    .expect("write");
-    let mut perms = std::fs::metadata(&path).expect("metadata").permissions();
-    <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&path, perms).expect("chmod");
+    );
     path
 }
 
@@ -123,10 +119,7 @@ fn an_argument_that_is_not_text_reaches_the_child_unchanged() {
 
     // The child writes its second argument out as bytes.
     let script = dir.path().join("raw.sh");
-    std::fs::write(&script, "#!/bin/sh\nprintf '%s' \"$1\" > \"$REPORT_TO\"\n").expect("write");
-    let mut perms = std::fs::metadata(&script).expect("metadata").permissions();
-    <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::set_mode(&mut perms, 0o755);
-    std::fs::set_permissions(&script, perms).expect("chmod");
+    qoop_testkit::write_program(&script, "#!/bin/sh\nprintf '%s' \"$1\" > \"$REPORT_TO\"\n");
 
     let raw = vec![0x2d, 0x2d, 0xff, 0xfe, 0x41];
     let intent = LaunchIntent::new(

@@ -6,7 +6,6 @@
 //! went ahead anyway it would be this test run that became the stand-in: the assertions
 //! below are only reached when it did not.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
 use qoop_runtime::control::{ControlRequest, ControlResponse};
@@ -14,15 +13,13 @@ use qoop_testkit::{PATIENCE, TestDaemon};
 
 fn stand_in(dir: &Path) -> std::path::PathBuf {
     let exe = dir.join("qoop-next");
-    std::fs::write(
+    qoop_testkit::write_program(
         &exe,
         format!(
             "#!/bin/sh\ncase \"$1\" in --version) echo 'qoop 99.0.0';; --handoff-formats) echo {};; esac\n",
             qoop_runtime::handoff::FORMAT
         ),
-    )
-    .expect("the stand-in");
-    std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     exe
 }
 

@@ -66,17 +66,15 @@ fn fake_ssh(bin: &Path, remote_runtime: &Path, bare: &Path, old: &Path, swaps: &
     let shim = bare.join("shim");
     std::fs::create_dir_all(&shim).expect("shim");
     let uname = shim.join("uname");
-    std::fs::write(
+    qoop_testkit::write_program(
         &uname,
         "#!/bin/sh\ncase \"$1\" in -s) echo Linux ;; -m) echo x86_64 ;; esac\n",
-    )
-    .expect("uname");
-    std::fs::set_permissions(&uname, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let run = bare.join("run");
     std::fs::create_dir_all(&run).expect("run");
     std::fs::set_permissions(&run, std::fs::Permissions::from_mode(0o700)).expect("chmod");
     let script = bin.join("ssh");
-    std::fs::write(
+    qoop_testkit::write_program(
         &script,
         format!(
             "#!/bin/sh\nfor a; do host=$last; last=$a; done\nunset QOOP_SESSION\nQOOP_TEST_SANDBOX=1; HOME=\"$(dirname \"$0\")/home\"; export QOOP_TEST_SANDBOX HOME; mkdir -p \"$HOME\"\n\
@@ -93,9 +91,7 @@ fn fake_ssh(bin: &Path, remote_runtime: &Path, bare: &Path, old: &Path, swaps: &
             old.join("run").display(),
             remote_runtime.display()
         ),
-    )
-    .expect("script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     script
 }
 
@@ -1076,9 +1072,7 @@ async fn push_onto_an_older_machine(tui: &mut Tui, old: &Path, swaps: &Path) {
         qoop_proto::CODEC_GENERATION,
         qoop()
     );
-    std::fs::write(bin.join("qoop"), script).expect("old qoop");
-    std::fs::set_permissions(bin.join("qoop"), std::fs::Permissions::from_mode(0o755))
-        .expect("chmod");
+    qoop_testkit::write_program(&bin.join("qoop"), &script);
     let sessions = old.join("run/sessions/default");
     std::fs::DirBuilder::new()
         .recursive(true)

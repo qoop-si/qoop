@@ -79,8 +79,7 @@ async fn restore_with_every_directory_unanswered_waits_one_deadline_not_one_per_
     // A shell whose startup moves it, as a login shell's rc file can: where it ends up is
     // not a directory the person chose for this tab.
     let moving_shell = dir.path().join("moving-shell");
-    std::fs::write(&moving_shell, "#!/bin/sh\ncd /\nexec /bin/sh\n").expect("write");
-    std::fs::set_permissions(&moving_shell, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    qoop_testkit::write_program(&moving_shell, "#!/bin/sh\ncd /\nexec /bin/sh\n");
 
     let started = Instant::now();
     let daemon = Daemon::bind(dir.path(), &moving_shell)

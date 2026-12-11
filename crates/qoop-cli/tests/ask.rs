@@ -38,9 +38,7 @@ impl Stack {
         let bin = dir.path().join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_qoop"), bin.join("qoop")).unwrap();
-        std::fs::write(bin.join("claude"), qoop_testkit::STUB_AGENT).unwrap();
-        std::fs::set_permissions(bin.join("claude"), std::fs::Permissions::from_mode(0o755))
-            .unwrap();
+        qoop_testkit::write_program(&bin.join("claude"), qoop_testkit::STUB_AGENT);
         let mut cmd = qoop_testkit::sandboxed(env!("CARGO_BIN_EXE_qoop"));
         cmd.arg("daemon")
             .env("QOOP_RUNTIME_DIR", dir.path())
@@ -980,12 +978,10 @@ fn escalate(stack: &Stack) -> PathBuf {
     let data = stack.path("qass-data");
     std::fs::create_dir_all(&data).unwrap();
     let path = stack.path("escalate.sh");
-    std::fs::write(
+    qoop_testkit::write_program(
         &path,
         src.replace("@QASS_DATA@", &data.display().to_string()),
-    )
-    .unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     path
 }
 
@@ -1233,15 +1229,13 @@ fn escalate_new_numbers_each_card_once_and_never_writes_over_another_question() 
     // A counter behind and an inbox it cannot read: `new` meets E4, is refused, and takes E5.
     let blind = stack.path("blind");
     std::fs::create_dir_all(&blind).unwrap();
-    std::fs::write(
-        blind.join("qoop"),
+    qoop_testkit::write_program(
+        &blind.join("qoop"),
         format!(
             "#!/bin/sh\n[ \"$1 $2\" = \"ask ls\" ] && exit 1\nexec '{}' \"$@\"\n",
             env!("CARGO_BIN_EXE_qoop")
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(blind.join("qoop"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     std::fs::write(data.join("next-card"), "4").unwrap();
     let said = stack.inside(
         &shell,

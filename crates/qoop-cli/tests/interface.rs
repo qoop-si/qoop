@@ -1257,17 +1257,11 @@ fn g12_7_an_agent_waiting_for_an_answer_is_visible_in_the_panel() {
     let dir = ui.runtime_dir().join("bin");
     std::fs::create_dir_all(&dir).expect("dir");
     let agent = dir.join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &agent,
         "#!/bin/sh\nprintf '\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\\n'\n\
          printf ' Do you want to proceed?\\n \u{276F} 1. Yes\\n   2. No\\n'\nsleep 30\n",
-    )
-    .expect("write");
-    std::fs::set_permissions(
-        &agent,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("chmod");
+    );
 
     ui.type_in(format!("{}\n", agent.display()).as_bytes());
 
@@ -1781,17 +1775,11 @@ fn g12_13_clicking_an_agent_in_another_space_brings_its_space_with_it() {
     let dir = ui.runtime_dir().join("bin");
     std::fs::create_dir_all(&dir).expect("dir");
     let agent = dir.join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &agent,
         "#!/bin/sh\nprintf '\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\\n'\n\
          printf ' Do you want to proceed?\\n \u{276F} 1. Yes\\n   2. No\\n'\nsleep 30\n",
-    )
-    .expect("write");
-    std::fs::set_permissions(
-        &agent,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("chmod");
+    );
 
     ui.create_space("");
     assert!(
@@ -2173,16 +2161,10 @@ fn g12_16_an_agent_behind_a_wrapper_script_is_on_the_panel() {
         String::from_utf8_lossy(&built.stderr)
     );
     let wrapper = dir.join("codex-vpn");
-    std::fs::write(
+    qoop_testkit::write_program(
         &wrapper,
         format!("#!/bin/sh\n{} &\nwait\n", dir.join("codex").display()),
-    )
-    .expect("write");
-    std::fs::set_permissions(
-        &wrapper,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("chmod");
+    );
 
     ui.type_in(format!("{}\n", wrapper.display()).as_bytes());
     // An agent row, not the tab's own faint row: until the agent behind the wrapper is
@@ -2388,12 +2370,7 @@ fn radar_tree_order_holds_creation_order() {
         ("claude", "printf 'working\\n'; sleep 30\n"),
         ("codex", "printf 'working\\n'; sleep 30\n"),
     ] {
-        std::fs::write(dir.join(name), format!("#!/bin/sh\n{body}")).expect("write");
-        std::fs::set_permissions(
-            dir.join(name),
-            <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-        )
-        .expect("chmod");
+        qoop_testkit::write_program(&dir.join(name), format!("#!/bin/sh\n{body}"));
     }
 
     // A state row opens with a blank, then its braille mark and the program name: two
@@ -2542,8 +2519,8 @@ fn a_remote_waiting_to_move_keeps_its_line_while_the_screen_changes() {
     let old = dir.path().join("old");
     let bin = old.join(".local/bin");
     std::fs::create_dir_all(&bin).expect("bin");
-    std::fs::write(
-        bin.join("qoop"),
+    qoop_testkit::write_program(
+        &bin.join("qoop"),
         format!(
             "#!/bin/sh\ncase \"$*\" in\n\
              *--hello*) echo '{{\"version\":\"{}\",\"codec_generation\":{},\"platform\":\"linux\"}}' ;;\n\
@@ -2552,10 +2529,7 @@ fn a_remote_waiting_to_move_keeps_its_line_while_the_screen_changes() {
             qoop_proto::CODEC_GENERATION,
             env!("CARGO_BIN_EXE_qoop")
         ),
-    )
-    .expect("old qoop");
-    std::fs::set_permissions(bin.join("qoop"), std::fs::Permissions::from_mode(0o755))
-        .expect("chmod");
+    );
     let run = old.join("run");
     let sessions = run.join("sessions/default");
     std::fs::DirBuilder::new()
@@ -2575,18 +2549,15 @@ fn a_remote_waiting_to_move_keeps_its_line_while_the_screen_changes() {
     });
     let ssh_bin = dir.path().join("ssh-bin");
     std::fs::create_dir_all(&ssh_bin).expect("ssh bin");
-    std::fs::write(
-        ssh_bin.join("ssh"),
+    qoop_testkit::write_program(
+        &ssh_bin.join("ssh"),
         format!(
             "#!/bin/sh\nwhile [ ! -e \"$(dirname \"$0\")/go\" ]; do sleep 0.05; done\nfor a; do last=$a; done\nunset QOOP_SESSION\nQOOP_TEST_SANDBOX=1; HOME=\"$(dirname \"$0\")/home\"; export QOOP_TEST_SANDBOX HOME; mkdir -p \"$HOME\"\n\
              HOME={} PATH=/usr/bin:/bin QOOP_RUNTIME_DIR={} exec /bin/sh -c \"$last\"\n",
             old.display(),
             run.display()
         ),
-    )
-    .expect("ssh");
-    std::fs::set_permissions(ssh_bin.join("ssh"), std::fs::Permissions::from_mode(0o755))
-        .expect("chmod");
+    );
     std::fs::write(
         dir.path().join("remotes.json"),
         r#"[{"name":"old","target":"old.example"}]"#,
@@ -2836,16 +2807,10 @@ fn qass_ui() -> Interface {
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).expect("bin");
     let claude = bin.join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &claude,
         "#!/bin/sh\nprintf '> '\nwhile IFS= read -r line; do eval \"$line\"; printf '> '; done\n",
-    )
-    .expect("claude");
-    std::fs::set_permissions(
-        &claude,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("chmod");
+    );
     let skill = dir.path().join("d/qoop/qass/.claude/skills/qass");
     std::fs::create_dir_all(&skill).expect("skill");
     std::fs::write(skill.join("SKILL.md"), "qass\n").expect("skill");
@@ -3069,12 +3034,7 @@ fn an_agent_pane_carries_its_questions_rail() {
     let dir = ui.runtime_dir().join("bin");
     std::fs::create_dir_all(&dir).expect("dir");
     let agent = dir.join("claude");
-    std::fs::write(&agent, "#!/bin/sh\nprintf 'ready\\n'\nsleep 60\n").expect("write");
-    std::fs::set_permissions(
-        &agent,
-        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o755),
-    )
-    .expect("chmod");
+    qoop_testkit::write_program(&agent, "#!/bin/sh\nprintf 'ready\\n'\nsleep 60\n");
     ui.type_in(format!("{}\n", agent.display()).as_bytes());
     let start = Instant::now();
     while !ui.qoop(&["agents"], &[]).1.contains("program=claude") {

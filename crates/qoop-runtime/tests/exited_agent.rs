@@ -81,16 +81,11 @@ fn env() -> &'static Env {
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let script = bin.join("claude");
-        std::fs::write(
-            &script,
-            format!(
+        qoop_testkit::write_program(&script, format!(
                 "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" \"${{ANTHROPIC_API_KEY-unset}}\" > '{}'\nprintf '%s\\n' \"$@\" > '{}'\n",
                 root.join("seen-env").display(),
                 root.join("seen").display()
-            ),
-        )
-        .expect("script");
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+            ));
         // The conversation's transcript, where the daemon looks for it.
         let config = root.join("config");
         let project = config.join("projects/-w");

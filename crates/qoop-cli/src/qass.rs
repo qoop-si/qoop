@@ -1272,7 +1272,6 @@ mod tests {
     /// stand-in `qoop` that prints a card listing.
     #[test]
     fn the_watcher_says_each_inbox_answer_once() {
-        use std::os::unix::fs::PermissionsExt;
         let watch = include_str!("../../../skills/qass/watch.sh");
         let function = |name: &str| {
             let from = watch.find(&format!("\n{name}() {{")).expect("function") + 1;
@@ -1283,8 +1282,7 @@ mod tests {
         let bin = root.path().join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let stand_in = bin.join("qoop");
-        std::fs::write(&stand_in, "#!/bin/sh\ncat \"$LISTING\"\n").expect("script");
-        std::fs::set_permissions(&stand_in, std::fs::Permissions::from_mode(0o755)).expect("mode");
+        qoop_testkit::write_program(&stand_in, "#!/bin/sh\ncat \"$LISTING\"\n");
         let listing = root.path().join("listing.json");
         let look = |json: &str| -> String {
             std::fs::write(&listing, json).expect("listing");

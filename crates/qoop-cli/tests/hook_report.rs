@@ -322,7 +322,7 @@ fn a_starting_report_after_the_composer_is_drawn_settles_to_idle() {
     let reported = dir.join("reported");
     let rule = "\u{2500}".repeat(40);
     let agent = dir.join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &agent,
         format!(
             "#!/bin/sh\nprintf '{rule}\\n{prompt} Try \"fix it\"\\n{rule}\\n  ? for shortcuts\\n'\n\
@@ -331,9 +331,7 @@ fn a_starting_report_after_the_composer_is_drawn_settles_to_idle() {
             qoop = env!("CARGO_BIN_EXE_qoop"),
             reported = reported.display(),
         ),
-    )
-    .expect("write");
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let number = daemon
         .qoop(&["new", "--", agent.to_str().unwrap()])
         .trim()
@@ -403,7 +401,7 @@ fn sub_agents_a_hook_names_are_counted_on_the_agents_row() {
     let reported = dir.join("reported");
     let rule = "\u{2500}".repeat(40);
     let agent = dir.join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &agent,
         format!(
             "#!/bin/sh\nprintf '{rule}\\n{prompt} Try \"fix it\"\\n{rule}\\n  ? for shortcuts\\n'\n\
@@ -413,9 +411,7 @@ fn sub_agents_a_hook_names_are_counted_on_the_agents_row() {
             qoop = env!("CARGO_BIN_EXE_qoop"),
             reported = reported.display(),
         ),
-    )
-    .expect("write");
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let number = daemon
         .qoop(&["new", "--", agent.to_str().unwrap()])
         .trim()
@@ -453,7 +449,7 @@ fn a_report_from_an_agent_the_terminals_agent_started_is_refused() {
     let reported = dir.join("reported");
     let rule = "\u{2500}".repeat(40);
     let agent = dir.join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &agent,
         format!(
             "#!/bin/sh\nprintf '{rule}\\n{prompt} Try \"fix it\"\\n{rule}\\n  ? for shortcuts\\n'\n\
@@ -464,9 +460,7 @@ fn a_report_from_an_agent_the_terminals_agent_started_is_refused() {
             foreign = dir.join("foreign-admitted").display(),
             reported = reported.display(),
         ),
-    )
-    .expect("write");
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let number = daemon
         .qoop(&["new", "--", agent.to_str().unwrap()])
         .trim()
@@ -498,12 +492,10 @@ fn opencodes_footer_count_reaches_its_row() {
     let daemon = Daemon::start();
     let dir = daemon.dir.path();
     let agent = dir.join("opencode");
-    std::fs::write(
+    qoop_testkit::write_program(
         &agent,
         "#!/bin/sh\nprintf '  Build \\302\\267 a model\\n   esc interrupt     \\342\\206\\223 3 subagents  ctrl+p commands'\nsleep 60\n",
-    )
-    .expect("write");
-    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+    );
     let number = daemon
         .qoop(&["new", "--", agent.to_str().unwrap()])
         .trim()

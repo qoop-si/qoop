@@ -4,7 +4,6 @@
 //! A stand in named `claude`, compiled, is the tab's agent (the daemon reads the program off the
 //! process name); a script named `claude` first on the daemon's `PATH` records how it was run.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -44,12 +43,10 @@ async fn a_renamed_conversation_is_renamed_inside_claude() {
     std::fs::create_dir_all(&bin).expect("bin");
     let seen = dir.path().join("seen");
     let script = bin.join("claude");
-    std::fs::write(
+    qoop_testkit::write_program(
         &script,
         format!("#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\n", seen.display()),
-    )
-    .expect("script");
-    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).expect("mode");
+    );
     // The conversation's transcript, in the config directory the daemon reads.
     let config = dir.path().join("config");
     let project = config.join("projects/-w");

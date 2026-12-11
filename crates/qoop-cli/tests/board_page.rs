@@ -28,8 +28,7 @@ impl Daemon {
         let bin = dir.join("bin");
         std::fs::create_dir_all(&bin).unwrap();
         let claude = bin.join("claude");
-        std::fs::write(&claude, format!("#!/bin/sh\n{body}")).unwrap();
-        std::fs::set_permissions(&claude, std::fs::Permissions::from_mode(0o755)).unwrap();
+        qoop_testkit::write_program(&claude, format!("#!/bin/sh\n{body}"));
         let skill = dir.join("d/qoop/qass/.claude/skills/qass");
         std::fs::create_dir_all(&skill).unwrap();
         std::fs::write(skill.join("SKILL.md"), "qass\n").unwrap();
