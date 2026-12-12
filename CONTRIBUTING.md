@@ -29,7 +29,6 @@ CI runs these on every pull request; run them before you open one:
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 uv run --no-project python scripts/check-prose.py
-uv run --no-project python scripts/check-agent-text-budget.py
 uv run --no-project python scripts/check-shipped-strings.py
 uv run --no-project python scripts/check-unsafe.py
 uv run --no-project python scripts/check-adrs.py
@@ -41,10 +40,6 @@ The skipped tests measure idle CPU and need a quiet machine; run them without th
 when you change the daemon's idle path.
 
 The Python checks need [uv](https://docs.astral.sh/uv/).
-
-`check-agent-text-budget.py` keeps the text qoop installs into people's agents (`skills/` and
-`hooks/`) from growing unnoticed. When a change there grows a file on purpose, raise its entry in
-`scripts/agent-text-budget.json` in the same pull request.
 
 `check-shipped-strings.py` keeps an em dash and emoji out of what a person sees: the Rust sources
 of the crates (test modules excluded) and the site. Box drawing, braille, arrows, terminal symbols
