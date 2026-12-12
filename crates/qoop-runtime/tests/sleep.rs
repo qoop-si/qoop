@@ -416,6 +416,50 @@ async fn one_tabs_job_never_keeps_another_tab_awake_or_is_ended_with_it() {
     c.input_to(elsewhere, b"kill %1\n").await;
 }
 
+/// The sleep the daemon asks for by itself (the idle pass) keeps the old safe rule: a job in
+/// the background keeps the tab awake, and nothing is ended. Fails if that path ever ends jobs.
+#[tokio::test]
+async fn the_idle_sleep_keeps_a_tab_with_a_background_job_awake() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = TestDaemon::start().await;
+    let mut c = d.attach("idle").await;
+    let space = new_space(&mut c, "idle").await;
+    let tab = new_tab(&mut c, space, "t1").await;
+    let job = background_job(&mut c, tab, dir.path()).await;
+    // A fresh shell is refused while it starts, which is not what this is about: asked until
+    // the answer is the job's.
+    let deadline = Instant::now() + PATIENCE;
+    let why = loop {
+        match d.idle_sleep(space, tab).await {
+            Ok(slept) => panic!("the idle sleep put a tab with a job to sleep: {slept:?}"),
+            Err(why) if why.contains("starting") || why.contains("not been read") => {
+                assert!(Instant::now() < deadline, "never settled: {why}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(why) => break why,
+        }
+    };
+    assert!(why.contains("running in the background"), "{why}");
+    assert!(d.terminals().get(tab).is_some(), "the refused tab ended");
+    assert!(alive(job), "the idle sleep ended a job");
+    // The same tab with the job gone is the idle sleep's to put down.
+    c.input_to(tab, b"kill %1\n").await;
+    let deadline = Instant::now() + PATIENCE;
+    while alive(job) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let slept = loop {
+        match d.idle_sleep(space, tab).await {
+            Ok(slept) => break slept,
+            Err(why) => {
+                assert!(Instant::now() < deadline + PATIENCE, "still refused: {why}");
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    };
+    assert_eq!(slept, vec![tab]);
+}
+
 #[tokio::test]
 async fn a_sleeping_tab_closes_for_good_without_waking_its_space() {
     let d = TestDaemon::start().await;
