@@ -254,9 +254,6 @@ fn actions() -> Vec<Action> {
                     id: "a".into(),
                     terminal: 2,
                     on: true,
-                    until: None,
-                    by: None,
-                    token: None,
                 })
             },
         },
@@ -1167,9 +1164,6 @@ fn every_control_method_is_reachable_from_some_action() {
             id: String::new(),
             terminal: 0,
             on: false,
-            until: None,
-            by: None,
-            token: None,
         },
         ControlRequest::RenameSession {
             id: String::new(),

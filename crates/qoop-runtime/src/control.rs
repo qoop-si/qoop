@@ -318,17 +318,6 @@ pub enum ControlRequest {
         id: String,
         terminal: u32,
         on: bool,
-        /// When the park ends by itself (`qoop park --until`); none parks until taken back. Such
-        /// a park is answered `Parked` with the moment, which a daemon that predates this never
-        /// sends: it parks for good, answers `Renamed`, and the asker takes the park back.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        until: Option<ParkUntil>,
-        /// The terminal asking and its token, when it is in one: only the owner (no terminal) and
-        /// qass's own space park another terminal's agent.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        by: Option<u32>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        token: Option<String>,
     },
     /// End a terminal and everything it contains, per ADR-014.
     CloseTerminal {
@@ -2374,11 +2363,6 @@ pub enum ControlResponse {
     Renamed {
         id: String,
     },
-    /// A park that ends by itself was made: it ends at `until`, unix seconds.
-    Parked {
-        id: String,
-        until: i64,
-    },
     /// A terminal is in `workspace` now.
     TerminalMoved {
         id: String,
@@ -2681,20 +2665,6 @@ pub struct FocusEvent {
     pub label: String,
     pub at_unix: i64,
 }
-
-/// When a park ends by itself.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ParkUntil {
-    /// At this unix instant.
-    At(i64),
-    /// When the usage limit its agent failed on lifts, read off the failure's words; then the
-    /// agent is told to continue.
-    Reset,
-}
-
-/// What the daemon types into an agent its usage limit stopped, once the limit lifts.
-pub const CONTINUE: &str = "continue";
 
 /// One tab's split tree, as it crosses the socket.
 ///
@@ -3417,7 +3387,6 @@ impl ControlResponse {
             | Self::WorkspaceAsleep { id, .. }
             | Self::WorkspaceAwake { id, .. }
             | Self::Renamed { id, .. }
-            | Self::Parked { id, .. }
             | Self::TerminalMoved { id, .. }
             | Self::Stopping { id, .. }
             | Self::Scrollback { id, .. }
@@ -3532,13 +3501,6 @@ pub fn failure_words(label: &str) -> String {
         when if !when.is_empty() => format!("{words}, resets {when}"),
         _ => words.to_string(),
     }
-}
-
-/// When a usage limit lifts, as its words say it: `3:40pm` of
-/// `usage limit reached, resets 3:40pm`. None for any other failure.
-pub fn limit_resets(words: &str) -> Option<&str> {
-    let (_, limit) = FAILURE_WORDS.iter().find(|(c, _)| *c == "rate_limit")?;
-    words.strip_prefix(limit)?.strip_prefix(", resets ")
 }
 
 /// Whether a row's activity is a failure's words, so a push may say it: a failed row
@@ -4402,11 +4364,6 @@ mod tests {
             "usage limit reached, resets 5pm"
         );
         assert_eq!(failure_words("rate_limit resets "), "usage limit reached");
-        // What `qoop park --until reset` reads back.
-        let words = failure_words("rate_limit resets Dec 14 at 9am");
-        assert_eq!(limit_resets(&words), Some("Dec 14 at 9am"));
-        assert_eq!(limit_resets("usage limit reached"), None);
-        assert_eq!(limit_resets("login failed, resets 5pm"), None);
         let long = format!("rate_limit resets {}", "x".repeat(200));
         assert_eq!(
             failure_words(&long).chars().count(),
