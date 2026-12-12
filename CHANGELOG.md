@@ -1,5 +1,37 @@
 # Changelog
 
+## [0.30.0](https://github.com/qoop-si/qoop/compare/v0.29.0...v0.30.0) (2026-12-12)
+
+
+### New
+
+* **cli:** park an agent until a time or until its usage limit lifts ([219fe7d](https://github.com/qoop-si/qoop/commit/219fe7d82e3b56badbcae6a08d59c2e9b03b8978))
+* close mark on every pane of a split tab ([f94159d](https://github.com/qoop-si/qoop/commit/f94159d47430e93c8894b27818a3752618561409))
+* **hooks:** a failed turn says why ([e8a8fe3](https://github.com/qoop-si/qoop/commit/e8a8fe3e679a4305405d3ced4963a286ef59f9ed))
+* **qass:** cheap transcript reads, one-table sweeps, a time limit on remote calls ([48de8c2](https://github.com/qoop-si/qoop/commit/48de8c2700adcb9d63555c4cac417f57f4ccff8e))
+* **qass:** hand long work to qass's own background sub-agents ([20406d9](https://github.com/qoop-si/qoop/commit/20406d98e54ae030316b02f70edc047f5629268d))
+* **runtime:** a killed agent leaves its tab marked, and `qoop wake --tab` resumes it ([72bcf8d](https://github.com/qoop-si/qoop/commit/72bcf8dfd36c0ec47c47dd2ca887a8175eb032a2))
+* **runtime:** a resumed agent keeps its permission flag and account, and a kill survives a live restart ([e240522](https://github.com/qoop-si/qoop/commit/e2405228c7c8cc6657d9e6a37c7a6003cca1c503))
+* **runtime:** launch flags survive a reboot or crash, and a running agent can still be seen killed after a live restart ([1120cbb](https://github.com/qoop-si/qoop/commit/1120cbbde309c7c49bff9c65f53c0577b9deee68))
+* **runtime:** put idle tabs to sleep after 30 minutes by default ([57ce9f7](https://github.com/qoop-si/qoop/commit/57ce9f764fb17ef5cf6ddbd999418f382525629a))
+* **runtime:** warn when the disk or memory runs out ([3e783e2](https://github.com/qoop-si/qoop/commit/3e783e23ec6c7a2643097453a432d7ebad365379))
+* **tui:** say which step of the hub link failed on an offline click ([bf75b19](https://github.com/qoop-si/qoop/commit/bf75b197be356022c23ff2aea3ac18d661b1e28e))
+
+
+### Fixed
+
+* **cli:** an update's wait keeps what its finished looks saw, not the last cut-off one ([301b8ff](https://github.com/qoop-si/qoop/commit/301b8ff207445e75be7ab66a07177a62f339e7df))
+* **qass:** keep a handled remote rest quiet in the watcher ([0a5316a](https://github.com/qoop-si/qoop/commit/0a5316ae36575c6d09c3fa339c1f010ff089a961))
+* **qass:** say a menu still up once per seal in the watcher ([4cdd4aa](https://github.com/qoop-si/qoop/commit/4cdd4aa7dc2a86d79d8a582a01e96859e1dde5f9))
+* **runtime:** a look that finds an agent marks the running command as its ([2b489f5](https://github.com/qoop-si/qoop/commit/2b489f5bd59aa921affcbff9f2028a1c7b27d073))
+* **runtime:** a resume is typed once, only for a known conversation, and a wake of nothing still fails ([c1c2557](https://github.com/qoop-si/qoop/commit/c1c255792aa887b6c6fc2ac0b85e68270d61fbe3))
+* **runtime:** a schedule write that lands during a look is looked at next ([95647e6](https://github.com/qoop-si/qoop/commit/95647e66778599d7411b8f6951f38ab80dd3f177))
+* **runtime:** a sleep asked for by hand ends the tab's background jobs ([c9a0553](https://github.com/qoop-si/qoop/commit/c9a05537c7e5130fbe189a105a5b133535c92cab))
+* **runtime:** an exec the relook already read is not minted as a second generation ([912553a](https://github.com/qoop-si/qoop/commit/912553ac1b99e4161e8828f4fab81c7ee1164eb8))
+* **runtime:** know a cargo build directory by cargo's mark, not its name ([6e5a089](https://github.com/qoop-si/qoop/commit/6e5a089acc6f7938148cbafd341144c1d9e767d1))
+* **runtime:** read an identity from one program and record that program ([fde50f8](https://github.com/qoop-si/qoop/commit/fde50f8f7a0faaeff5599c279cef8069f8f2cd59))
+* **tui:** keep the close question through the release of the click that asked ([915bf72](https://github.com/qoop-si/qoop/commit/915bf72eb1bdb7f4029660e2bc83c19bb3e4c8da))
+
 ## [0.29.0](https://github.com/qoop-si/qoop/compare/v0.28.1...v0.29.0) (2026-12-11)
 
 
