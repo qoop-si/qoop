@@ -254,11 +254,16 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
     let (mut c, tab, pid) = start_agent(&d, false, 60, &assign, flags).await;
     report_session(&d, &mut c, tab).await;
     assert!(exited(&mut c, tab).await.is_null(), "exited while it ran");
+    // What the daemon held of the launch, for a failure to say where the flag went (Ubuntu
+    // once typed the line without it, and no run since has shown why).
+    let held_at_start = d.agents_arc().launch_of(tab);
 
     kill(pid);
     let row = wait_exited(&mut c, tab, Duration::from_secs(25)).await;
     assert_eq!(row["program"], "claude", "{row}");
     assert!(row["at"].as_i64().is_some_and(|at| at > 0), "{row}");
+    let held_at_wake = d.agents_arc().launch_of(tab);
+    let stored = d.store().agent_launch(tab as i64).await;
 
     let woken = c
         .control(
@@ -279,11 +284,13 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     let args = std::fs::read_to_string(env.seen()).expect("claude was never run");
+    let given = std::fs::read_to_string(env.seen_env()).expect("the environment it ran in");
     assert_eq!(
         args.lines().collect::<Vec<_>>(),
-        ["--resume", SESSION, "--dangerously-skip-permissions"]
+        ["--resume", SESSION, "--dangerously-skip-permissions"],
+        "held at the start {held_at_start:?}, at the wake {held_at_wake:?}, stored \
+         {stored:?}, ran with {given:?}"
     );
-    let given = std::fs::read_to_string(env.seen_env()).expect("the environment it ran in");
     assert_eq!(
         given.lines().collect::<Vec<_>>(),
         [account.display().to_string().as_str(), "unset"],
