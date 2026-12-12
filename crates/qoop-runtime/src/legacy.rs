@@ -54,7 +54,7 @@ pub const SANDBOX_ENV: &str = "QOOP_TEST_SANDBOX";
 /// Whether the steps that touch the old names on real paths may run: the links, the
 /// directories, the hooks, the skills, the login item.
 ///
-/// Not from a binary that lies under a cargo `target` directory (a test, a build run by hand)
+/// Not from a binary that lies under a cargo build directory (a test, a build run by hand)
 /// unless it was started with [`SANDBOX_ENV`]: such a binary run with the person's own home
 /// would move their `qoro` directories, and twice already it did. The rest of the command
 /// runs as it always does.
@@ -66,8 +66,18 @@ pub fn migrating() -> bool {
     })
 }
 
+/// A cargo build directory by its name, or by the `.rustc_info.json` cargo writes at its root
+/// whatever `CARGO_TARGET_DIR` names it (`~/.shared-target` is one), beside a profile's
+/// folder, so a stray copy of that file in a home is no build directory.
 fn skips_migration(exe: Option<&Path>, sandboxed: bool) -> bool {
-    !sandboxed && exe.is_some_and(|exe| exe.components().any(|part| part.as_os_str() == "target"))
+    !sandboxed
+        && exe.is_some_and(|exe| {
+            exe.ancestors().any(|dir| {
+                dir.file_name() == Some("target".as_ref())
+                    || (dir.join(".rustc_info.json").exists()
+                        && (dir.join("debug").is_dir() || dir.join("release").is_dir()))
+            })
+        })
 }
 
 /// Move the person's directories to the new name, once: the configuration, the data and
@@ -555,6 +565,17 @@ mod tests {
         assert!(!skips_migration(Some(built), true));
         assert!(!skips_migration(Some(installed), false));
         assert!(!skips_migration(None, false));
+        // A build directory named anything else: cargo's mark at its root, beside a profile.
+        let shared = tempfile::tempdir().unwrap();
+        std::fs::write(shared.path().join(".rustc_info.json"), "{}").unwrap();
+        let elsewhere = shared.path().join("x86_64-unknown-linux-gnu/debug/qoop");
+        assert!(
+            !skips_migration(Some(&elsewhere), false),
+            "a stray mark alone"
+        );
+        std::fs::create_dir(shared.path().join("debug")).unwrap();
+        assert!(skips_migration(Some(&elsewhere), false));
+        assert!(!skips_migration(Some(&elsewhere), true));
     }
 
     #[test]
