@@ -947,6 +947,30 @@ fn on_sh_hands_ssh_a_saved_target_whole_and_nothing_that_runs_a_command_here() {
     }
 }
 
+/// A remote call that hangs ends at qass's limit instead of holding its turn (one `context`
+/// once held it 15 minutes); the watch stream it keeps open is never cut.
+#[test]
+fn on_sh_ends_a_hung_call_at_its_limit_but_never_the_watch_stream() {
+    use std::os::unix::process::ExitStatusExt;
+    let home = Home::new();
+    remotes(&home, &[("box", "me@box")]);
+    let on = home.at("d/qoop/qass/.claude/skills/qass/on.sh");
+    let run = |secs: u32, args: &[&str]| {
+        home.exe("bin/ssh", &format!("#!/bin/sh\nexec sleep {secs}\n"));
+        let mut cmd = home.command(&on);
+        cmd.env("QASS_REMOTE_LIMIT", "2").args(args);
+        let start = std::time::Instant::now();
+        let status = cmd.output().expect("run").status;
+        (status, start.elapsed().as_secs())
+    };
+    let (hung, took) = run(30, &["box", "context", "2"]);
+    assert_eq!(hung.signal(), Some(14), "{hung:?} after {took} s");
+    assert!(took < 10, "{took} s");
+    // A guard: the stream outlives the limit.
+    let (stream, took) = run(4, &["--master", "box", "agents", "--watch", "--json"]);
+    assert!(stream.success() && took >= 4, "{stream:?} after {took} s");
+}
+
 #[test]
 fn a_folder_on_a_remote_gets_a_space_there_and_undo_says_how_to_take_qoop_off() {
     let home = Home::new();

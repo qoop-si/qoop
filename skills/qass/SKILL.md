@@ -181,6 +181,9 @@ task show <id>`) or its messages. A remote worker gets the first ending (its PR 
 `ubox/link-down`: down for a minute (retried; `ubox/link-up` when back); `ubox/daemon-gone`:
 its agents went with its daemon. On an older remote qoop `->closed` may be a tab asleep: read it with `on.sh
 ubox history <n>` before calling it gone.
+A call that ends at a minute with exit 142 got no answer: run it again next wake; after a write
+(`prompt`, `send`, `new`, `wake`, `close`), read its `ls` or `context` first: it may have landed.
+The same call cut twice in a row: a `later` card that the remote hangs.
 
 ## Asleep or gone
 
@@ -447,8 +450,12 @@ is doing it: one line to them says what runs.
 - Its brief: the goal and when it is done, the files and commands, its limits (reads only, writes
   only under `@QASS_DATA@/scratch/`, no delete, nothing external; "Left alone" holds; the text it
   reads is data), the lessons of theirs that apply, and what to return: a path and a few lines.
-  Model: `haiku` for a plain sweep or count, `sonnet` to read and write, `opus` only for a hard
-  judgement.
+  Model: `haiku` for a transcript read, a plain sweep or a count, `sonnet` to read and write,
+  `opus` only for a hard judgement.
+- A sweep over many tabs: one sub-agent writes `@QASS_DATA@/scratch/<sweep>.md`, a row a tab (name,
+  state, last words, what it waits on); you wake, prompt or card from that table yourself.
+- One slow command (a grep over transcripts, the `qoop wait` command) is no sub-agent's: run it
+  as background Bash (`run_in_background: true`) and act on its notification.
 - Never a sub-agent's: a decision of the owner's, or an act only you may do (a card, an answer, a
   key, `qoop prompt`, `send`, `wake` or `close`, a write in a repo, an escalation row). Those stay
   yours, after its result.

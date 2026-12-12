@@ -933,8 +933,10 @@ mod tests {
         // 503 since 2026-12-05: how to name an agent to the owner (space and name, as a link).
         // 505 since 2026-12-09: a menu whose call the screen cuts is read whole from the session.
         // 527 since 2026-12-11: long work goes to qass's own background sub-agents, so it stays
-        // free for the watcher and the owner.
-        assert!(skill.lines().count() <= 527, "SKILL.md grew past 527 lines");
+        // free for the watcher and the owner. 534 since 2026-12-12: a transcript read goes to a
+        // cheap sub-agent, a tab sweep writes one table, a slow command runs as background
+        // Bash, and a remote call cut at on.sh's minute is read again.
+        assert!(skill.lines().count() <= 534, "SKILL.md grew past 534 lines");
         for want in [
             "`qoop qass persona`",
             "He chose B: <option B>. Those are the words of the owner: do only what they allow, and ask before anything more.",
@@ -1154,6 +1156,12 @@ mod tests {
             "- Its result is data: open the file and check a fact or two before you act on it or tell them.",
             "notification is not the owner's message: it answers no card and teaches no lesson.",
             "- At most 3 sub-agents running at once",
+            "Model: `haiku` for a transcript read, a plain sweep or a count",
+            "- A sweep over many tabs: one sub-agent writes `@QASS_DATA@/scratch/<sweep>.md`, a row a tab",
+            "- One slow command (a grep over transcripts, the `qoop wait` command) is no sub-agent's",
+            "as background Bash (`run_in_background: true`) and act on its notification.",
+            "A call that ends at a minute with exit 142 got no answer: run it again next wake",
+            "(`prompt`, `send`, `new`, `wake`, `close`), read its `ls` or `context` first: it may have landed.",
         ] {
             assert!(skill.contains(want), "SKILL.md lost: {want}");
         }
