@@ -365,7 +365,10 @@ pub enum ControlRequest {
     ///
     /// A tab sleeps whole, every pane of its split with it, or not at all: one that could
     /// not come back as it is (a command running, an agent busy or not yet telling its
-    /// conversation, a job in the background) stays awake. With `terminal`, that tab (any
+    /// conversation) stays awake. A job in the background does not: this request is a
+    /// person's, so the jobs of that tab's own process tree are ended, counted for the agent
+    /// that wakes, and said in the answer (`ended_jobs`). The daemon's own sleeps (idle)
+    /// keep a job in the background as a reason to stay awake. With `terminal`, that tab (any
     /// of its panes names it), which must be in `workspace`. Without, every awake tab of
     /// the workspace, each on its own: the answer says which stayed awake and why, and a
     /// `Failed` means none slept.
@@ -2273,6 +2276,10 @@ pub enum ControlResponse {
         /// The tabs that stayed awake, and why.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         stayed: Vec<Stayed>,
+        /// The background jobs the sleep ended in a tab, which a hand-asked sleep does
+        /// instead of staying awake for them. Empty when none, and from an older daemon.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        ended_jobs: Vec<EndedJobs>,
     },
     /// Tabs of a workspace are awake again: `terminals` reopened, `resumed` of them agents
     /// typed back into their own conversations.
@@ -2854,6 +2861,33 @@ pub enum LinkState {
 pub struct Stayed {
     pub terminal: TerminalStream,
     pub reason: String,
+}
+
+/// The background jobs a sleep ended in a tab: processes off its terminal, a shell's job
+/// groups, an agent's sub-agents. The agent that wakes is told the same count.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndedJobs {
+    pub terminal: TerminalStream,
+    pub jobs: usize,
+    /// The programs of the processes ended, once each (empty when only sub-agents ran).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub programs: Vec<String>,
+}
+
+impl EndedJobs {
+    /// As a person reads it: `ended 2 background jobs in tab 7 (ssh, zsh)`.
+    pub fn said(&self) -> String {
+        let jobs = if self.jobs == 1 { "job" } else { "jobs" };
+        let what = if self.programs.is_empty() {
+            String::new()
+        } else {
+            format!(" ({})", self.programs.join(", "))
+        };
+        format!(
+            "ended {} background {jobs} in tab {}{what}",
+            self.jobs, self.terminal
+        )
+    }
 }
 
 /// A sleeping terminal, as its row in the store keeps it.
@@ -3929,6 +3963,23 @@ mod tests {
         )
         .expect("an unknown key is ignored");
         assert!(matches!(ignored, ControlRequest::ListWorkspaces { .. }));
+    }
+
+    /// What a sleep says about the jobs it ended, as a person reads it.
+    #[test]
+    fn ended_jobs_are_said_with_their_tab_and_programs() {
+        let one = EndedJobs {
+            terminal: 7,
+            jobs: 1,
+            programs: vec!["ssh".into(), "zsh".into()],
+        };
+        assert_eq!(one.said(), "ended 1 background job in tab 7 (ssh, zsh)");
+        let agents = EndedJobs {
+            terminal: 2,
+            jobs: 3,
+            programs: Vec::new(),
+        };
+        assert_eq!(agents.said(), "ended 3 background jobs in tab 2");
     }
 
     /// The background work a restart ended crosses old clients and daemons both ways: written

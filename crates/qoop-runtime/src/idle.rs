@@ -270,6 +270,23 @@ pub fn sleep_blockers(
     tty: u64,
     sleep_safe: &dyn Fn(i32) -> bool,
 ) -> Vec<String> {
+    let mut names: Vec<String> = blocker_rows(table, leader, foreground, tty, sleep_safe)
+        .into_iter()
+        .map(|row| row.name.clone())
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The processes [`sleep_blockers`] names, one row each, before anything under them.
+pub fn blocker_rows<'a>(
+    table: &'a [qoop_pty::sys::ProcRow],
+    leader: i32,
+    foreground: Option<i32>,
+    tty: u64,
+    sleep_safe: &dyn Fn(i32) -> bool,
+) -> Vec<&'a qoop_pty::sys::ProcRow> {
     let mut children: BTreeMap<i32, Vec<&qoop_pty::sys::ProcRow>> = BTreeMap::new();
     for row in table {
         children.entry(row.ppid).or_default().push(row);
@@ -287,16 +304,35 @@ pub fn sleep_blockers(
                 under_foreground || (Some(child.pgid) == foreground && child.pgid != shell_group);
             if child.tty != Some(tty) || (!foreground_here && child.pgid != shell_group) {
                 if !sleep_safe(child.pid) {
-                    blockers.push(child.name.clone());
+                    blockers.push(*child);
                 }
                 continue;
             }
             stack.push((child.pid, foreground_here));
         }
     }
-    blockers.sort();
-    blockers.dedup();
     blockers
+}
+
+/// `roots` and everything under them by parent, each once: the processes a manual sleep ends
+/// when it ends a tab's background jobs. Walks parents only, so nothing that is not a
+/// descendant of a root is ever named. Pure.
+pub fn with_descendants(
+    table: &[qoop_pty::sys::ProcRow],
+    roots: &[&qoop_pty::sys::ProcRow],
+) -> Vec<qoop_pty::sys::ProcRow> {
+    let mut out: Vec<qoop_pty::sys::ProcRow> = Vec::new();
+    let mut stack: Vec<i32> = roots.iter().map(|r| r.pid).collect();
+    while let Some(pid) = stack.pop() {
+        if out.iter().any(|r| r.pid == pid) {
+            continue;
+        }
+        if let Some(row) = table.iter().find(|r| r.pid == pid) {
+            out.push(row.clone());
+            stack.extend(table.iter().filter(|r| r.ppid == pid).map(|r| r.pid));
+        }
+    }
+    out
 }
 
 /// How many background agents Claude Code is running inside this screen's tab.
@@ -926,6 +962,26 @@ mod tests {
             sleep_blockers(&t, 10, Some(20), 5, &|_| false),
             vec!["zsh".to_string()]
         );
+    }
+
+    #[test]
+    fn what_a_manual_sleep_ends_is_the_blockers_and_what_runs_under_them_only() {
+        // Claude's detached background shell with a hung child, beside a stranger's process
+        // that is nobody's descendant here (another tab's, a person's own).
+        let t = [
+            row(10, 1, 10, Some(5), "zsh"),
+            row(20, 10, 20, Some(5), "claude"),
+            row(30, 20, 30, None, "zsh"),
+            row(31, 30, 30, None, "ssh"),
+            row(32, 31, 32, None, "ssh-helper"),
+            row(90, 1, 90, None, "zsh"),
+            row(91, 90, 90, None, "sleep"),
+        ];
+        let roots = blocker_rows(&t, 10, Some(20), 5, &|_| false);
+        assert_eq!(roots.iter().map(|r| r.pid).collect::<Vec<_>>(), vec![30]);
+        let mut ended: Vec<i32> = with_descendants(&t, &roots).iter().map(|r| r.pid).collect();
+        ended.sort();
+        assert_eq!(ended, vec![30, 31, 32], "the other tree is never named");
     }
 
     #[test]

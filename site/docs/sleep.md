@@ -13,9 +13,12 @@ Enter or `ctrl-a Z` wakes it once you have seen where it was. A program on the a
 screen leaves no last screen behind, and its tab says so.
 
 A tab sleeps whole, every pane of its split, or not at all: a command still running, an
-agent that is working or has not told its conversation yet, or a job left in the background
-keeps it awake, and the refusal says which pane and why. Putting a space to sleep sleeps
-each tab that can and says which stayed awake. When nothing is awake and no interface is
+agent that is working or has not told its conversation yet keeps it awake, and the refusal
+says which pane and why. A job left in the background does not, when you ask: the moon, `qoop sleep --tab N` or
+`qoop sleep <space>` end that tab's own jobs (and nothing of another tab's), say what they
+ended, and tell the agent that wakes, once. Only the sleep that runs by itself after an
+idle time keeps a tab with a job awake. Putting a space to sleep sleeps each tab that can
+and says which stayed awake. When nothing is awake and no interface is
 attached, the daemon itself leaves ten seconds later, so a machine with everything asleep
 runs nothing of qoop; the next `qoop` starts it and wakes the tab that slept last.
 

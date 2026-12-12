@@ -1511,6 +1511,7 @@ pub(crate) fn run_sleep(args: &[String]) -> std::io::Result<()> {
                 terminals,
                 changed,
                 stayed,
+                ended_jobs,
                 ..
             } => {
                 if target.json {
@@ -1524,6 +1525,14 @@ pub(crate) fn run_sleep(args: &[String]) -> std::io::Result<()> {
                             "stayed": stayed
                                 .iter()
                                 .map(|s| serde_json::json!({ "tab": s.terminal, "reason": s.reason }))
+                                .collect::<Vec<_>>(),
+                            "ended_jobs": ended_jobs
+                                .iter()
+                                .map(|e| serde_json::json!({
+                                    "tab": e.terminal,
+                                    "jobs": e.jobs,
+                                    "programs": e.programs,
+                                }))
                                 .collect::<Vec<_>>(),
                         })
                     );
@@ -1548,6 +1557,9 @@ pub(crate) fn run_sleep(args: &[String]) -> std::io::Result<()> {
                         None => terminals,
                     };
                     println!("{what} is {state}: {} ended", super::count(tabs, "tab"));
+                    for ended in &ended_jobs {
+                        println!("{}", ended.said());
+                    }
                     // The reason names each pane of the tab and why.
                     for s in &stayed {
                         println!("stays awake: {}", s.reason);

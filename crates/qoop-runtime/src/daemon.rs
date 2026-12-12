@@ -3967,6 +3967,7 @@ async fn idle_sleep_loop(into: Restore, watched: crate::idle::WatchCounts) {
 
 /// One pass: every tab whose panes have all been idle and unwatched past the timeout goes
 /// to sleep, through the same sleep a person asks for, which vets each pane again in full.
+/// Unlike a person's, it ends no job: a job in the background keeps the tab awake.
 async fn idle_sleep_pass(
     into: &Restore,
     watched: &crate::idle::WatchCounts,
@@ -3994,8 +3995,8 @@ async fn idle_sleep_pass(
         if !all || tabs(into).get(&(space, tab)) != Some(&true) {
             continue;
         }
-        match sleep_space(into, space, Some(tab)).await {
-            Ok((ended, _)) => crate::say!(
+        match sleep_space(into, space, Some(tab), false).await {
+            Ok((ended, ..)) => crate::say!(
                 "qoopd: idle sleep: tab {tab} of space {space} asleep, {} panes ended",
                 ended.len()
             ),
@@ -5340,13 +5341,16 @@ async fn handle_control(
             workspace: target,
             terminal: tab,
             ..
-        } => match sleep_space(&restore(), target, tab).await {
-            Ok((ended, stayed)) => ControlResponse::WorkspaceAsleep {
+        } => match sleep_space(&restore(), target, tab, true).await {
+            // Asked over the socket, so a person asked: jobs in the background do not keep it
+            // awake, and the answer says what was ended.
+            Ok((ended, stayed, ended_jobs)) => ControlResponse::WorkspaceAsleep {
                 id,
                 workspace: target,
                 terminals: ended.len(),
                 changed: Some(ended),
                 stayed,
+                ended_jobs,
             },
             Err(reason) => ControlResponse::Failed { id, reason },
         },
@@ -10075,11 +10079,16 @@ async fn forget_gone_agents(into: &Restore, tabs: &[u32]) {
 /// A tab can sleep only if it can come back as it is: a shell at its prompt, or a known
 /// agent that is idle or done, has told us its conversation in this run of it, and can be
 /// resumed into that conversation by id. Anything still running in it, in front or in the
-/// background, would be lost, or would outlive the sleep; either is a refusal.
+/// background, would be lost, or would outlive the sleep; either is a refusal, unless a
+/// person asked for this sleep by hand (`end_jobs`): the jobs in the background (processes
+/// off the terminal, a shell's job groups, an agent's sub-agents) are then no reason to stay
+/// awake, and `sleep_tab` ends them. What runs in front, and an agent that is working, still
+/// are a reason.
 fn vet_for_sleep(
     into: &Restore,
     stream: u32,
     table: &[qoop_pty::sys::ProcRow],
+    end_jobs: bool,
 ) -> Result<qoop_store::Checkpoint, String> {
     use crate::idle::ForegroundKind as K;
     use qoop_domain::AgentRuntimeState as S;
@@ -10115,7 +10124,7 @@ fn vet_for_sleep(
                 }
                 let handle = into.terminals.get(stream).ok_or("it has gone")?;
                 // A subagent is no process, so only the screen shows it is still working.
-                if snap.background_agents > 0 {
+                if snap.background_agents > 0 && !end_jobs {
                     return Err(format!(
                         "{name} has {} background agents running",
                         snap.background_agents
@@ -10150,11 +10159,35 @@ fn vet_for_sleep(
                 ));
             }
         };
+    let blockers = blockers_of(into, stream, table)?;
+    if !blockers.is_empty() && !end_jobs {
+        let mut names: Vec<String> = blockers.iter().map(|row| row.name.clone()).collect();
+        names.sort();
+        names.dedup();
+        return Err(format!("{} running in the background", names.join(", ")));
+    }
+    Ok(qoop_store::Checkpoint {
+        terminal: stream as i64,
+        agent,
+        agent_session,
+    })
+}
+
+/// The processes in the background of a terminal that a sleep would lose: see
+/// [`crate::idle::sleep_blockers`], which names them, and which lets a process marked
+/// `QOOP_SLEEP_SAFE=1` and an agent's own stdio server go.
+fn blockers_of<'a>(
+    into: &Restore,
+    stream: u32,
+    table: &'a [qoop_pty::sys::ProcRow],
+) -> Result<Vec<&'a qoop_pty::sys::ProcRow>, String> {
     let (leader, tty) = into
         .agents
         .leader_of(stream)
         .ok_or("its process is not known")?;
-    let foreground = master
+    let foreground = into
+        .agents
+        .master_of(stream)
         .and_then(qoop_pty::sys::foreground_pgrp)
         .map(|group| group.0);
     let sleep_safe = |pid: i32| {
@@ -10169,15 +10202,13 @@ fn vet_for_sleep(
                 })
             })
     };
-    let blockers = crate::idle::sleep_blockers(table, leader, foreground, tty, &sleep_safe);
-    if !blockers.is_empty() {
-        return Err(format!("{} running in the background", blockers.join(", ")));
-    }
-    Ok(qoop_store::Checkpoint {
-        terminal: stream as i64,
-        agent,
-        agent_session,
-    })
+    Ok(crate::idle::blocker_rows(
+        table,
+        leader,
+        foreground,
+        tty,
+        &sleep_safe,
+    ))
 }
 
 /// Every tab of `streams` through `vet_for_sleep`: the checkpoints in their order, or each
@@ -10186,11 +10217,12 @@ fn vet_tabs(
     into: &Restore,
     streams: &[u32],
     table: &[qoop_pty::sys::ProcRow],
+    end_jobs: bool,
 ) -> Result<Vec<qoop_store::Checkpoint>, String> {
     let mut checkpoints = Vec::new();
     let mut refused = Vec::new();
     for stream in streams {
-        match vet_for_sleep(into, *stream, table) {
+        match vet_for_sleep(into, *stream, table, end_jobs) {
             Ok(checkpoint) => checkpoints.push(checkpoint),
             Err(why) => refused.push(format!("tab {stream}: {why}")),
         }
@@ -10236,13 +10268,16 @@ fn members(into: &Restore, tab: u32, rows: &[qoop_store::TerminalRow]) -> Vec<u3
 }
 
 /// Put tabs of one workspace to sleep: the tab `tab` names, or every awake one. Answers the
-/// terminals that went to sleep, and each tab that stayed awake and why. See
-/// `ControlRequest::SleepWorkspace`.
+/// terminals that went to sleep, each tab that stayed awake and why, and, when `end_jobs`
+/// (a person asked), the background jobs ended in each tab that had any. See
+/// `ControlRequest::SleepWorkspace`. The daemon's own sleeps (an idle tab) ask without it
+/// and keep the safe rule.
 async fn sleep_space(
     into: &Restore,
     workspace: i64,
     tab: Option<u32>,
-) -> Result<(Vec<u32>, Vec<crate::control::Stayed>), String> {
+    end_jobs: bool,
+) -> Result<SleptSpace, String> {
     let lock = into.books.lock_of(workspace);
     let _held = lock.lock().await;
     if into
@@ -10294,9 +10329,13 @@ async fn sleep_space(
     };
     let mut slept = Vec::new();
     let mut stayed = Vec::new();
+    let mut ended_jobs = Vec::new();
     for tab in tabs {
-        match sleep_tab(into, workspace, tab, &rows).await {
-            Ok(ended) => slept.extend(ended),
+        match sleep_tab(into, workspace, tab, &rows, end_jobs).await {
+            Ok((ended, jobs)) => {
+                slept.extend(ended);
+                ended_jobs.extend(jobs);
+            }
             Err(reason) => stayed.push(crate::control::Stayed {
                 terminal: tab,
                 reason,
@@ -10310,17 +10349,26 @@ async fn sleep_space(
             None => format!("space {workspace} stays awake: {}", why.join("; ")),
         });
     }
-    Ok((slept, stayed))
+    Ok((slept, stayed, ended_jobs))
 }
 
+/// What [`sleep_space`] answers: the terminals that slept, the tabs that stayed awake, and
+/// the background jobs ended.
+type SleptSpace = (
+    Vec<u32>,
+    Vec<crate::control::Stayed>,
+    Vec<crate::control::EndedJobs>,
+);
+
 /// Put one tab to sleep, every pane of it or none, with its workspace's lock held. Answers
-/// the terminals that ended.
+/// the terminals that ended, and the jobs ended with them when `end_jobs`.
 async fn sleep_tab(
     into: &Restore,
     workspace: i64,
     tab: u32,
     rows: &[qoop_store::TerminalRow],
-) -> Result<Vec<u32>, String> {
+    end_jobs: bool,
+) -> Result<(Vec<u32>, Option<crate::control::EndedJobs>), String> {
     let running = |into: &Restore| -> Vec<u32> {
         members(into, tab, rows)
             .into_iter()
@@ -10340,7 +10388,7 @@ async fn sleep_tab(
         if let Err(why) = end_tabs(into, &live).await {
             crate::say!("qoopd: sleep of tab {tab}: {why}");
         }
-        return Ok(live);
+        return Ok((live, None));
     }
     if let Some(why) = waiting_between(into, &fresh) {
         return Err(why);
@@ -10349,8 +10397,14 @@ async fn sleep_tab(
     // seconds: a job started a moment ago is exactly the one a sleep must not miss.
     let table = fresh_process_table().await?;
     let table = &table;
-    let vet = |into: &Restore| vet_tabs(into, &fresh, table);
+    let vet = |into: &Restore| vet_tabs(into, &fresh, table, end_jobs);
     let checkpoints = vet(into)?;
+    // What is to be ended, read from the same table the vet used.
+    let doomed = if end_jobs {
+        jobs_to_end(into, &fresh, table)
+    } else {
+        Doomed::default()
+    };
     let written = into.books.store.sleep_terminals(checkpoints.clone()).await;
     // Marked before it is looked at again: from here a split cannot take a pane of it
     // (`set_split` asks the marks), so the panes read below are the tab that sleeps.
@@ -10387,12 +10441,106 @@ async fn sleep_tab(
             _ => "a pane changed while it was written down".to_string(),
         });
     }
+    // Written down after the sleep's own write, which clears the row: the agent that wakes
+    // is told, once, what was ended under it (the path a restart's end takes).
+    for (pane, jobs) in &doomed.jobs {
+        let store = &into.books.store;
+        if store
+            .set_background_live(*pane as i64, *jobs as i64)
+            .await
+            .is_ok()
+        {
+            let _ = store.lose_background(*pane as i64).await;
+        }
+    }
     // Asleep from here, marks and all, whether or not every pane has ended yet: one still
     // running is ended by the next sleep of this tab, or waited out by its wake.
     if let Err(why) = end_tabs(into, &live).await {
         crate::say!("qoopd: sleep of tab {tab}: {why}");
     }
-    Ok(live)
+    // After the tab, not before: the agent would hear its job die and start a turn.
+    let ended = doomed.ended(tab);
+    end_processes(doomed.procs).await;
+    Ok((live, ended))
+}
+
+/// The background of the panes of a tab that a manual sleep ends.
+#[derive(Default)]
+struct Doomed {
+    /// Per pane, how many jobs it had: the screen's count of shells, monitors and sub-agents,
+    /// or the processes found when the screen says fewer.
+    jobs: Vec<(u32, usize)>,
+    /// Every process of them: the blockers and what runs under them, by pid.
+    procs: Vec<qoop_pty::sys::ProcRow>,
+    programs: Vec<String>,
+}
+
+impl Doomed {
+    fn ended(&self, tab: u32) -> Option<crate::control::EndedJobs> {
+        let jobs = self.jobs.iter().map(|(_, n)| n).sum::<usize>();
+        (jobs > 0).then(|| crate::control::EndedJobs {
+            terminal: tab,
+            jobs,
+            programs: self.programs.clone(),
+        })
+    }
+}
+
+/// What the panes `panes` run in the background: only their own process trees, as the
+/// blocker rule finds them, never anything by name.
+fn jobs_to_end(into: &Restore, panes: &[u32], table: &[qoop_pty::sys::ProcRow]) -> Doomed {
+    let mut doomed = Doomed::default();
+    for pane in panes {
+        let roots = blockers_of(into, *pane, table).unwrap_or_default();
+        let screen = into.agents.background_of(*pane).0;
+        let jobs = screen.max(roots.len());
+        if jobs > 0 {
+            doomed.jobs.push((*pane, jobs));
+        }
+        doomed.programs.extend(roots.iter().map(|r| r.name.clone()));
+        doomed
+            .procs
+            .extend(crate::idle::with_descendants(table, &roots));
+    }
+    doomed.programs.sort();
+    doomed.programs.dedup();
+    doomed
+}
+
+/// End these processes, each by its pid: asked to stop, then killed if still there after a
+/// moment. A pid counts as the same process only while it has the same group and name, so
+/// one that ended and whose number came back for another is left alone.
+async fn end_processes(procs: Vec<qoop_pty::sys::ProcRow>) {
+    use qoop_pty::{Pid, Signal};
+    let alive = |table: &[qoop_pty::sys::ProcRow]| -> Vec<i32> {
+        procs
+            .iter()
+            .filter(|p| {
+                table
+                    .iter()
+                    .any(|t| t.pid == p.pid && t.pgid == p.pgid && t.name == p.name)
+            })
+            .map(|p| p.pid)
+            .collect()
+    };
+    let mut signal = Signal::Term;
+    for look in 0..=10 {
+        let Ok(table) = fresh_process_table().await else {
+            return;
+        };
+        let live = alive(&table);
+        if live.is_empty() {
+            return;
+        }
+        // Asked once, then given two seconds; what is left after that is killed.
+        if look == 0 || look == 10 {
+            for pid in live {
+                let _ = sys::signal_pid(Pid(pid), signal);
+            }
+            signal = Signal::Kill;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
 }
 
 /// Ask each tab to end, and wait for it and its history to be gone, under one deadline for
@@ -11155,7 +11303,7 @@ async fn restart_look(
             return Err(why);
         }
         let table = fresh_process_table().await?;
-        let checkpoints = vet_tabs(into, &streams, &table)?;
+        let checkpoints = vet_tabs(into, &streams, &table, false)?;
         books
             .store
             .checkpoint(checkpoints.clone())
@@ -11205,7 +11353,7 @@ async fn restart_look(
         }
         // Read again: a job started while the tabs were written down is the one to catch.
         let table = fresh_process_table().await?;
-        if vet_tabs(into, &streams, &table)? != checkpoints {
+        if vet_tabs(into, &streams, &table, false)? != checkpoints {
             return Err("a tab changed while the tabs were written down".into());
         }
         // A `qoop stop` that landed during the look wins: it stops rather than moves.
@@ -11421,7 +11569,7 @@ async fn hand_over(into: &Restore, exe: &Path, streams: &[u32]) -> Result<Handed
     if !left.is_empty() {
         crate::say!("qoopd: tabs {left:?} cannot be handed over and are ended by the move");
         let table = fresh_process_table().await?;
-        let checkpoints = vet_tabs(into, &left, &table)?;
+        let checkpoints = vet_tabs(into, &left, &table, false)?;
         into.books
             .store
             .checkpoint(checkpoints)

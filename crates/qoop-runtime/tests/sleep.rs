@@ -309,23 +309,111 @@ async fn a_command_running_in_front_keeps_the_space_awake() {
     assert!(d.terminals().get(tab).is_some(), "the refused tab ended");
 }
 
+/// Whether a process still runs: signal 0 only asks.
+fn alive(pid: i32) -> bool {
+    // SAFETY: signal 0 delivers nothing; it only checks that the process exists.
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Start `sleep 9999` as a job of its own in the shell of `tab` and answer its pid, which the
+/// shell writes to a file: the process to look for afterwards, never one found by name.
+async fn background_job(c: &mut TestClient, tab: u32, dir: &Path) -> i32 {
+    let file = dir.join(format!("job-{tab}"));
+    // `sh` has no job control when not interactive in every build; `set -m` asks for it,
+    // so the job gets a group of its own as it would at a person's prompt.
+    c.input_to(
+        tab,
+        format!(
+            "set -m; sleep 9999 & echo $! > '{}'; echo JOB-$((1+1))\n",
+            file.display()
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert!(c.wait_for_text_on(tab, "JOB-2", PATIENCE).await);
+    std::fs::read_to_string(&file)
+        .expect("the job's pid")
+        .trim()
+        .parse()
+        .expect("a pid")
+}
+
+/// A person who presses sleep gets a sleep: the job in the tab's background ends with the
+/// tab, the answer says so, and the count is written down for the agent that wakes.
 #[tokio::test]
-async fn a_job_in_the_background_keeps_the_space_awake() {
+async fn a_manual_sleep_ends_a_job_in_the_background_and_says_so() {
+    let dir = tempfile::tempdir().expect("tempdir");
     let d = TestDaemon::start().await;
     let mut c = d.attach("jobs").await;
     let space = new_space(&mut c, "jobs").await;
     let tab = new_tab(&mut c, space, "t1").await;
-    // `sh` has no job control when not interactive in every build; `set -m` asks for it,
-    // so the job gets a group of its own as it would at a person's prompt.
-    c.input_to(tab, b"set -m; sleep 300 & echo JOB-$((1+1))\n")
-        .await;
-    assert!(c.wait_for_text_on(tab, "JOB-2", PATIENCE).await);
+    let job = background_job(&mut c, tab, dir.path()).await;
+    assert!(alive(job));
+    let answer = sleep_tab(&mut c, space, Some(tab)).await;
+    let ControlResponse::WorkspaceAsleep {
+        changed,
+        stayed,
+        ended_jobs,
+        ..
+    } = &answer
+    else {
+        panic!("a manual sleep was refused for a background job: {answer:?}");
+    };
+    assert_eq!(changed.clone().unwrap_or_default(), vec![tab], "{answer:?}");
+    assert!(stayed.is_empty(), "{answer:?}");
+    assert_eq!(ended_jobs.len(), 1, "{answer:?}");
+    assert_eq!(ended_jobs[0].terminal, tab);
+    assert_eq!(ended_jobs[0].jobs, 1);
+    assert_eq!(ended_jobs[0].programs, vec!["sleep".to_string()]);
+    assert!(d.terminals().get(tab).is_none(), "the tab did not end");
+    // Ended by its pid, within the sleep's own time.
+    let deadline = Instant::now() + PATIENCE;
+    while alive(job) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!alive(job), "the job outlived the sleep");
+    // Owed to the agent that wakes, once: the path a restart's end takes.
+    assert_eq!(
+        d.store().background_of(tab as i64).await.expect("row"),
+        (0, 1)
+    );
+}
+
+/// A tab's job is that tab's own: the tab beside it, and a tab with a job under a space that
+/// sleeps as a whole, are neither held by it nor touched by what it ends.
+#[tokio::test]
+async fn one_tabs_job_never_keeps_another_tab_awake_or_is_ended_with_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let d = TestDaemon::start().await;
+    let mut c = d.attach("beside").await;
+    let space = new_space(&mut c, "beside").await;
+    let with_job = new_tab(&mut c, space, "t1").await;
+    let plain = new_tab(&mut c, space, "t2").await;
+    let other = new_space(&mut c, "other").await;
+    let elsewhere = new_tab(&mut c, other, "t3").await;
+    let job = background_job(&mut c, with_job, dir.path()).await;
+    let neighbour = background_job(&mut c, elsewhere, dir.path()).await;
+    // The tab without a job is asked for alone, and sleeps.
+    let answer = sleep_tab(&mut c, space, Some(plain)).await;
+    assert!(
+        matches!(&answer, ControlResponse::WorkspaceAsleep { ended_jobs, .. } if ended_jobs.is_empty()),
+        "a tab with no job was held by the tab beside it: {answer:?}"
+    );
+    // The whole space: the tab with the job sleeps too.
     let answer = sleep(&mut c, space).await;
     assert!(
-        matches!(&answer, ControlResponse::Failed { reason, .. } if reason.contains("background")),
-        "a background job was put to sleep: {answer:?}"
+        matches!(&answer, ControlResponse::WorkspaceAsleep { stayed, .. } if stayed.is_empty()),
+        "{answer:?}"
     );
-    c.input_to(tab, b"kill %1\n").await;
+    let deadline = Instant::now() + PATIENCE;
+    while alive(job) && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(!alive(job));
+    // Another space's tab, and its job, are not part of it.
+    assert!(d.terminals().get(elsewhere).is_some());
+    assert!(alive(neighbour), "a job of another space was ended");
+    c.input_to(elsewhere, b"kill %1\n").await;
 }
 
 #[tokio::test]
