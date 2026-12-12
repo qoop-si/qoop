@@ -1631,6 +1631,24 @@ impl Daemon {
         })
     }
 
+    /// What a sleep, a wake and the idle pass need, in one value.
+    fn restore(&self) -> Restore {
+        Restore {
+            terminals: self.terminals.clone(),
+            books: self.books.clone(),
+            shell: self.shell.clone(),
+            warnings: self.warnings.clone(),
+            history_dir: self.history_dir.clone(),
+            scanner: self.scanner.clone(),
+            agents: self.agents.clone(),
+        }
+    }
+
+    /// The sleep the idle pass asks for, for one tab of a test to ask for as well.
+    pub fn idle_sleeper(&self) -> IdleSleeper {
+        IdleSleeper(self.restore())
+    }
+
     /// What the last restart brought back, counted by kind.
     ///
     /// A gate reads this rather than reopening tabs: the report is written once at
@@ -1849,18 +1867,7 @@ impl Daemon {
                 timeouts.qass / 60
             );
         }
-        tokio::spawn(idle_sleep_loop(
-            Restore {
-                terminals: self.terminals.clone(),
-                books: self.books.clone(),
-                shell: self.shell.clone(),
-                warnings: self.warnings.clone(),
-                history_dir: self.history_dir.clone(),
-                scanner: self.scanner.clone(),
-                agents: self.agents.clone(),
-            },
-            self.watched.clone(),
-        ));
+        tokio::spawn(idle_sleep_loop(self.restore(), self.watched.clone()));
 
         // qass's eye turned on before this process, and the line not typed yet.
         crate::asks::tell_qass_watching_after_start(
@@ -3995,7 +4002,7 @@ async fn idle_sleep_pass(
         if !all || tabs(into).get(&(space, tab)) != Some(&true) {
             continue;
         }
-        match sleep_space(into, space, Some(tab), false).await {
+        match sleep_idle_tab(into, space, tab).await {
             Ok((ended, ..)) => crate::say!(
                 "qoopd: idle sleep: tab {tab} of space {space} asleep, {} panes ended",
                 ended.len()
@@ -9494,6 +9501,27 @@ impl Bookkeeping {
             .await
             .is_ok()
     }
+}
+
+/// The sleep the daemon's own idle pass puts a tab through, apart from the timer: what a
+/// test asks to see that it keeps the safe rule.
+pub struct IdleSleeper(Restore);
+
+impl IdleSleeper {
+    /// Put the tab `tab` of `workspace` to sleep as the idle pass does. Answers the
+    /// terminals that slept, or why the tab stays awake.
+    pub async fn sleep(&self, workspace: i64, tab: u32) -> Result<Vec<u32>, String> {
+        sleep_idle_tab(&self.0, workspace, tab)
+            .await
+            .map(|(ended, ..)| ended)
+    }
+}
+
+/// The idle pass's sleep of one tab, and the only one that asks without a person: no job in
+/// the background is ended, and one keeps the tab awake. The pass and [`IdleSleeper`] both
+/// come through here.
+async fn sleep_idle_tab(into: &Restore, space: i64, tab: u32) -> Result<SleptSpace, String> {
+    sleep_space(into, space, Some(tab), false).await
 }
 
 pub struct Restore {

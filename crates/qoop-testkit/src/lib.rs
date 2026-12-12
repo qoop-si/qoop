@@ -240,6 +240,7 @@ pub struct TestDaemon {
     scanner: std::sync::Arc<qoop_runtime::daemon::ContainmentScanner>,
     warnings: std::sync::Arc<Mutex<Vec<qoop_runtime::daemon::Warning>>>,
     skips: std::sync::Arc<Mutex<qoop_runtime::daemon::QassSkips>>,
+    idle_sleeper: qoop_runtime::daemon::IdleSleeper,
 }
 
 /// Held across `Daemon::bind`, and the reason is a fork racing a file descriptor.
@@ -298,6 +299,7 @@ impl TestDaemon {
         let skips = daemon.qass_skips();
         let store = daemon.store();
         let workspace = daemon.workspace();
+        let idle_sleeper = daemon.idle_sleeper();
         tokio::spawn(async move {
             let _ = daemon.serve().await;
         });
@@ -312,7 +314,13 @@ impl TestDaemon {
             skips,
             store,
             workspace,
+            idle_sleeper,
         }
+    }
+
+    /// The sleep the idle pass asks for, for one tab, without waiting for the timer.
+    pub async fn idle_sleep(&self, workspace: i64, tab: u32) -> Result<Vec<u32>, String> {
+        self.idle_sleeper.sleep(workspace, tab).await
     }
 
     /// The durable metadata, so a gate can read what the daemon wrote down.
