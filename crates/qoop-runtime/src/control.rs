@@ -1192,8 +1192,8 @@ pub struct SessionRow {
 }
 
 /// Whether the machine is running out of something, as the daemon last looked: nothing set
-/// is calm. Disk says how much is left and names nobody (qoop cannot tell who writes the
-/// disk); memory may name the agent holding the most.
+/// is calm. Neither names an agent: qoop cannot tell who writes the disk, and an agent's builds
+/// run in process groups of their own, outside the job qoop sees in its terminal.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pressure {
     /// Bytes free on the volume of the home directory, while it is nearly full.
@@ -1202,16 +1202,6 @@ pub struct Pressure {
     /// The machine's memory pressure is high.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub memory: bool,
-    /// The agent whose foreground job holds the most memory, while `memory` is set.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub heaviest: Option<Heaviest>,
-}
-
-/// One agent's memory, in bytes, by its terminal.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Heaviest {
-    pub terminal: TerminalStream,
-    pub bytes: u64,
 }
 
 /// A result as the phone lists it.
@@ -5120,8 +5110,8 @@ pub enum EventMessage {
         terminal: TerminalStream,
         revision: u64,
     },
-    /// The machine started or stopped running out of disk or memory, or the heaviest agent
-    /// changed: `PressureRead` says what is there. An older client ignores it, the event lane
+    /// The machine started or stopped running out of disk or memory: `PressureRead` says
+    /// what is there. An older client ignores it, the event lane
     /// being lenient.
     PressureChanged,
     /// A result was shown: `ShowRead` says what is there. An older client ignores it.

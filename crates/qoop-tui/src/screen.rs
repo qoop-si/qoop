@@ -1883,11 +1883,7 @@ pub fn paint(frame: &Frame) -> String {
     // ink. Not over a transient message or the scroll note, which say what is on screen, nor
     // inside a mode, whose row is its own. What the row would have said follows it while both
     // fit, so a wait is not hidden for days behind a full disk.
-    let (notice, notice_role) = match frame
-        .chrome
-        .pressure
-        .and_then(|p| crate::pressure::line(p, frame.rows))
-    {
+    let (notice, notice_role) = match frame.chrome.pressure.and_then(crate::pressure::line) {
         Some(line) if message.is_none() && frame.scroll == 0 && frame.chrome.mode.is_none() => {
             let both = format!("{line}  \u{b7}  {notice}");
             let said = if width::width(&both) <= frame.cols as usize {
@@ -5242,25 +5238,13 @@ mod tests {
     }
 
     #[test]
-    fn the_notice_row_names_the_heaviest_agent_when_memory_runs_out() {
-        let mut agent = row(1, "claude", "working");
-        agent.name = Some("fix login".to_string());
-        agent.space = Some("app".to_string());
+    fn the_notice_row_says_when_memory_runs_out() {
         let memory = qoop_runtime::control::Pressure {
             memory: true,
-            heaviest: Some(qoop_runtime::control::Heaviest {
-                terminal: 1,
-                bytes: 4_200_000_000,
-            }),
             ..Default::default()
         };
-        let said = painted_notice(&[agent], Some(&memory), None, 0, 140);
-        assert!(
-            said.contains(
-                "Memory pressure is high; the heaviest agent is app / fix login (4.2 GB)"
-            ),
-            "{said}"
-        );
+        let said = painted_notice(&[row(1, "claude", "working")], Some(&memory), None, 0, 140);
+        assert!(said.contains("Memory pressure is high"), "{said}");
     }
 
     #[test]

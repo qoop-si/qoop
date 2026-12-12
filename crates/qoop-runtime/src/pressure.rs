@@ -1,4 +1,4 @@
-//! Whether the machine is running out of disk or memory, and who holds the memory.
+//! Whether the machine is running out of disk or memory.
 //!
 //! The daemon looks every [`EVERY`] while a client is connected and keeps the verdict in the
 //! connection registry (`ConnectionRegistry::set_pressure`); a client reads it with
@@ -10,25 +10,18 @@
 //! back (disk at twice the limit, memory back to normal), so it does not flap at the edge.
 //! Everything that decides is a pure function over numbers; only [`look`] touches the machine.
 
-use std::collections::BTreeMap;
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::sync::Arc;
 use std::time::Duration;
 
-use qoop_pty::sys::ProcessUsage;
-
-use crate::control::{Heaviest, Pressure};
+use crate::control::Pressure;
 use crate::daemon::ConnectionRegistry;
 
 /// How often the machine is looked at while a client is connected.
 const EVERY: Duration = Duration::from_secs(30);
 
 const GIB: u64 = 1 << 30;
-
-/// An agent is named only when its foreground job holds at least this much: a smaller one is
-/// not what puts a machine under pressure, and naming it would blame the wrong thing.
-const NAME_FLOOR: u64 = GIB;
 
 /// Sizes go on the wire in steps of this many bytes (a tenth of a decimal gigabyte, which is
 /// how the interface shows them), so the news goes out only when the words would change.
@@ -87,9 +80,8 @@ fn step(bytes: u64) -> u64 {
     bytes / STEP * STEP
 }
 
-/// The verdict after a look. `heaviest` is the agent holding the most memory, asked for only
-/// while memory is severe (see [`judge`]); it is kept only while it is.
-pub fn next(prev: &Pressure, look: &Look, heaviest: Option<Heaviest>) -> Pressure {
+/// The verdict after a look.
+pub fn next(prev: &Pressure, look: &Look) -> Pressure {
     let (disk, memory) = judge((prev.disk_free.is_some(), prev.memory), look);
     Pressure {
         disk_free: disk.then(|| match look.disk {
@@ -97,30 +89,7 @@ pub fn next(prev: &Pressure, look: &Look, heaviest: Option<Heaviest>) -> Pressur
             None => prev.disk_free.unwrap_or(0),
         }),
         memory,
-        heaviest: heaviest.filter(|_| memory).map(|h| Heaviest {
-            bytes: step(h.bytes),
-            ..h
-        }),
     }
-}
-
-/// The terminal whose foreground job holds the most memory, summed over the job's processes,
-/// and that is at least [`NAME_FLOOR`]. A tie goes to the lower terminal.
-pub fn heaviest(
-    groups: &[(u32, i32)],
-    found: &BTreeMap<i32, Vec<ProcessUsage>>,
-) -> Option<Heaviest> {
-    groups
-        .iter()
-        .filter_map(|(terminal, group)| {
-            let bytes: u64 = found.get(group)?.iter().map(|(_, _, rss)| rss).sum();
-            Some(Heaviest {
-                terminal: *terminal,
-                bytes,
-            })
-        })
-        .filter(|h| h.bytes >= NAME_FLOOR)
-        .max_by_key(|h| (h.bytes, std::cmp::Reverse(h.terminal)))
 }
 
 /// macOS's `kern.memorystatus_vm_pressure_level`: 1 normal, 2 warning, 4 critical. The kernel's
@@ -240,39 +209,9 @@ fn memory() -> Option<Memory> {
     None
 }
 
-/// The agents' foreground jobs: terminal and process group, for the terminals that run an agent.
-/// Read here and not on a blocking thread: the master descriptor can be closed and reused by
-/// the time a later thread asks it for the group.
-fn agent_groups(
-    terminals: &crate::daemon::TerminalRegistry,
-    agents: &crate::agents::AgentRegistry,
-) -> Vec<(u32, i32)> {
-    terminals
-        .streams()
-        .into_iter()
-        .filter(|stream| {
-            matches!(
-                agents.agent(*stream).map(|a| a.identity),
-                Some(qoop_domain::identity::AgentIdentity::Known { agent: true, .. })
-            )
-        })
-        .filter_map(|stream| {
-            let group = agents
-                .master_of(stream)
-                .and_then(qoop_pty::sys::foreground_pgrp)?
-                .0;
-            (group > 0).then_some((stream, group))
-        })
-        .collect()
-}
-
 /// Look at the machine every [`EVERY`] while a client is connected, and park while none is: with
 /// nobody to tell there is nothing to look for, and a client that comes is looked at first.
-pub async fn watch(
-    terminals: Arc<crate::daemon::TerminalRegistry>,
-    agents: Arc<crate::agents::AgentRegistry>,
-    connections: Arc<ConnectionRegistry>,
-) {
+pub async fn watch(connections: Arc<ConnectionRegistry>) {
     loop {
         let someone = connections.pressure_wake.notified();
         if connections.is_empty() {
@@ -281,22 +220,7 @@ pub async fn watch(
         }
         drop(someone);
         let seen = tokio::task::spawn_blocking(look).await.unwrap_or_default();
-        let prev = connections.pressure();
-        let (_, memory) = judge((prev.disk_free.is_some(), prev.memory), &seen);
-        let named = if memory {
-            let groups = agent_groups(&terminals, &agents);
-            let asked: Vec<qoop_pty::teardown::Pgid> = groups
-                .iter()
-                .map(|(_, g)| qoop_pty::teardown::Pgid(*g))
-                .collect();
-            let found = tokio::task::spawn_blocking(move || qoop_pty::sys::group_processes(&asked))
-                .await
-                .unwrap_or_default();
-            heaviest(&groups, &found)
-        } else {
-            None
-        };
-        connections.set_pressure(next(&prev, &seen, named));
+        connections.set_pressure(next(&connections.pressure(), &seen));
         tokio::time::sleep(EVERY).await;
     }
 }
@@ -449,60 +373,8 @@ mod tests {
         );
     }
 
-    fn usage(rss: &[u64]) -> Vec<ProcessUsage> {
-        rss.iter()
-            .enumerate()
-            .map(|(i, r)| (qoop_pty::teardown::Pid(i as i32 + 1), 0, *r))
-            .collect()
-    }
-
     #[test]
-    fn the_heaviest_agent_is_the_group_with_the_most_memory_summed() {
-        let found = BTreeMap::from([
-            (100, usage(&[GIB, GIB])),
-            (200, usage(&[3 * GIB])),
-            (300, usage(&[GIB])),
-        ]);
-        let groups = [(1, 100), (2, 200), (3, 300)];
-        // Terminal 2 holds 3 GiB in one process; terminal 1 holds 2 GiB in two.
-        assert_eq!(
-            heaviest(&groups, &found),
-            Some(Heaviest {
-                terminal: 2,
-                bytes: 3 * GIB
-            })
-        );
-        let found = BTreeMap::from([(100, usage(&[2 * GIB, 2 * GIB])), (200, usage(&[3 * GIB]))]);
-        assert_eq!(
-            heaviest(&[(1, 100), (2, 200)], &found).map(|h| h.terminal),
-            Some(1),
-            "a group's members are summed"
-        );
-    }
-
-    #[test]
-    fn a_tie_goes_to_the_lower_terminal() {
-        let found = BTreeMap::from([(100, usage(&[2 * GIB])), (200, usage(&[2 * GIB]))]);
-        assert_eq!(
-            heaviest(&[(7, 100), (4, 200)], &found).map(|h| h.terminal),
-            Some(4)
-        );
-    }
-
-    #[test]
-    fn nobody_is_named_under_the_floor_or_without_a_group() {
-        let found = BTreeMap::from([(100, usage(&[GIB - 1]))]);
-        assert_eq!(heaviest(&[(1, 100)], &found), None, "under a gibibyte");
-        assert_eq!(
-            heaviest(&[(1, 999)], &BTreeMap::new()),
-            None,
-            "a group with no members"
-        );
-        assert_eq!(heaviest(&[], &found), None);
-    }
-
-    #[test]
-    fn the_verdict_carries_the_disk_free_rounded_down_and_the_named_agent_only_while_severe() {
+    fn the_verdict_carries_the_disk_free_rounded_down_while_severe() {
         let total = 460 * GB;
         let calm = Pressure::default();
         let low = Look {
@@ -512,32 +384,19 @@ mod tests {
             }),
             memory: Some(Memory::Critical),
         };
-        let who = Heaviest {
-            terminal: 5,
-            bytes: 4_250_000_000,
-        };
-        let severe = next(&calm, &low, Some(who));
+        let severe = next(&calm, &low);
         assert_eq!(severe.disk_free, Some(3_100_000_000));
         assert!(severe.memory);
-        assert_eq!(
-            severe.heaviest,
-            Some(Heaviest {
-                terminal: 5,
-                bytes: 4_200_000_000
-            })
-        );
 
-        // Memory fine again: the name goes with it, the disk stays.
+        // Memory fine again: the disk stays.
         let after = next(
             &severe,
             &Look {
                 memory: Some(Memory::Fine),
                 ..low
             },
-            Some(who),
         );
         assert!(!after.memory);
-        assert_eq!(after.heaviest, None);
         assert!(after.disk_free.is_some());
 
         // Everything fine: calm.
@@ -548,7 +407,7 @@ mod tests {
             }),
             memory: Some(Memory::Fine),
         };
-        assert_eq!(next(&after, &fine, None), Pressure::default());
+        assert_eq!(next(&after, &fine), Pressure::default());
     }
 
     /// The verdict carries what the last one was into the next: it is `next` that decides what
@@ -565,16 +424,15 @@ mod tests {
             memory: Some(Memory::Tight),
         };
         assert_eq!(
-            next(&Pressure::default(), &in_the_band, None),
+            next(&Pressure::default(), &in_the_band),
             Pressure::default(),
             "not entered from the band"
         );
         let was = Pressure {
             disk_free: Some(step(limit)),
             memory: true,
-            heaviest: None,
         };
-        let held = next(&was, &in_the_band, None);
+        let held = next(&was, &in_the_band);
         assert!(
             held.disk_free.is_some() && held.memory,
             "held in the band: {held:?}"
@@ -586,17 +444,13 @@ mod tests {
             }),
             memory: Some(Memory::Fine),
         };
-        assert_eq!(
-            next(&held, &out, None),
-            Pressure::default(),
-            "cleared past it"
-        );
+        assert_eq!(next(&held, &out), Pressure::default(), "cleared past it");
     }
 
     #[test]
     fn a_wobble_inside_a_step_is_the_same_verdict() {
         let total = 460 * GB;
-        let at = |free| next(&Pressure::default(), &disk(free, total), None);
+        let at = |free| next(&Pressure::default(), &disk(free, total));
         assert_eq!(
             at(3_120_000_000),
             at(3_190_000_000),
