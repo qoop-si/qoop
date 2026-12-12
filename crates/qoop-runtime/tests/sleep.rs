@@ -442,18 +442,19 @@ async fn the_idle_sleep_keeps_a_tab_with_a_background_job_awake() {
     assert!(why.contains("running in the background"), "{why}");
     assert!(d.terminals().get(tab).is_some(), "the refused tab ended");
     assert!(alive(job), "the idle sleep ended a job");
-    // The same tab with the job gone is the idle sleep's to put down.
-    c.input_to(tab, b"kill %1\n").await;
+    // The same tab with the job gone is the idle sleep's to put down. The job is ended by its
+    // pid, and the shell is asked to look at its jobs on every try: a shell that is not at a
+    // prompt keeps the ended job as a zombie, which the process table still lists.
+    // SAFETY: SIGKILL to the pid of the job this test started.
+    unsafe { libc::kill(job, libc::SIGKILL) };
     let deadline = Instant::now() + PATIENCE;
-    while alive(job) && Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
     let slept = loop {
+        c.input_to(tab, b"jobs\n").await;
         match d.idle_sleep(space, tab).await {
             Ok(slept) => break slept,
             Err(why) => {
-                assert!(Instant::now() < deadline + PATIENCE, "still refused: {why}");
-                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(Instant::now() < deadline, "still refused: {why}");
+                tokio::time::sleep(Duration::from_millis(300)).await;
             }
         }
     };
