@@ -1295,8 +1295,9 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
     }
 }
 
-/// What an agent is told once at its first session start after a restart ended its background
-/// work: it still believes a watch is armed, and nothing says it is not.
+/// What an agent is told once at its first session start after a restart, or a sleep asked
+/// for by hand, ended its background work: it still believes a watch is armed, and nothing
+/// says it is not.
 fn lost_background_line(jobs: usize) -> String {
     let what = if jobs == 1 {
         "1 background job".to_string()
@@ -1304,8 +1305,9 @@ fn lost_background_line(jobs: usize) -> String {
         format!("{jobs} background jobs")
     };
     format!(
-        "qoop restarted, and {what} of yours (shells, monitors, sub agents, background terminals) \
-         ended with it. Check what you still need, such as a CI watch or a sub agent, and start it again."
+        "{what} of yours (shells, monitors, sub agents, background terminals) ended when qoop \
+         restarted or this tab was put to sleep. Check what you still need, such as a CI watch \
+         or a sub agent, and start it again."
     )
 }
 
@@ -1328,11 +1330,12 @@ mod tests {
     const OWNER_MD: &str = "# What qass learned\n\n## Everywhere\n- Keep recaps short (said 3x: 10-18 blog, 10-21 shop; learned 10-25, new)\n\n## Repo qoop-si/qoop\n- Use the project formatter (said 2x)\n\n## Every prompt\n- Prove done with a real run (said 4x: 10-20 shop)\n\n## Every prompt acme/shop\n- Never name the vendor\n\n## Repo acme/shop\n- Use the fast tier\n";
 
     #[test]
-    fn the_restart_notice_names_the_count_and_what_to_do() {
+    fn the_restart_or_sleep_notice_names_the_count_and_what_to_do() {
         let one = super::lost_background_line(1);
         assert!(one.contains("1 background job of yours"), "{one}");
         assert!(super::lost_background_line(4).contains("4 background jobs of yours"));
         assert!(one.contains("start it again"), "{one}");
+        assert!(one.contains("put to sleep"), "{one}");
         assert!(!one.contains('\u{2014}'), "{one}");
     }
 

@@ -16669,13 +16669,19 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
             workspace,
             terminals,
             stayed,
+            ended_jobs,
             ..
         } => {
             let tabs = if terminals == 1 { "tab" } else { "tabs" };
-            state.message = Some(format!(
+            let mut said = format!(
                 "{terminals} {tabs} of {} asleep",
                 space_name(state, workspace)
-            ));
+            );
+            // What the sleep ended in the background is said, so nothing is lost silently.
+            for ended in &ended_jobs {
+                said.push_str(&format!("; {}", ended.said()));
+            }
+            state.message = Some(said);
             // What stayed awake, and why, stays on the hint row like a refusal does.
             if !stayed.is_empty() {
                 // Each reason names the panes of its tab and why.
@@ -26467,6 +26473,32 @@ mod tests {
                 terminal: None,
             })
         );
+        // The jobs a sleep ended are said beside the count.
+        apply(
+            &mut state,
+            ControlResponse::WorkspaceAsleep {
+                id: "sleep-tab-9".into(),
+                workspace: 2,
+                terminals: 1,
+                changed: Some(vec![5]),
+                stayed: Vec::new(),
+                ended_jobs: vec![qoop_runtime::control::EndedJobs {
+                    terminal: 5,
+                    jobs: 1,
+                    programs: vec!["ssh".into()],
+                }],
+            },
+            &mut 0,
+            &mut dirty,
+        );
+        assert!(
+            state
+                .message
+                .as_deref()
+                .is_some_and(|m| m.contains("ended 1 background job in tab 5 (ssh)")),
+            "{:?}",
+            state.message
+        );
         // An older daemon sleeps the space whatever was asked, and that is said.
         apply(
             &mut state,
@@ -26476,6 +26508,7 @@ mod tests {
                 terminals: 3,
                 changed: None,
                 stayed: Vec::new(),
+                ended_jobs: Vec::new(),
             },
             &mut 0,
             &mut dirty,

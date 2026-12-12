@@ -2152,6 +2152,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 terminals,
                 changed,
                 stayed,
+                ended_jobs,
             } => match workspace_out(link, workspace) {
                 Some(workspace) => {
                     self.touched(link);
@@ -2169,12 +2170,22 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                             })
                         })
                         .collect();
+                    let ended_jobs = ended_jobs
+                        .into_iter()
+                        .filter_map(|e| {
+                            Some(qoop_runtime::control::EndedJobs {
+                                terminal: terminal_out(link, e.terminal)?,
+                                ..e
+                            })
+                        })
+                        .collect();
                     self.respond(&C::WorkspaceAsleep {
                         id,
                         workspace,
                         terminals,
                         changed,
                         stayed,
+                        ended_jobs,
                     })
                     .await
                 }
