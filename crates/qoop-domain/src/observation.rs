@@ -190,16 +190,23 @@ impl AgentBelief {
         }
         // Weaker source. Three exceptions, all requiring positive on-screen
         // evidence newer than what is overridden: a blocking modal, the idle
-        // composer, or work in progress over a held blocker. A hook can lag or
+        // composer, or work in progress over a held blocker or failure. A hook can lag or
         // miss a transition in either direction; the live screen cannot lie
         // about a dialog, a composer or a spinner being on screen. Anything
         // weaker is an absence of evidence and stays outranked, which is what
         // keeps a no-rule screen from clearing a hook-held state it cannot see.
-        let answered = obs.visible_working && self.state == AgentRuntimeState::Blocked;
+        let answered = obs.visible_working
+            && matches!(
+                self.state,
+                AgentRuntimeState::Blocked | AgentRuntimeState::Failed
+            );
         let restarted = obs.turn_line && self.state == AgentRuntimeState::Idle;
-        if (obs.visible_blocker || obs.visible_idle || answered || restarted)
-            && obs.sequence > self.sequence
-        {
+        // An idle composer is what a failed turn leaves on screen too, so it says nothing
+        // against a failure: the failure stands until the agent works again (its own report,
+        // or a spinner when it resumes by itself after a usage limit), a dialog shows, or a
+        // new process takes the terminal (a new generation).
+        let idle = obs.visible_idle && self.state != AgentRuntimeState::Failed;
+        if (obs.visible_blocker || idle || answered || restarted) && obs.sequence > self.sequence {
             return ObservationVerdict::Accept;
         }
         ObservationVerdict::Outranked
@@ -435,6 +442,50 @@ mod tests {
             b.evaluate(&obs(1, AgentRuntimeState::Idle, ObservationSource::Hook, 4)),
             ObservationVerdict::OutOfOrder
         );
+    }
+
+    /// A turn that failed leaves the idle composer on screen, and any redraw after it is a
+    /// newer screen reading: that must not wipe the failure (and its reason) away. The agent's
+    /// next own report, a spinner or a dialog still moves it.
+    #[test]
+    fn an_idle_composer_does_not_clear_a_failure_the_hook_reported() {
+        let b = belief(1, AgentRuntimeState::Failed, ObservationSource::Hook, 5);
+        let mut composer = obs(
+            1,
+            AgentRuntimeState::Idle,
+            ObservationSource::ScreenHeuristic,
+            6,
+        );
+        composer.visible_idle = true;
+        assert_eq!(b.evaluate(&composer), ObservationVerdict::Outranked);
+        let prompted = obs(1, AgentRuntimeState::Working, ObservationSource::Hook, 6);
+        assert_eq!(b.evaluate(&prompted), ObservationVerdict::Accept);
+        let mut dialog = obs(
+            1,
+            AgentRuntimeState::Blocked,
+            ObservationSource::ScreenHeuristic,
+            6,
+        );
+        dialog.visible_blocker = true;
+        assert_eq!(b.evaluate(&dialog), ObservationVerdict::Accept);
+        // Claude resuming by itself once its limit lifts shows a spinner before any hook.
+        let mut spinner = obs(
+            1,
+            AgentRuntimeState::Working,
+            ObservationSource::ScreenHeuristic,
+            6,
+        );
+        spinner.visible_working = true;
+        assert_eq!(b.evaluate(&spinner), ObservationVerdict::Accept);
+        // A failure the screen itself read is the screen's to clear: an agent with no hook
+        // is never frozen at failed.
+        let seen = belief(
+            1,
+            AgentRuntimeState::Failed,
+            ObservationSource::ScreenHeuristic,
+            5,
+        );
+        assert_eq!(seen.evaluate(&composer), ObservationVerdict::Accept);
     }
 
     #[test]
