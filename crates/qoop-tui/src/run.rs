@@ -7309,9 +7309,6 @@ fn park(state: &mut State, terminal: u32, request: &mut u64) {
         id: format!("park-{request}"),
         terminal,
         on,
-        until: None,
-        by: None,
-        token: None,
     });
 }
 
