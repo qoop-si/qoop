@@ -76,6 +76,14 @@ esac
 sock="/tmp/qoop-$(id -u)-ssh"
 mkdir -p "$sock"
 chmod 700 "$sock"
-exec ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=15 \
+# A call that hangs ends after a minute (killed by SIGALRM, exit 142 in a shell) instead of
+# holding qass's turn: one `context` once held it 15 minutes. The alarm survives the exec, so
+# this stays one process. The stream watch.sh keeps open is never cut; with no perl (a slim
+# Linux), no limit.
+limit=()
+if [ "$master" = no ] && command -v perl >/dev/null 2>&1; then
+    limit=(perl -e 'alarm shift; exec @ARGV or die "on.sh: $!\n"' "${QASS_REMOTE_LIMIT:-60}")
+fi
+exec ${limit[@]+"${limit[@]}"} ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=15 \
     -o ServerAliveCountMax=3 -o ControlMaster="$master" -o "ControlPath=$sock/%C" \
     ${opts[@]+"${opts[@]}"} -- "$host" "$cmd"
