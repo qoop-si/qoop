@@ -745,9 +745,8 @@ async fn a_failure_its_hook_explained_rides_the_row_in_words() {
             .find(|r| r.terminal == terminal)
             .expect("the row")
     }
-    // The shell's prompt is drawn first, as an agent's screen is drawn before its stop hook
-    // fires: a prompt drawn after the reports is newer on-screen idle and outranks them (CI
-    // caught the row back at the shell's idle).
+    // The shell is up and its prompt drawn before the reports: seeing the shell starts a new
+    // generation, which rightly forgets a report made for the one before.
     let deadline = std::time::Instant::now() + qoop_testkit::PATIENCE;
     while row(&mut client, terminal, "settled").await.rule.as_deref() != Some("shell_prompt_idle") {
         assert!(
@@ -768,6 +767,15 @@ async fn a_failure_its_hook_explained_rides_the_row_in_words() {
             "{answer:?}"
         );
     }
+    // The screen moves after the failure, as an agent's does when it redraws: an idle prompt
+    // on screen says nothing against a failure, which stands until the agent is prompted.
+    client.input_to(terminal, b"echo REDRAWN\n").await;
+    assert!(
+        client
+            .wait_for_text_on(terminal, "REDRAWN", qoop_testkit::PATIENCE)
+            .await
+    );
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     let failed = row(&mut client, terminal, "after-failure").await;
     assert_eq!(failed.state, "failed", "{failed:?}");
     assert_eq!(
