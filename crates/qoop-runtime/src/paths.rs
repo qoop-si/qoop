@@ -748,17 +748,25 @@ pub fn hub_link_from(text: Option<&str>, now_unix: i64) -> HubLink {
     let Some(text) = text else {
         return HubLink::Absent;
     };
-    let mut words = text.split_whitespace();
-    let (state, at) = (
-        words.next(),
-        words.next().and_then(|n| n.parse::<i64>().ok()),
-    );
-    match (state, at) {
-        (Some("connected"), Some(at)) if (now_unix - at).abs() <= HUB_STATE_FRESH_SECS => {
-            HubLink::Up
-        }
+    match fresh_state(text, now_unix) {
+        Some(("connected", _)) => HubLink::Up,
         _ => HubLink::Down,
     }
+}
+
+/// A state line's first word and the words after its stamp, while the stamp is no older than
+/// [`HUB_STATE_FRESH_SECS`]: an older line was left by a bridge that is gone.
+fn fresh_state(text: &str, now_unix: i64) -> Option<(&str, std::str::SplitWhitespace<'_>)> {
+    let mut words = text.split_whitespace();
+    let state = words.next()?;
+    let at = words.next()?.parse::<i64>().ok()?;
+    ((now_unix - at).abs() <= HUB_STATE_FRESH_SECS).then_some((state, words))
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64)
 }
 
 /// The hub state as the file says now.
@@ -768,10 +776,7 @@ pub fn read_hub_link() -> HubLink {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(_) => Some(String::new()),
     };
-    let now = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs() as i64);
-    hub_link_from(text.as_deref(), now)
+    hub_link_from(text.as_deref(), now_unix())
 }
 
 /// Why the hub is not reached, as the state file says.
@@ -781,19 +786,20 @@ pub enum HubDown {
     /// step of the link that failed, in the bridge's word (`dns`, `tls`, `unlinked`), when the
     /// bridge names one.
     Unreached { step: Option<String> },
-    /// The bridge went quiet: its last line is a stale `connected`, or it cannot be read.
+    /// The bridge went quiet: its last line is stale, whatever it says, or it cannot be read.
     BridgeQuiet,
 }
 
-/// The reason a down hub state line gives. The bridge renews a `disconnected` line on every
-/// retry, so its stamp says when it last tried, never since when the hub is lost: no time is
-/// read from it. A bridge that knows why writes the failed step as the third word
+/// The reason a down hub state line gives at `now_unix`. The bridge renews a `disconnected`
+/// line on every retry (at most 30 s apart), so a stale one was left by a bridge that died
+/// mid-outage, and naming its step would send the person after the wrong cause. Just after a
+/// Mac wakes the line can be old for one retry; the notice then says to reload, which is
+/// harmless. A bridge that knows why writes the failed step as the third word
 /// (`disconnected <unix> dns <unix>`); an older one writes two words.
-pub fn hub_down_from(text: Option<&str>) -> HubDown {
-    let mut words = text.unwrap_or_default().split_whitespace();
-    match words.next() {
-        Some("disconnected") => HubDown::Unreached {
-            step: words.nth(1).map(str::to_string),
+pub fn hub_down_from(text: Option<&str>, now_unix: i64) -> HubDown {
+    match text.and_then(|t| fresh_state(t, now_unix)) {
+        Some(("disconnected", mut words)) => HubDown::Unreached {
+            step: words.next().map(str::to_string),
         },
         _ => HubDown::BridgeQuiet,
     }
@@ -801,7 +807,10 @@ pub fn hub_down_from(text: Option<&str>) -> HubDown {
 
 /// Why the hub is not reached, as the file says now.
 pub fn read_hub_down() -> HubDown {
-    hub_down_from(std::fs::read_to_string(hub_state_path()).ok().as_deref())
+    hub_down_from(
+        std::fs::read_to_string(hub_state_path()).ok().as_deref(),
+        now_unix(),
+    )
 }
 
 /// A dotted version into its numbers: `v1.2.3`, `1.2` and `1` all parse, and anything
@@ -1294,24 +1303,36 @@ mod tests {
 
     #[test]
     fn a_down_hub_says_whether_the_bridge_still_tries() {
+        let now = 1_750_000_090;
         assert_eq!(
-            hub_down_from(Some("disconnected 1750000000\n")),
+            hub_down_from(Some("disconnected 1750000000\n"), now),
             HubDown::Unreached { step: None }
         );
         assert_eq!(
-            hub_down_from(Some(
-                "disconnected 1750000060 dns 1750000000\nno such host\n"
-            )),
+            hub_down_from(
+                Some("disconnected 1750000060 dns 1750000000\nno such host\n"),
+                now
+            ),
             HubDown::Unreached {
                 step: Some("dns".into())
             }
         );
+        // A bridge that died mid-outage left its last step behind: it is the bridge that is
+        // down now, not the name lookup.
         assert_eq!(
-            hub_down_from(Some("connected 1750000000")),
+            hub_down_from(Some("disconnected 1749999000 dns 1749990000\n"), now),
             HubDown::BridgeQuiet
         );
-        assert_eq!(hub_down_from(Some("")), HubDown::BridgeQuiet);
-        assert_eq!(hub_down_from(None), HubDown::BridgeQuiet);
+        assert_eq!(
+            hub_down_from(Some("connected 1750000000"), now),
+            HubDown::BridgeQuiet
+        );
+        assert_eq!(
+            hub_down_from(Some("disconnected"), now),
+            HubDown::BridgeQuiet
+        );
+        assert_eq!(hub_down_from(Some(""), now), HubDown::BridgeQuiet);
+        assert_eq!(hub_down_from(None, now), HubDown::BridgeQuiet);
     }
 
     /// A test daemon names its runtime directory, and its state stays there: resolving the
