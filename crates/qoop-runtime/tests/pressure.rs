@@ -7,7 +7,7 @@
 use std::sync::Once;
 use std::time::Duration;
 
-use qoop_runtime::control::{ControlRequest, ControlResponse, EventMessage, Heaviest, Pressure};
+use qoop_runtime::control::{ControlRequest, ControlResponse, EventMessage, Pressure};
 use qoop_testkit::{PATIENCE, TestClient, TestDaemon};
 
 /// Every daemon of this binary reads the environment, so it is set once and for all, before
@@ -72,10 +72,6 @@ async fn a_client_is_told_when_the_trouble_changes_and_is_not_when_it_does_not()
 
     let memory = Pressure {
         memory: true,
-        heaviest: Some(Heaviest {
-            terminal: 7,
-            bytes: 4_200_000_000,
-        }),
         ..Pressure::default()
     };
     c.forget_events();

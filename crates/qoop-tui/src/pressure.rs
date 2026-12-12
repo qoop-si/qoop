@@ -1,7 +1,7 @@
 //! The notice row's word about a machine running out of disk or memory, and the interface's
 //! side of asking the daemon whether it is (`PressureRead`, told by `PressureChanged`).
 
-use qoop_runtime::control::{AgentRow, Pressure};
+use qoop_runtime::control::Pressure;
 
 /// What the interface knows of the machine's pressure: the daemon's last answer, and whether it
 /// has to ask again. A new one asks at once, so a daemon already in trouble is heard on start.
@@ -50,85 +50,32 @@ fn size(bytes: u64) -> String {
     }
 }
 
-/// The agent named as everywhere else, `<space> / <name>`, or none when its tab is not listed.
-fn who(terminal: u32, rows: &[AgentRow]) -> Option<String> {
-    let row = rows.iter().find(|r| r.terminal == terminal)?;
-    let name = qoop_runtime::agentref::name_of(
-        row.agent_title.as_deref(),
-        row.name.as_deref(),
-        row.program.as_deref(),
-    );
-    Some(qoop_runtime::agentref::reference(
-        row.space.as_deref(),
-        &name,
-    ))
-}
-
 /// The one line for the notice row, or none when the machine is fine. A full disk is the one
 /// that loses work, so it comes first when both are low.
-pub fn line(pressure: &Pressure, rows: &[AgentRow]) -> Option<String> {
+pub fn line(pressure: &Pressure) -> Option<String> {
     if let Some(free) = pressure.disk_free {
         return Some(format!("Disk almost full: {} free", size(free)));
     }
-    if !pressure.memory {
-        return None;
-    }
-    Some(
-        match pressure
-            .heaviest
-            .and_then(|h| Some((who(h.terminal, rows)?, h.bytes)))
-        {
-            Some((name, bytes)) => format!(
-                "Memory pressure is high; the heaviest agent is {name} ({})",
-                size(bytes)
-            ),
-            None => "Memory pressure is high".to_string(),
-        },
-    )
+    pressure
+        .memory
+        .then(|| "Memory pressure is high".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use qoop_runtime::control::Heaviest;
-
-    /// A row as the daemon sends it: the fields a row cannot do without, and what is named.
-    fn row(terminal: u32, space: Option<&str>, name: Option<&str>) -> AgentRow {
-        serde_json::from_value(serde_json::json!({
-            "terminal": terminal,
-            "workspace": 1,
-            "state": "working",
-            "program": "claude",
-            "agent": true,
-            "space": space,
-            "name": name,
-        }))
-        .expect("a row")
-    }
-
-    fn memory(terminal: u32, bytes: u64) -> Pressure {
-        Pressure {
-            memory: true,
-            heaviest: Some(Heaviest { terminal, bytes }),
-            ..Pressure::default()
-        }
-    }
-
     #[test]
     fn a_calm_machine_says_nothing() {
-        assert_eq!(line(&Pressure::default(), &[]), None);
+        assert_eq!(line(&Pressure::default()), None);
     }
 
     #[test]
-    fn a_nearly_full_disk_says_how_much_is_free_and_names_nobody() {
+    fn a_nearly_full_disk_says_how_much_is_free() {
         let said = |free| {
-            line(
-                &Pressure {
-                    disk_free: Some(free),
-                    ..Pressure::default()
-                },
-                &[row(1, Some("app"), Some("fix login"))],
-            )
+            line(&Pressure {
+                disk_free: Some(free),
+                ..Pressure::default()
+            })
         };
         assert_eq!(
             said(3_100_000_000).as_deref(),
@@ -142,47 +89,22 @@ mod tests {
     }
 
     #[test]
-    fn high_memory_names_the_heaviest_agent_the_way_the_rest_of_qoop_does() {
-        let rows = [row(1, Some("app"), Some("fix login")), row(2, None, None)];
-        assert_eq!(
-            line(&memory(1, 4_200_000_000), &rows).as_deref(),
-            Some("Memory pressure is high; the heaviest agent is app / fix login (4.2 GB)")
-        );
-        assert_eq!(
-            line(&memory(2, 1_500_000_000), &rows).as_deref(),
-            Some("Memory pressure is high; the heaviest agent is claude (1.5 GB)"),
-            "no tab name and no space: the program"
-        );
-    }
-
-    #[test]
-    fn high_memory_without_a_nameable_agent_still_says_so() {
-        assert_eq!(
-            line(&memory(9, 4_200_000_000), &[row(1, None, None)]).as_deref(),
-            Some("Memory pressure is high"),
-            "its tab is not listed"
-        );
-        assert_eq!(
-            line(
-                &Pressure {
-                    memory: true,
-                    ..Pressure::default()
-                },
-                &[]
-            )
-            .as_deref(),
-            Some("Memory pressure is high")
-        );
+    fn high_memory_says_so_and_names_nobody() {
+        let memory = Pressure {
+            memory: true,
+            ..Pressure::default()
+        };
+        assert_eq!(line(&memory).as_deref(), Some("Memory pressure is high"));
     }
 
     #[test]
     fn a_full_disk_comes_before_high_memory() {
         let both = Pressure {
             disk_free: Some(2_000_000_000),
-            ..memory(1, 4_200_000_000)
+            memory: true,
         };
         assert_eq!(
-            line(&both, &[row(1, None, None)]).as_deref(),
+            line(&both).as_deref(),
             Some("Disk almost full: 2.0 GB free")
         );
     }

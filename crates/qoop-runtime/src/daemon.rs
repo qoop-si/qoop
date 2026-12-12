@@ -1756,11 +1756,7 @@ impl Daemon {
         }
         // Whether the machine is running out of disk or memory, while a client is connected to
         // be told (ADR-009).
-        tokio::spawn(crate::pressure::watch(
-            self.terminals.clone(),
-            self.agents.clone(),
-            self.connections.clone(),
-        ));
+        tokio::spawn(crate::pressure::watch(self.connections.clone()));
         if self.leaves {
             tokio::spawn(leave_when_idle(Leaving {
                 terminals: self.terminals.clone(),
