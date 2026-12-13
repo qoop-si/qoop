@@ -104,7 +104,7 @@ fn notes_slug(space: &str) -> Option<String> {
     let lower: String = space
         .to_lowercase()
         .chars()
-        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .filter(|c| !(0x300..=0x36f).contains(&u32::from(*c)))
         .collect();
     let slug = lower
         .split(|c: char| !c.is_alphanumeric())
