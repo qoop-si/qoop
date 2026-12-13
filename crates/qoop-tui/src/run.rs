@@ -9709,8 +9709,8 @@ where
     // keeps it still. The next frame's deadline, when one is armed.
     let motion = motion_on();
     let mut motion_at: Option<tokio::time::Instant> = None;
-    // Ticks a frame moves on, and the clock's period in ticks: 2 while only an orbit moves.
-    let mut motion_step: u64 = 1;
+    // Ticks a frame moves on, and the clock's period in ticks.
+    let motion_step: u64 = 1;
     // Costs are sampled only when asked for, the first time straight away.
     let mut usage_at = usage_on().then(tokio::time::Instant::now);
     // Work that blocks (reading /proc, reading a transcript) runs on the blocking pool and
@@ -10027,17 +10027,12 @@ where
             // so nothing is armed. See `sidebar::wants_tick`.
             // A working agent on a drawn column arms the next animation frame; nothing
             // working disarms it, and the column stops on whatever frame it was on.
-            //
-            // Only background dots going round step every other tick, at twice the period:
-            // a frame of the orbit lasts two ticks, so a faster clock would wake the loop to
-            // repaint the same cell.
             let moving = if motion && screen::left_for(state.cols, state.collapsed, state.sidebar_width) > 0 {
-                let rows = sidebar::moves(&state.column(0, 0), state.collapsed);
+                let rows = sidebar::moves(&state.column(0, 0));
                 if state.drawer_moving() || state.qass_working() { Some(sidebar::Motion::Spin) } else { rows }
             } else {
                 None
             };
-            motion_step = if moving == Some(sidebar::Motion::Orbit) { 2 } else { 1 };
             if moving.is_none() {
                 motion_at = None;
             } else if motion_at.is_none() {
