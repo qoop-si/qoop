@@ -510,8 +510,8 @@ fn last_count(screen: &[String], kind: impl Fn(&str) -> bool) -> usize {
         .unwrap_or(0)
 }
 
-/// How many background shells, monitors and MCP tasks Claude Code says it is running in this
-/// tab, its sub-agents' own included.
+/// How many background shells, monitors, MCP tasks and generic background tasks (`3 background
+/// tasks`) Claude Code says it is running in this tab, its sub-agents' own included.
 ///
 /// The footer under the prompt box counts them while any exist, the kinds in one segment
 /// joined by commas (`⏵⏵ bypass permissions on · 2 shells, 1 monitor · ← 5 agents`; up to
@@ -543,7 +543,7 @@ pub fn running_background_tasks(screen: &[String]) -> usize {
             let (count, kind) = item.trim().split_once(' ')?;
             matches!(
                 kind.trim_end_matches('s'),
-                "shell" | "monitor" | "MCP task" | "Artifact comment monitor"
+                "shell" | "monitor" | "MCP task" | "Artifact comment monitor" | "background task"
             )
             .then(|| count.parse::<usize>().ok())
             .flatten()
@@ -1486,6 +1486,43 @@ mod tests {
             "  ⏵⏵ auto mode on · 1 shell, 2 MCP tasks, 1 Artifact comment monitor, 1 background dynamic workflow · ↓ to manage",
         ]);
         assert_eq!(running_background_tasks(&other), 4);
+    }
+
+    #[test]
+    fn the_footer_counts_the_generic_background_tasks_kind() {
+        // Measured: Claude Code 2.1.346, the owner's live tab T1343, turn over.
+        let real = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ bypass permissions on · PR #82 · 3 background tasks · ← 5 agents · ↓ to manage",
+        ]);
+        assert_eq!(running_background_tasks(&real), 3);
+        let one = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ auto mode on · 1 background task · ↓ to manage",
+        ]);
+        assert_eq!(running_background_tasks(&one), 1);
+        // Beside other kinds, in either separator style.
+        let mixed = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ auto mode on · 2 shells, 3 background tasks · ↓ to manage",
+        ]);
+        assert_eq!(running_background_tasks(&mixed), 5);
+        // A reply that quotes the line sits above the real box: count stays 0.
+        let quoted = screen(&[
+            "⏺ the other tab shows:",
+            "  ⏵⏵ bypass permissions on · PR #82 · 3 background tasks · ← 5 agents · ↓ to manage",
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
+        ]);
+        assert_eq!(running_background_tasks(&quoted), 0);
     }
 
     #[test]
