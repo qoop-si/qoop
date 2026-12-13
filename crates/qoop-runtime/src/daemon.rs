@@ -9898,12 +9898,13 @@ fn vet_for_sleep(
                     return Err(format!("{name} is {state}"));
                 }
                 let handle = into.terminals.get(stream).ok_or("it has gone")?;
-                // A subagent is no process, so only the screen shows it is still working.
-                if snap.background_agents > 0 && !end_jobs {
-                    return Err(format!(
-                        "{name} has {} background agents running",
-                        snap.background_agents
-                    ));
+                if let Some(why) = crate::idle::screen_holds_sleep(
+                    &name,
+                    snap.background_agents,
+                    snap.background_tasks,
+                    end_jobs,
+                ) {
+                    return Err(why);
                 }
                 // Settled here as well as by the recorder, which may not have seen this
                 // agent yet: a sleep asked for the moment a wake ends finds it resumed.
@@ -9950,7 +9951,7 @@ fn vet_for_sleep(
 
 /// The processes in the background of a terminal that a sleep would lose: see
 /// [`crate::idle::sleep_blockers`], which names them, and which lets a process marked
-/// `QOOP_SLEEP_SAFE=1` and an agent's own stdio server go.
+/// `QOOP_SLEEP_SAFE=1`, an agent's own stdio server and codex's shared daemon go.
 fn blockers_of<'a>(
     into: &Restore,
     stream: u32,
@@ -9968,6 +9969,7 @@ fn blockers_of<'a>(
     let sleep_safe = |pid: i32| {
         let argv = qoop_pty::sys::argv_of(qoop_pty::Pid(pid));
         crate::idle::is_stdio_server(&argv)
+            || crate::idle::is_codex_daemon(&argv)
             || argv.iter().any(|arg| {
                 arg.split_whitespace().any(|w| {
                     matches!(

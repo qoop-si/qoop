@@ -51,6 +51,38 @@ fn an_approval_overlay_is_a_blocker() {
     );
 }
 
+// Real screen, codex 0.167: a sub-agent asked to write while its parent's turn was over and the
+// agent command center was open. Its request comes up over whatever is shown, named by
+// `Thread:` (codex's `inactive_thread_approval_bubbles_into_active_view`); the `Approval needed
+// in` list is drawn only when no overlay is open, so it never stands alone on screen.
+#[test]
+fn a_sub_agents_approval_is_a_blocker() {
+    assert_rule(
+        "codex",
+        &[
+            "  Would you like to run the following command?",
+            "",
+            "  Thread: /root/writer",
+            "",
+            "  Environment: local",
+            "",
+            "  Reason: May I create writer-probe.txt containing hi in the read-only",
+            "  workspace?",
+            "",
+            "  $ set -o noclobber",
+            "  printf '%s\\n' hi > writer-probe.txt",
+            "",
+            "",
+            "› 1. Yes, proceed (y)                                                           ",
+            "  2. No, and tell Codex what to do differently (esc)",
+            "",
+            "  Press enter to confirm or esc to cancel or o to open thread                   ",
+        ],
+        "approval_overlay",
+        Blocked,
+    );
+}
+
 #[test]
 fn an_approval_quoted_in_an_answer_is_not_a_blocker() {
     let screen = with_composer(&[

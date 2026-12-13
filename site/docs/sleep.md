@@ -17,7 +17,9 @@ agent that is working or has not told its conversation yet keeps it awake, and t
 says which pane and why. A job left in the background does not, when you ask: the moon, `qoop sleep --tab N` or
 `qoop sleep <space>` end that tab's own jobs (and nothing of another tab's), say what they
 ended, and tell the agent that wakes, once. Only the sleep that runs by itself after an
-idle time keeps a tab with a job awake. Putting a space to sleep sleeps each tab that can
+idle time keeps a tab with a job awake. Codex's background terminals are the exception: they
+run in codex's shared app-server, outside the tab, so ending the tab would not end them, and
+they keep it awake until `/stop` in codex ends them. Putting a space to sleep sleeps each tab that can
 and says which stayed awake. When nothing is awake and no interface is
 attached, the daemon itself leaves ten seconds later, so a machine with everything asleep
 runs nothing of qoop; the next `qoop` starts it and wakes the tab that slept last.
