@@ -672,6 +672,45 @@ pub(crate) fn look() -> Facts {
     }
 }
 
+/// `qoop qass say --item <KEY> [--item <KEY>...] (- | <text>)`: qass tells the owner, in its
+/// voice, that board items it carried are done; one push to his phone. From qass's own terminal.
+fn say(args: &[String]) -> std::io::Result<()> {
+    const USAGE: &str = "usage: qoop qass say --item <KEY> [--item <KEY>...] (- | <text>)";
+    let (items, text) = said(args).ok_or_else(|| crate::usage(USAGE))?;
+    let text = match text {
+        Some(text) => text,
+        None => crate::ask::read_within("message", USAGE)?,
+    };
+    crate::ask::say(items, text.trim().to_string())?;
+    println!("told the owner");
+    Ok(())
+}
+
+/// The items and the text of `qoop qass say`: every `--item` with its key, then `-` alone (the
+/// text on standard input, `None`) or the words of the text. A flag it does not know, an
+/// `--item` with no key, or `-` among words is no message.
+fn said(args: &[String]) -> Option<(Vec<String>, Option<String>)> {
+    let mut items = Vec::new();
+    let mut words = Vec::new();
+    let mut rest = args.iter();
+    while let Some(word) = rest.next() {
+        match word.as_str() {
+            "--item" => items.push(rest.next().filter(|k| !k.starts_with('-'))?.clone()),
+            w if w.starts_with('-') && w != "-" => return None,
+            _ => words.push(word.clone()),
+        }
+    }
+    if items.is_empty() {
+        return None;
+    }
+    match words.as_slice() {
+        [dash] if dash == "-" => Some((items, None)),
+        [] => None,
+        _ if words.iter().any(|w| w == "-") => None,
+        _ => Some((items, Some(words.join(" ")))),
+    }
+}
+
 /// `qoop qass persona`: qass's voice as qass is told it (nothing for plain), a candidate's, the
 /// catalog, or the owner's own words from standard input.
 fn persona(args: &[String]) -> std::io::Result<()> {
@@ -757,10 +796,12 @@ pub fn run_qass(args: &[String]) -> std::io::Result<()> {
             );
         }
         Some("persona") => return persona(&args[3..]),
+        Some("say") => return say(&args[3..]),
         Some(_) => {
             return Err(crate::usage(
                 "usage: qoop qass [page | brief <n> [--json] | watch [on | off [T52 | space]] | \
-                 persona [ls [<group>] | <id> [--preview] | custom -]]",
+                 persona [ls [<group>] | <id> [--preview] | custom -] | \
+                 say --item <KEY>... (- | <text>)]",
             ));
         }
         None => {}
@@ -1162,6 +1203,31 @@ fn show_board(qass: u64, folder: &Path) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// `qoop qass say` takes its items and one text: from standard input with `-` alone, else
+    /// its words; a flag it does not know, a key missing, or `-` among words is refused.
+    #[test]
+    fn say_takes_items_and_one_text() {
+        let w = |s: &str| s.split(' ').map(String::from).collect::<Vec<_>>();
+        assert_eq!(
+            super::said(&w("--item QOOP-1 --item QOOP-2 -")),
+            Some((vec!["QOOP-1".into(), "QOOP-2".into()], None))
+        );
+        assert_eq!(
+            super::said(&w("--item QOOP-1 crw alarms are done")),
+            Some((vec!["QOOP-1".into()], Some("crw alarms are done".into())))
+        );
+        for bad in [
+            "--item QOOP-1 --json -",
+            "--item QOOP-1 - extra",
+            "--item -",
+            "--item",
+            "done",
+            "--item QOOP-1",
+        ] {
+            assert_eq!(super::said(&w(bad)), None, "{bad}");
+        }
+    }
+
     use super::*;
 
     /// One start of qass at a time: a second start while the first's claim is fresh is refused,

@@ -274,6 +274,8 @@ pub struct ConnectionRegistry {
     /// A schedule was added, changed, removed or run, fanned out like `asks`. The schedule
     /// loop listens too: it is what wakes it when it is parked with nothing active.
     schedules: tokio::sync::broadcast::Sender<()>,
+    /// qass's messages to the owner, each sent once whole (`EventMessage::QassSaid`).
+    qass_said: tokio::sync::broadcast::Sender<crate::control::EventMessage>,
     /// Every agent session on this computer, for the history lists.
     pub sessions: crate::sessions::Sessions,
     /// The microphone an interface lends a tab's program, and who is listening.
@@ -299,6 +301,7 @@ impl Default for ConnectionRegistry {
             pressure_news: tokio::sync::broadcast::channel(16).0,
             pressure_wake: tokio::sync::Notify::new(),
             schedules: tokio::sync::broadcast::channel(16).0,
+            qass_said: tokio::sync::broadcast::channel(16).0,
             microphone: Arc::default(),
             changed: tokio::sync::Notify::new(),
             closed: std::sync::atomic::AtomicBool::new(false),
@@ -574,6 +577,19 @@ impl ConnectionRegistry {
     /// Tell every connection a result was shown.
     pub fn shows_changed(&self) {
         let _ = self.shows.send(());
+    }
+
+    /// Send qass's message to every connection (the phone's bridge pushes it).
+    pub fn qass_said(&self, event: crate::control::EventMessage) {
+        let _ = self.qass_said.send(event);
+    }
+
+    /// An ear on [`ConnectionRegistry::qass_said`], for a test.
+    #[cfg(test)]
+    pub(crate) fn subscribe_qass_said(
+        &self,
+    ) -> tokio::sync::broadcast::Receiver<crate::control::EventMessage> {
+        self.qass_said.subscribe()
     }
 
     /// Tell every connection, and the schedule loop, that a schedule changed.
@@ -2639,6 +2655,7 @@ async fn serve_client(
     let mut shows = connections.shows.subscribe();
     let mut pressure = connections.pressure_news.subscribe();
     let mut schedules = connections.schedules.subscribe();
+    let mut qass_said = connections.qass_said.subscribe();
     let mut listening = connections.microphone.subscribe();
     if hello.client_id == qoop_proto::INTERFACE_ID
         && matches!(outcome, qoop_proto::HandshakeOutcome::Welcome(_))
@@ -2871,6 +2888,12 @@ async fn serve_client(
                     Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         Some(crate::control::EventMessage::SchedulesChanged)
                     }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+                // A message missed while lagging is not said again: the plan's accepted loss.
+                said = qass_said.recv() => match said {
+                    Ok(event) => Some(event),
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
                 // A missed one is said again within a second while the recording lasts.

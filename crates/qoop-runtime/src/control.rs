@@ -1287,6 +1287,19 @@ pub enum AskOp {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pick: Option<AskPick>,
     },
+    /// qass tells the owner, in its own words, that board `items` it carried are done
+    /// (`qoop qass say`): one push to his phone. From qass's own terminal only; each item must
+    /// be closed verified, and one already told since its close is left out.
+    Say { items: Vec<String>, text: String },
+}
+
+/// An item a [`EventMessage::QassSaid`] names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SaidItem {
+    pub key: String,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
 }
 
 /// What an `AskWrite` came to.
@@ -1308,6 +1321,8 @@ pub enum AskResult {
     Closed,
     /// The card had already ended.
     Ended,
+    /// qass's message to the owner was stored and sent on (`AskOp::Say`).
+    Said,
 }
 
 /// The longest one value of a card may be, in characters: a safety cap only, far over what any
@@ -5124,6 +5139,19 @@ pub enum EventMessage {
     /// reported or ended): `ScheduleRead` and `ScheduleRuns` say what is there. An older client
     /// ignores it.
     SchedulesChanged,
+    /// qass told the owner it finished board items (`qoop qass say`): the message whole, for the
+    /// phone's bridge to push once. `id` is the message's own, `terminal` and `space` are
+    /// qass's tab (a tap opens it). Sent once, never read again: a connection that misses it
+    /// misses that push. An older client ignores it.
+    QassSaid {
+        id: i64,
+        at: i64,
+        text: String,
+        items: Vec<SaidItem>,
+        terminal: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        space: Option<String>,
+    },
     /// A program in `terminal` is recording (`on`), and will say so every second while it
     /// does, or has stopped. `listener` numbers the recording. An interface lends its
     /// microphone only right after a key the person pressed there; every other client, and

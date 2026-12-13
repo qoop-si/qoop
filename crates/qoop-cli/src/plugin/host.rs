@@ -2100,6 +2100,7 @@ fn moves_rows(event: &EventMessage) -> bool {
         | EventMessage::ShowsChanged
         | EventMessage::PressureChanged
         | EventMessage::SchedulesChanged
+        | EventMessage::QassSaid { .. }
         | EventMessage::Listen { .. } => false,
     }
 }

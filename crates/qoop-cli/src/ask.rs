@@ -195,6 +195,12 @@ fn take_replaces(text: &str) -> Result<(String, Vec<String>), String> {
 /// Standard input as the card text. A reader thread with a deadline, so a pipe that never
 /// closes ends in a refusal, not a hang.
 fn read_stdin() -> std::io::Result<String> {
+    read_within("card", FORMAT)
+}
+
+/// Standard input, at most `STDIN_MAX` bytes and `STDIN_WAIT` long: a pipe that never closes
+/// or never ends is refused, naming `what` arrived (or did not) and `hint` after it.
+pub(crate) fn read_within(what: &str, hint: &str) -> std::io::Result<String> {
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         let mut all = String::new();
@@ -206,11 +212,11 @@ fn read_stdin() -> std::io::Result<String> {
     });
     match rx.recv_timeout(STDIN_WAIT) {
         Ok(Ok(all)) if all.len() > STDIN_MAX => Err(usage(format!(
-            "the card is over {STDIN_MAX} bytes; shorten it\n{FORMAT}"
+            "the {what} is over {STDIN_MAX} bytes; shorten it\n{hint}"
         ))),
         Ok(read) => read,
         Err(_) => Err(usage(format!(
-            "no card arrived on standard input within {} s: write it as a heredoc\n{FORMAT}",
+            "no {what} arrived on standard input within {} s: write it as a heredoc\n{hint}",
             STDIN_WAIT.as_secs()
         ))),
     }
@@ -244,6 +250,25 @@ fn send(action: AskOp, unavailable_is_exit_3: bool) -> std::io::Result<ControlRe
             "the questions could not be reached: {e}"
         )))),
         Err(e) => Err(e),
+    }
+}
+
+/// qass tells the owner it finished `items` (`qoop qass say`): one push to his phone.
+pub(crate) fn say(items: Vec<String>, text: String) -> std::io::Result<()> {
+    written(send(AskOp::Say { items, text }, false)?)
+        .map(|_| ())
+        .map_err(|e| std::io::Error::other(said_refusal(&e.to_string())))
+}
+
+/// An older daemon does not know `Say`: said as what it is, not as a restart to run, since
+/// qass is the one reading it and restarting is not its to do.
+fn said_refusal(reason: &str) -> String {
+    if too_old_for(reason, Some("Say")) {
+        "the running qoop daemon is older than this command; it learns it the next time it \
+         restarts on its own"
+            .to_string()
+    } else {
+        reason.to_string()
     }
 }
 
@@ -442,6 +467,15 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
 
 #[cfg(test)]
 mod tests {
+    /// An older daemon's answer to `qoop qass say` names what it is, never a restart for qass to
+    /// run; any other refusal is passed on as it is.
+    #[test]
+    fn an_older_daemon_is_said_plainly_to_qass() {
+        let older = "unparsable request: unknown variant `Say`, expected one of `Add`, `Answer`";
+        assert!(super::said_refusal(older).starts_with("the running qoop daemon is older"));
+        assert_eq!(super::said_refusal("already told"), "already told");
+    }
+
     use super::*;
 
     const GOOD: &str = "doing: wrote migration 0042, dry run on the copy is clean

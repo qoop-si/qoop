@@ -163,6 +163,27 @@ pub struct ItemRow {
     pub open_asks: usize,
 }
 
+/// How long a message of qass's to the owner may be (`qoop qass say`): the hub cuts a push's
+/// body at 320.
+pub const SAY_MAX: usize = 300;
+
+/// What qass told the owner (`Store::say_items`): the message's id (its first `said` event),
+/// the text as kept, and the items told.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Said {
+    pub id: i64,
+    pub text: String,
+    pub items: Vec<SaidItem>,
+}
+
+/// An item qass told the owner it finished.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaidItem {
+    pub key: String,
+    pub title: String,
+    pub space: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StepRow {
     pub n: i64,
@@ -1289,6 +1310,74 @@ impl Store {
         Ok(items)
     }
 
+    /// qass tells the owner it finished `keys` (`qoop qass say`): each must be an item closed
+    /// verified; one already told since its last close is left out. Writes a `said` event with
+    /// `text` on each item told now and answers them; `Err` says why nothing was told.
+    pub fn say_items(
+        &self,
+        keys: &[String],
+        text: &str,
+        now: i64,
+    ) -> Result<Result<Said, String>, StoreError> {
+        let text = one_line(text);
+        within("the message", &text, SAY_MAX)?;
+        if text.trim().is_empty() {
+            return Ok(Err("the message is empty".into()));
+        }
+        let tx = self.conn.unchecked_transaction()?;
+        let mut told = Vec::new();
+        let mut id = 0;
+        for key in keys {
+            let Some(item) = self.item_id(key)? else {
+                return Ok(Err(format!("no board item {key}")));
+            };
+            let row = row_of(&tx, item)?;
+            if row.outcome.as_deref() != Some(Outcome::Verified.as_str()) {
+                return Ok(Err(format!("{key} is not closed verified")));
+            }
+            let last = |kind: &str| -> rusqlite::Result<i64> {
+                tx.query_row(
+                    "SELECT COALESCE(MAX(id), 0) FROM task_event WHERE task = ?1 AND kind = ?2",
+                    params![item, kind],
+                    |r| r.get(0),
+                )
+            };
+            if last("said")? > last("closed")? {
+                continue;
+            }
+            event(&tx, item, "said", &text, now)?;
+            if id == 0 {
+                id = tx.last_insert_rowid();
+            }
+            let space = row
+                .workspace
+                .map(|ws| {
+                    tx.query_row(
+                        "SELECT name FROM workspace WHERE id = ?1",
+                        params![ws],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                })
+                .transpose()?
+                .flatten();
+            told.push(SaidItem {
+                key: key_of(&tx, item)?,
+                title: row.goal.clone(),
+                space,
+            });
+        }
+        if told.is_empty() {
+            return Ok(Err("already told".into()));
+        }
+        tx.commit()?;
+        Ok(Ok(Said {
+            id,
+            text,
+            items: told,
+        }))
+    }
+
     /// One item with its description, steps and activity, whatever its state.
     pub fn item_card(&self, item: i64, now: i64) -> Result<Option<ItemCard>, StoreError> {
         let conn = &self.conn;
@@ -1498,6 +1587,78 @@ mod tests {
         assert_eq!(state_of(&s, item, 41), ItemState::Todo);
         s.start_item(item, 50).unwrap();
         assert_eq!(state_of(&s, item, 51), ItemState::Doing);
+    }
+
+    /// qass tells an item once per close: only one closed verified, never twice for the same
+    /// close, again after a reopen and a new close; a told item is left out of a later message.
+    #[test]
+    fn an_item_is_told_once_per_close() {
+        let (s, ws, _) = setup();
+        let (item, key) = s.add_item(ws, "crw alarms", "", None, 10).unwrap();
+        let (other, key2) = s.add_item(ws, "api retry", "", None, 11).unwrap();
+        let keys = |k: &[&String]| k.iter().map(|k| k.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            s.say_items(&keys(&[&key]), "done", 20).unwrap(),
+            Err(format!("{key} is not closed verified"))
+        );
+        s.start_item(item, 21).unwrap();
+        s.close_task(item, Outcome::Verified, "works", 30).unwrap();
+        assert_eq!(
+            s.say_items(&keys(&[&key]), " \u{7} ", 31).unwrap(),
+            Err("the message is empty".into())
+        );
+        // A key in another case is told by its own spelling; the text is kept as one clean line.
+        let said = s
+            .say_items(
+                &[key.to_lowercase()],
+                "Boss,\ncrw alarms\u{1b} are done.\u{202e}",
+                31,
+            )
+            .unwrap()
+            .unwrap();
+        assert!(said.id > 0, "the message's id is its first said event");
+        assert_eq!(said.items[0].key, key);
+        assert_eq!(said.text, "Boss, crw alarms are done.");
+        assert_eq!(said.items[0].title, "crw alarms");
+        assert_eq!(said.items[0].space.as_deref(), Some("qoop-tui"));
+        assert_eq!(
+            s.say_items(&keys(&[&key]), "again", 32).unwrap(),
+            Err("already told".into())
+        );
+        s.start_item(other, 33).unwrap();
+        s.close_task(other, Outcome::Verified, "works", 34).unwrap();
+        // A bad key anywhere tells nothing: the message is one write.
+        assert!(
+            s.say_items(&[key2.clone(), "NOPE-9".into()], "both", 35)
+                .unwrap()
+                .is_err()
+        );
+        // One told and one new: only the new one is told.
+        let told = s
+            .say_items(&keys(&[&key, &key2]), "both", 36)
+            .unwrap()
+            .unwrap()
+            .items;
+        assert_eq!(
+            told.iter().map(|t| t.key.as_str()).collect::<Vec<_>>(),
+            [key2.as_str()]
+        );
+        // Reopened and closed again: told again.
+        assert!(s.reopen_item(item, 40).unwrap());
+        s.start_item(item, 41).unwrap();
+        s.close_task(item, Outcome::Verified, "works again", 42)
+            .unwrap();
+        assert!(
+            s.say_items(&keys(&[&key]), "done again", 43)
+                .unwrap()
+                .is_ok()
+        );
+        assert!(
+            s.say_items(&keys(&[&key2]), &"x".repeat(SAY_MAX + 1), 45)
+                .is_err()
+        );
+        let said = s.task_events_of(item, "said", 5).unwrap();
+        assert_eq!(said.len(), 2, "the board's history shows each message");
     }
 
     /// Keys take the space's letters and digits, upper case, ten at most, `ITEM` for none;

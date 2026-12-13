@@ -316,6 +316,7 @@ fn touches(events: &[EventMessage], watched: &[u32]) -> bool {
         | EventMessage::ShowsChanged
         | EventMessage::PressureChanged
         | EventMessage::SchedulesChanged
+        | EventMessage::QassSaid { .. }
         | EventMessage::Listen { .. } => false,
     })
 }
@@ -525,6 +526,7 @@ fn wakes(event: &EventMessage) -> bool {
             | EventMessage::ShowsChanged
             | EventMessage::PressureChanged
             | EventMessage::SchedulesChanged
+            | EventMessage::QassSaid { .. }
     )
 }
 
