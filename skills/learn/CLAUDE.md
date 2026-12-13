@@ -129,7 +129,7 @@ Said beside every request now: <moved rules, or nothing>
 Removed: <removed, with why>
 qass: added <n>, reworded <n>, repeated a written rule <qass_repeat> of <qass_messages> (nights before: a, b, ...)
 Changed in qass's lessons: <before -> after, each>; undo: copy <history path> back
-Needs your word: <n>. <rule> "<quote>": say "learn keep <n>"
+Needs your word (a card each on your phone): <n>. <rule> "<quote>"
 Repeats: approvals <share_approve as %> (first run <baseline>%), written rules said again <share_repeat as %> (first run <baseline>%)
 To remove a rule, tell qass: "learn drop <n>"
 Numbers: <each over_target key: its numbers value tonight (the date before), or none over target>

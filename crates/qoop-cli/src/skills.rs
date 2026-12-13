@@ -1580,6 +1580,12 @@ mod tests {
             .collect();
         assert_eq!(edits.len(), 6, "{edits:?}");
         assert!(brief.contains("## qass: what he tells qass itself"));
+        // What needs their word reaches their phone as a card, not a report line.
+        assert!(brief.contains("Needs your word (a card each on your phone)"));
+        let learned =
+            std::fs::read_to_string(dirs.data.join(".claude/skills/qass/learned.md")).unwrap();
+        assert!(learned.contains("## Waiting on their word: a card each"));
+        assert!(learned.contains(&format!("{}/reports/", learn.display())));
         assert!(
             !allow
                 .iter()
