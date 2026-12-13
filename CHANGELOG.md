@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.31.0](https://github.com/qoop-si/qoop/compare/v0.30.0...v0.31.0) (2026-12-13)
+
+
+### New
+
+* **qass:** learn from the owner's words to qass, notes per space ([b10faaf](https://github.com/qoop-si/qoop/commit/b10faafa64084599fadde5444538d3d17be2db2c))
+* **qass:** qass tells the owner's phone when its work is done ([dfd0b9f](https://github.com/qoop-si/qoop/commit/dfd0b9f14163ce2abfa816e95a16ce48137d5576))
+
+
+### Fixed
+
+* **asks:** a card names its tab's space, asleep or closed too ([d6f3fc3](https://github.com/qoop-si/qoop/commit/d6f3fc3e0e2e3c3a7b4d26cb08bc9d88402daa60))
+* **learn:** let the nightly run measure the files it caps ([57b42cf](https://github.com/qoop-si/qoop/commit/57b42cf29a1b0dbdd91761293d8fb804eb5afa37))
+* **qass:** match combining marks by code point in the notes slug ([89f5381](https://github.com/qoop-si/qoop/commit/89f5381a5f1a9c620fe7968e6e683ce694fd5d5f))
+* **runtime:** count background work in the footers Claude and opencode draw now ([a95ec82](https://github.com/qoop-si/qoop/commit/a95ec829211ec6ce02fff1a0ebf337aeacaefa87))
+* **runtime:** count claude's generic "N background tasks" footer kind ([aeaf688](https://github.com/qoop-si/qoop/commit/aeaf68899e6c9b666b6cd24dc61d4285c714851e))
+* **runtime:** count Codex's background terminals and Gemini's background shells ([659e8d0](https://github.com/qoop-si/qoop/commit/659e8d0fd34451edc65470bd96603ef0dc30ec7f))
+* **runtime:** keep a codex tab with background terminals awake ([513c7c0](https://github.com/qoop-si/qoop/commit/513c7c0ddc35e846aa7bb8ef3a6da4ff13259965))
+* **runtime:** read codex's terminal count only from its footer ([7e044ea](https://github.com/qoop-si/qoop/commit/7e044ea0a325511615b16ec95ab4a277d811a240))
+* **skills:** tell workers to use their own sub-agents, not new qoop tabs ([b6e23c9](https://github.com/qoop-si/qoop/commit/b6e23c9184d7c4a979ec0117679dbe3129ef2e0d))
+* **tui:** background work wears the working mark ([50c55df](https://github.com/qoop-si/qoop/commit/50c55df827b91eeb25efef7cf6960b2e96bd84c4))
+
 ## [0.30.0](https://github.com/qoop-si/qoop/compare/v0.29.0...v0.30.0) (2026-12-12)
 
 
