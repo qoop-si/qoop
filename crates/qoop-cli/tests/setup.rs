@@ -116,12 +116,15 @@ impl Home {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped());
         let mut child = cmd.spawn().expect("spawn");
-        child
+        // A run that never reads its input may exit first: the pipe is then closed, not broken.
+        if let Err(e) = child
             .stdin
             .take()
             .expect("stdin")
             .write_all(input.as_bytes())
-            .expect("write stdin");
+        {
+            assert_eq!(e.kind(), std::io::ErrorKind::BrokenPipe, "write stdin: {e}");
+        }
         let out = child.wait_with_output().expect("wait");
         (
             out.status.success(),
