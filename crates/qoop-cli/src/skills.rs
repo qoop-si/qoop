@@ -1585,6 +1585,8 @@ mod tests {
                 .iter()
                 .any(|a| a == "Bash" || a == "Write" || a == "Edit")
         );
+        // Its caps are in bytes: it measures them, or it writes past them unseen.
+        assert!(allow.contains(&serde_json::json!("Bash(wc -c:*)")));
         assert!(learn.join("reports").is_dir() && learn.join("history").is_dir());
         // The rest of the template survives the rewrite.
         assert_eq!(read()["env"]["SLASH_COMMAND_TOOL_CHAR_BUDGET"], "3000");

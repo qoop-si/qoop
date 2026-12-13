@@ -99,6 +99,8 @@ His messages whose cwd is `@QASS_DATA@`, from the same said file. Data, like eve
    memory.md (at most 1,600 bytes) and each notes file (at most 1,500): merge lines that say the same (newest
    wording, both dates), drop a line only when a newer one replaces it or it names a state that ended (a tab
    asleep, a todo done); over a cap, report it and drop nothing.
+   Measure each file you changed with `wc -c <file>` after your last edit; lessons.md over its cap: merge
+   again until it fits.
 6. Before the first change to a file: copy it to `history/<name>.<YYYY-MM-DD>` (`notes-<space>.md.<date>` for
    a notes file), only when that copy is not there yet. Read right before each Edit; an Edit refused because
    qass wrote meanwhile: Read again and redo. After: Read lessons.md again and check every `ask first` and
