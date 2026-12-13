@@ -1449,6 +1449,10 @@ pub struct AskInfo {
     /// task is linked to the item, or its terminal is an open linked agent's. Local cards only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item: Option<AskItem>,
+    /// The name of the space its terminal is in, read for a tab awake, asleep or closed, so a
+    /// card names its agent's place when no live row stands for the tab. Local cards only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub space: Option<String>,
     pub body: AskCard,
 }
 

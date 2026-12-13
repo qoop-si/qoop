@@ -190,7 +190,9 @@ fn qass_speaks(agents: &AgentRegistry, caller: &Caller) -> Result<(), String> {
     Ok(())
 }
 
-fn info((row, item): (AskRow, Option<crate::control::AskItem>)) -> Option<AskInfo> {
+fn info(
+    (row, item, space): (AskRow, Option<crate::control::AskItem>, Option<String>),
+) -> Option<AskInfo> {
     let body: AskCard = serde_json::from_str(&row.body).ok()?;
     Some(AskInfo {
         card: row.card,
@@ -204,6 +206,7 @@ fn info((row, item): (AskRow, Option<crate::control::AskItem>)) -> Option<AskInf
         option: row.option,
         task: row.task,
         item,
+        space,
         body,
     })
 }
@@ -252,7 +255,18 @@ pub(crate) async fn read(
                                 })
                                 .clone()
                         });
-                        (r, item)
+                        // The tab's space by its row, kept for a tab asleep or closed: a failed
+                        // read leaves the card without it, never the inbox unread.
+                        // A card with no terminal names its local agent by key (`T52`).
+                        let space = r
+                            .terminal
+                            .or_else(|| {
+                                let (_, t) = agent_key(r.agent.as_deref()?)?;
+                                t.map(i64::from)
+                            })
+                            .filter(|_| !remote)
+                            .and_then(|t| s.terminal_space(t, r.opened_at).ok().flatten());
+                        (r, item, space)
                     })
                     .collect()
             };
@@ -1510,7 +1524,12 @@ pub(crate) async fn left(
             })
             .await;
         match rows {
-            Ok(rows) => ended = rows.into_iter().filter_map(|r| info((r, None))).collect(),
+            Ok(rows) => {
+                ended = rows
+                    .into_iter()
+                    .filter_map(|r| info((r, None, None)))
+                    .collect()
+            }
             Err(e) => return failed(id, why(e)),
         }
     }
@@ -4155,6 +4174,17 @@ mod tests {
                 }),
             })
         );
+        // It names its tab's space, and still does once the tab closed: no live row stands
+        // for it then, and a screen would name the Mac that holds the card instead.
+        assert_eq!(live[0].space.as_deref(), Some("work"));
+        store.run(|s| s.close_terminal(7, now())).await.unwrap();
+        let ControlResponse::Asks { live, ended, .. } =
+            read("r".into(), false, &terminals, &store).await
+        else {
+            panic!("no asks read");
+        };
+        let card = live.iter().chain(&ended).next().expect("the card is read");
+        assert_eq!(card.space.as_deref(), Some("work"), "{card:?}");
     }
 
     /// An ended card goes by its task only, since a terminal number is given again to a new

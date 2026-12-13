@@ -973,10 +973,13 @@ fn name_of(card: &AskInfo, ctx: &Ctx) -> String {
 }
 
 /// The space the card's agent is in, with its machine for a remote's (`cdev:main`); a remote
-/// not listed gives the machine the key names, never this Mac.
+/// not listed gives the machine the key names, never this Mac; a tab of this Mac asleep or
+/// closed, the space the daemon read for it.
 fn space_of(card: &AskInfo, ctx: &Ctx) -> Option<String> {
     let Some(row) = card_row(card, ctx.rows, ctx.spaces) else {
-        return remote_of_card(card).map(str::to_string);
+        return remote_of_card(card)
+            .map(str::to_string)
+            .or_else(|| card.space.clone());
     };
     ctx.spaces
         .iter()
@@ -2813,6 +2816,7 @@ mod tests {
             option: None,
             task: None,
             item: None,
+            space: None,
             body: AskCard {
                 handle: handle.to_string(),
                 urgency: "later".to_string(),
@@ -4169,6 +4173,14 @@ mod tests {
         assert_eq!(place_of(&local, &ctx(&here, &main)), "main:5");
         local.agent = None;
         assert_eq!(place_of(&local, &ctx(&here, &main)), "");
+        // Its tab asleep or closed, so no row: the space the daemon read for it, not a bare `T`.
+        let mut slept = card(1255, "pre1181", "open");
+        slept.space = Some("xheron".to_string());
+        assert_eq!(
+            space_of(&slept, &ctx(&here, &main)).as_deref(),
+            Some("xheron")
+        );
+        assert_eq!(place_of(&slept, &ctx(&here, &main)), "xheron:1255");
         // The folded card as drawn, wide: the agent's name and its key, never a bare `T`.
         c.agent = Some("cdev/T46".to_string());
         let mut p = Pane::default();
