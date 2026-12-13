@@ -23,7 +23,9 @@ name: release
 # Without MAC_P12_B64 the desktop app is built and checked only: no zip goes out.
 #
 # No cache anywhere here: a pull request's run can read main's caches, and these jobs compile
-# private code. A failed run is finished with "Re-run failed jobs" on the same run.
+# private code. A failed run is finished with "Re-run failed jobs" on the same run. That rerun builds the
+# qoop-si/private commit prep recorded, so a failure fixed in private needs the release made again: delete the
+# draft release and its tag, label the merged Release PR `autorelease: pending` again, and push to main.
 
 on:
   push:
