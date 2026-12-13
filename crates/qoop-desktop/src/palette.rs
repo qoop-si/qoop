@@ -428,7 +428,7 @@ impl Desk {
             .pt(px(72.))
             .px(px(12.))
             .pb(px(12.))
-            .bg(ca(if t.dark { 0x000000a0 } else { 0x26262640 }))
+            .bg(ca(t.scrim))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_palette(window, cx)),

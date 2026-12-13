@@ -1,6 +1,9 @@
-//! The colours and fonts of the window, dark and light, from DECISION section 4: the warm
-//! brown dark ground, the white light one, the state inks of IDENTITY.md and the phone's
-//! `theme.ts`. Orange is Needs you and nothing else. The terminal's ground stays dark in both.
+//! The colours and fonts of the window, dark and light. The neutrals are the owner's pick
+//! (direction 12 of the 2026-12-13 desktop gallery): flat neutral greys, a black ground in
+//! dark and an off-white one in light, one ground for the page and the sidebar with a hairline
+//! between, cards a step off it. The state and space inks are qoop's own, shared with the TUI
+//! and the phone (IDENTITY.md, the phone's `theme.ts`). Orange is Needs you and nothing else.
+//! The terminal's ground stays dark in both.
 
 use gpui::{Hsla, Rgba, rgb, rgba};
 
@@ -64,30 +67,35 @@ pub struct Theme {
     pub saved: u32,
     pub saved_text: u32,
     pub badge_fg: u32,
+    /// The dimmed veil under a sheet, the Go to palette and the close dialog (`0xRRGGBBAA`).
+    pub scrim: u32,
     /// The six space inks, as names wear them.
     pub spaces: [u32; 6],
 }
 
 pub const DARK: Theme = Theme {
     dark: true,
-    bg: 0x14110f,
-    sidebar: 0x0e0c0b,
-    card: 0x1d1916,
-    card2: 0x24201c,
-    panel: 0x191512,
-    pop: 0x26211d,
-    ink: 0xf3f1ed,
-    t1: 0xe6e1da,
-    // The design's #b0aaa2 and #938d85, lifted: they read under 4.5:1 on a hovered row or a
-    // pressed chip in the top glow. The state words below are lifted for the same grounds.
-    t2: 0xc0bcb5,
-    t3: 0xa7a29b,
-    line: 0xfff0e11f,
-    hair: 0xfff0e112,
-    fill: 0xfff0e111,
-    fill2: 0xfff0e129,
-    sel: 0xf3f1ed,
-    on_sel: 0x14110f,
+    bg: 0x000000,
+    sidebar: 0x000000,
+    card: 0x1b1b1b,
+    // The raised steps sit at #262626, a step under the design's #303030, so a hovered row on
+    // them still carries the Needs you orange at 4.5:1.
+    card2: 0x262626,
+    panel: 0x0e0e0e,
+    pop: 0x262626,
+    ink: 0xededed,
+    // Between ink and t2, so the steps stay in order.
+    t1: 0xe3e3e3,
+    t2: 0xcdcdcd,
+    t3: 0xafafaf,
+    line: 0xffffff26,
+    hair: 0xffffff0d,
+    // The design's hover (white at 10 %); the pressed step stays at 12.5 %, so a key cap on a
+    // hovered control still reads (theme tests).
+    fill: 0xffffff1a,
+    fill2: 0xffffff20,
+    sel: 0xededed,
+    on_sel: 0x0d0d0d,
     focus: 0x70abff,
     needs: 0xff8700,
     needs_text: 0xff8700,
@@ -95,36 +103,41 @@ pub const DARK: Theme = Theme {
     needs_line: 0xff87008c,
     work: 0x00afff,
     work_text: 0x52c9ff,
+    // The words of Done, Failed and Asleep, a step lighter than the TUI's (same hue) so they
+    // read on a hovered row of the popover.
     done: 0x00af5f,
-    done_text: 0x21b974,
+    done_text: 0x23c279,
     fail: 0xff00ff,
-    fail_text: 0xff5fff,
+    fail_text: 0xff6eff,
     sleep: 0xaf87d7,
-    sleep_text: 0xb794db,
+    sleep_text: 0xbc9cde,
     idle: 0x6c6c6c,
     saved: 0xffd700,
     saved_text: 0xffd700,
-    badge_fg: 0x14110f,
+    badge_fg: 0x0d0d0d,
+    scrim: 0x000000a0,
     spaces: [0xd787ff, 0xd7ff5f, 0x5fffff, 0xffafd7, 0x87d7ff, 0xffff87],
 };
 
 pub const LIGHT: Theme = Theme {
     dark: false,
-    bg: 0xffffff,
-    sidebar: 0xfdfcfa,
-    card: 0xfdfcfa,
-    card2: 0xf4f2ee,
-    panel: 0xfdfcfa,
+    bg: 0xfcfcfc,
+    sidebar: 0xfcfcfc,
+    card: 0xffffff,
+    card2: 0xf3f3f3,
+    panel: 0xf9f9f9,
     pop: 0xffffff,
-    ink: 0x262626,
-    t1: 0x333333,
-    t2: 0x585858,
-    t3: 0x626262,
-    line: 0x261e1424,
-    hair: 0x261e1417,
-    fill: 0x261e140d,
-    fill2: 0x261e141f,
-    sel: 0x262626,
+    ink: 0x0d0d0d,
+    t1: 0x3d3d3d,
+    t2: 0x5d5d5d,
+    // The design's #6b6b6b, a step darker: it reads under 4.5:1 on a hovered row of `card2`.
+    t3: 0x666666,
+    line: 0x0000001a,
+    hair: 0x0000000d,
+    fill: 0x0000000d,
+    // Darker than the design's #f3f3f3, so a pressed control still differs from a hovered one.
+    fill2: 0x0000001a,
+    sel: 0x0d0d0d,
     on_sel: 0xffffff,
     focus: 0x1f5fc4,
     needs: 0xaf5f00,
@@ -143,6 +156,7 @@ pub const LIGHT: Theme = Theme {
     saved: 0xaf8700,
     saved_text: 0x875f00,
     badge_fg: 0xffffff,
+    scrim: 0x0d0d0d40,
     spaces: [0x8700d7, 0x5f5f00, 0x005f5f, 0xaf005f, 0x005f87, 0x875f00],
 };
 
@@ -156,12 +170,9 @@ pub fn current(cx: &gpui::App) -> Theme {
 }
 
 /// The terminal's own ground and ink, the same in both themes. Whatever is drawn on it takes
-/// `DARK`'s tokens, a control included.
-pub const TERMINAL_BG: u32 = 0x0f0f11;
-
-/// The dark theme's warm glow at the window's top (`0xRRGGBBAA`), fading out down 300 px:
-/// the top bar and the top of a page sit on it over `bg`.
-pub const TOP_GLOW: u32 = 0x965f374d;
+/// `DARK`'s tokens, a control included. Agents pick their colours for a dark ground, so a
+/// light theme keeps it too.
+pub const TERMINAL_BG: u32 = 0x0e0e0e;
 
 /// An opaque token as a colour.
 pub fn c(hex: u32) -> Rgba {
@@ -338,14 +349,13 @@ fn over(top: u32, under: u32) -> u32 {
 mod tests {
     use super::*;
 
-    /// The page grounds a theme draws on. In dark, also the top glow over `bg` (at its
-    /// strongest) and the terminal's ground, which only ever carries `DARK`'s tokens.
+    /// The page grounds a theme draws on. In dark, also the terminal's ground, which only
+    /// ever carries `DARK`'s tokens.
     fn page_grounds(t: &Theme) -> Vec<u32> {
-        // The top band sits on `bg` (on the glow in dark); an avatar's logo or letter is
-        // drawn in `ink` on its disc.
+        // The top band sits on `bg`; an avatar's logo or letter is drawn in `ink` on its disc.
         let mut pages = vec![t.bg, t.sidebar, t.card, t.card2, t.panel, t.pop, t.disc()];
         if t.dark {
-            pages.extend([over(TOP_GLOW, t.bg), TERMINAL_BG]);
+            pages.push(TERMINAL_BG);
         }
         pages
     }
@@ -405,9 +415,9 @@ mod tests {
 
     /// Every state pair, on every ground it can sit on, in both themes: the label reads at
     /// 4.5:1 on its own fill (the owner's focused qass chip was ink on ink). A ground is a
-    /// page ground (the dark top glow and the terminal's ground included) or a filled group
-    /// over one (a segmented control). The focus ring reads at 3:1 (WCAG
-    /// 1.4.11) against what is outside it (a ground, or a state fill another control sits on)
+    /// page ground (the dark terminal's ground included) or a filled group over one (a
+    /// segmented control). The focus ring reads at 3:1 (WCAG 1.4.11) against what is
+    /// outside it (a ground, or a state fill another control sits on)
     /// and against `bg`, its inner band, whatever the control's own fill. A key cap reads
     /// inside a control in every state, in `key_on` when the control is on.
     #[test]

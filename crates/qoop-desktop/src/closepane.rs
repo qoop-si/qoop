@@ -168,7 +168,7 @@ impl Desk {
             .justify_center()
             .px(px(12.))
             .py(px(12.))
-            .bg(ca(if t.dark { 0x000000a0 } else { 0x26262640 }))
+            .bg(ca(t.scrim))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| this.close_pane_answer(false, window, cx)),

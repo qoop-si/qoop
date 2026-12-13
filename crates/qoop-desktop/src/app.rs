@@ -18,8 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use gpui::{
     AnyElement, App, Bounds, Context, Entity, EntityInputHandler, FocusHandle, Focusable,
     KeyDownEvent, MouseButton, Pixels, Render, Role, Subscription, TitlebarOptions, UTF16Selection,
-    Window, WindowAppearance, WindowBounds, WindowOptions, div, linear_color_stop, linear_gradient,
-    point, prelude::*, px, size,
+    Window, WindowAppearance, WindowBounds, WindowOptions, div, point, prelude::*, px, size,
 };
 use qoop_domain::Viewport;
 use qoop_runtime::avatar::Avatar;
@@ -40,7 +39,7 @@ use crate::question::{OwnAnswer, Said};
 use crate::review::Review;
 use crate::shell::{self, Edge};
 use crate::state::{self, Model};
-use crate::theme::{TOP_GLOW, Theme, UI_FONT, c, ca};
+use crate::theme::{Theme, UI_FONT, c};
 use crate::ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2066,15 +2065,6 @@ impl Render for Desk {
             .font_family(UI_FONT)
             .text_size(px(13.5))
             .text_color(c(t.ink))
-            .when(t.dark, |d| {
-                d.child(div().absolute().left_0().right_0().top_0().h(px(300.)).bg(
-                    linear_gradient(
-                        180.,
-                        linear_color_stop(ca(TOP_GLOW), 0.),
-                        linear_color_stop(ca(TOP_GLOW & !0xff), 1.),
-                    ),
-                ))
-            })
             .when(self.side_open, |d| {
                 d.child(self.sidebar(side, &inbox, &t, cx))
                     .child(self.divider(Edge::Side, "Resize the sidebar", &t, cx))
