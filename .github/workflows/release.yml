@@ -194,6 +194,10 @@ jobs:
     environment: release
     permissions:
       contents: read
+    # The native fingerprints the phone update is for, which the hub job asks qoop.si/updates with.
+    outputs:
+      ios_runtime: ${{ steps.ota_gate.outputs.ios_runtime }}
+      android_runtime: ${{ steps.ota_gate.outputs.android_runtime }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -241,6 +245,61 @@ jobs:
         with:
           name: apk
           path: private/dist/qoop-android-arm64.apk
+          retention-days: 7
+          if-no-files-found: error
+      # The phone app's over-the-air update (private scripts/release-ota-*.sh): the JS of this release for
+      # the iPhone and Android builds that carry the same native code. A failure in these steps never holds
+      # up the release: it goes out without an update, and publish says so.
+      - name: Phone update
+        id: ota
+        continue-on-error: true
+        working-directory: private
+        env:
+          VERSION: ${{ needs.prep.outputs.version }}
+        run: ./scripts/release-ota-build.sh "$VERSION"
+      # The one step that holds the update key: the phones take only what it signs. A dry run of another
+      # private ref signs with a key and certificate made here and thrown away, as the APK's keystore.
+      - name: Sign the phone update
+        id: ota_sign
+        if: steps.ota.outcome == 'success'
+        continue-on-error: true
+        working-directory: private
+        env:
+          REAL: ${{ needs.prep.outputs.release_key }}
+          OTA_KEY_B64: ${{ needs.prep.outputs.release_key == 'true' && secrets.OTA_SIGNING_KEY_B64 || '' }}
+        run: |
+          umask 077
+          key="$RUNNER_TEMP/ota-key.pem"
+          trap 'rm -f "$key"' EXIT
+          if [ "$REAL" = true ]; then
+            [ -n "$OTA_KEY_B64" ] || { echo "no OTA_SIGNING_KEY_B64 in the release environment"; exit 1; }
+            printf '%s' "$OTA_KEY_B64" | base64 -d > "$key"
+            ./scripts/release-ota-sign.sh "$key"
+          else
+            openssl req -x509 -newkey rsa:2048 -nodes -keyout "$key" -out "$RUNNER_TEMP/ota-cert.pem" \
+              -days 90 -subj /CN=throwaway 2>/dev/null
+            ./scripts/release-ota-sign.sh "$key" "$RUNNER_TEMP/ota-cert.pem"
+          fi
+      # An update for another native fingerprint than the APK's would never reach a phone.
+      - name: The phone update fits the APK
+        id: ota_gate
+        if: steps.ota_sign.outcome == 'success'
+        continue-on-error: true
+        working-directory: private
+        run: |
+          apk="$(cat dist/qoop-android.runtime)"
+          ota="$(cat dist/ota/android/runtime)"
+          ios="$(cat dist/ota/ios/runtime)"
+          echo "ota android: runtime $ota; ota ios: runtime $ios (the TestFlight build must carry it)"
+          [ "$apk" = "$ota" ] || { echo "the APK carries runtime $apk, the update $ota"; exit 1; }
+          echo "ios_runtime=$ios" >> "$GITHUB_OUTPUT"
+          echo "android_runtime=$ota" >> "$GITHUB_OUTPUT"
+      - if: github.event_name == 'push' && steps.ota_gate.outcome == 'success'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ota
+          path: private/dist/qoop-ota.tar.gz*
           retention-days: 7
           if-no-files-found: error
 
@@ -406,6 +465,8 @@ jobs:
             done
           done
           [ -s qoop-android-arm64.apk ] || { echo "missing the APK"; exit 1; }
+          # Uploaded with the tarballs below when the apk job made it.
+          [ -s qoop-ota.tar.gz ] || echo "::warning::no phone update in this release: the apk job's update steps failed"
           sha256sum --quiet -c ./*.sha256
           ls -l
       - name: Notes
@@ -459,7 +520,7 @@ jobs:
   # again until qoop.si names the version. A random sha each time, so deploq never takes it for the
   # commit it deployed last.
   hub:
-    needs: [please, publish]
+    needs: [please, apk, publish]
     # After a published release, whatever the desktop app did: a failed desktop leg must not keep
     # qoop.si (install.sh, qoop update) on the old version.
     if: ${{ !cancelled() && github.event_name == 'push' && needs.please.outputs.released == 'true' && needs.publish.result == 'success' }}
@@ -490,9 +551,32 @@ jobs:
               sleep 15
               if curl -fsS -m 20 https://qoop.si/releases/latest | grep -q "\"tag_name\":\"$TAG\""; then
                 echo "qoop.si serves $TAG"
-                exit 0
+                break 2
               fi
             done
           done
-          echo "qoop.si does not serve $TAG after 10 minutes: see journalctl -u deploq on the hub host"
-          exit 1
+          curl -fsS -m 20 https://qoop.si/releases/latest | grep -q "\"tag_name\":\"$TAG\"" || {
+            echo "qoop.si does not serve $TAG after 10 minutes: see journalctl -u deploq on the hub host"
+            exit 1
+          }
+      # A warning, never a failure: the release is out either way, only the phones' update may be missing.
+      - name: Phone update on qoop.si
+        if: needs.apk.outputs.android_runtime != ''
+        env:
+          IOS: ${{ needs.apk.outputs.ios_runtime }}
+          ANDROID: ${{ needs.apk.outputs.android_runtime }}
+        run: |
+          probe() {
+            code=""
+            # The sync unpacks the update just after the version: give it a moment.
+            for _try in 1 2 3 4 5 6 7 8 9 10 11 12; do
+              code="$(curl -sS -m 20 -o "$RUNNER_TEMP/u" -w '%{http_code}' https://qoop.si/updates \
+                -H 'expo-protocol-version: 1' -H "expo-platform: $1" -H "expo-runtime-version: $2" \
+                -H 'accept: multipart/mixed' || true)"
+              [ "$code" = 200 ] && grep -q 'expo-signature: sig=' "$RUNNER_TEMP/u" && break
+              sleep 10
+            done
+            if [ "$code" = 200 ]; then echo "qoop.si/updates has the $1 update ($2)"; else echo "::warning::qoop.si/updates answers $code for $1 runtime $2"; fi
+          }
+          probe ios "$IOS"
+          probe android "$ANDROID"
