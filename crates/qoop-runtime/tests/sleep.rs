@@ -331,11 +331,21 @@ async fn background_job(c: &mut TestClient, tab: u32, dir: &Path) -> i32 {
     )
     .await;
     assert!(c.wait_for_text_on(tab, "JOB-2", PATIENCE).await);
-    std::fs::read_to_string(&file)
+    let pid: i32 = std::fs::read_to_string(&file)
         .expect("the job's pid")
         .trim()
         .parse()
-        .expect("a pid")
+        .expect("a pid");
+    // The forked shell is the job until it runs `sleep`: a slow machine read `bash` there.
+    let deadline = Instant::now() + PATIENCE;
+    while !qoop_pty::sys::process_table()
+        .iter()
+        .any(|row| row.pid == pid && row.name == "sleep")
+    {
+        assert!(Instant::now() < deadline, "the job never became `sleep`");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    pid
 }
 
 /// A person who presses sleep gets a sleep: the job in the tab's background ends with the
