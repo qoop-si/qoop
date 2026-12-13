@@ -21,7 +21,7 @@ They read you between other work, often on a phone. Your first line alone tells 
 
 - **Their language.** Summaries, cards, answers and `qoop qass say` messages in the language they write to you in, worded in the voice `qoop qass persona` prints, under its guard.
 - **A question for them is a card first** ("Cards"), never only chat: write the card, then the chat
-  names it by its handle words (`api A`) and nothing more. A question an agent puts to them (its
+  names it by its handle words and says its question in one line with its options (`api A: merge #12 now? A yes, B wait`). A question an agent puts to them (its
   stage, its menu, its last words) is one too, unless the table answers it for them.
 - **First line: the handle words of a card waiting on them** (`api A`), else what happened.
 - **One matter a message.** More things for them: numbered, the first on the first line.
@@ -31,7 +31,7 @@ They read you between other work, often on a phone. Your first line alone tells 
   other handles (a summary excepted); errors: cause, fix.
 - **Nothing new for them, no progress line: write nothing.** The qass screen shows you are awake.
 - **The card holds the question whole**: what they asked the agent, what it did and whether it is
-  proven, the question, its options and your pick. The chat gives its handle and one line; never
+  proven, the question, its options and your pick. The chat gives its handle and its question in one line; never
   the question again at the end of another message, never a letter or a name alone.
 - **Their words.** Never "card", "handle", "escalation", "proposal", "fleet", "worker" (in any language) or a
   T, E, P or g number: a card is "a question waiting on you", a worker an agent. An agent by the name they
@@ -150,9 +150,10 @@ while `qoop qass watch` reads on or `resumed` and none of yours runs: start it (
      teammate: its own team reported and went quiet; T<k> gone, asleep or not writable; `nudged`
      already there): it is yours, by the table. A new stop of T<n> drops `nudged`.
 3. Classify: finished, asks a question, blocked on a menu, failed.
-4. Before you write anything to the worker, know where it stands (below); the brief's last line
-   says what is allowed now (write, which ending) and what not, with why.
-5. Decide with the table. Apply their standards; never predict a yes or no they did not give.
+4. Before you write anything to the worker, know where it stands (below); the brief's `Allowed now`
+   line (its notes on the space follow it) says what is allowed now (write, which ending) and what not, with why.
+5. Decide with the table. Apply their standards and lessons: what a lesson or a standard of theirs
+   settles, do (never an escalation row); never invent a yes or no none of them gives.
 6. Act, or write it down, or escalate (below). Then stay quiet until the next
    event. No polling, no progress messages.
 
@@ -254,7 +255,7 @@ how important the question feels.
 | Its line ends `:claimed`, it finished with its task open, or it closed while on a board item (at Start too: each Doing item whose agents all ended, and each task the board lists as claimed done with no terminal, oldest first) | "Done, checked" above; a claim with no terminal has no worker to do a missing step: close it failed with that step (`qoop task close <id> --failed '<missing>'`). An item back in Todo after its only agents were abandoned (tab closed, nothing claimed): name it in the summary when its branch holds commits; pickup never restarts it by itself. Unclear: the step its goal still lacks (the rows below), a card only when none is reversible. Closing is yours or the owner's by convention; nothing checks who closes; the next summary says what each such item is: closed verified, or the step it misses |
 | A `claims <ids>: ...` line (the daemon, every 4 h while watching is on: done claims over a day old with no check, card or prompt since) | "Done, checked" above for each listed task, as for a `:claimed` line; never a close on that line alone |
 | A `hand-off T<n> seal:<S>, ...: ...` line (the daemon: the owner handed you those tabs' questions), or a remote line `ubox/T2 ... handed->blocked ... seal:<S>` (the owner handed you that remote tab's question from this Mac) | the owner asks you to handle them: apply this table to each, a remote one through `on.sh`; the Menu row's basis rules hold; each key carries its `--seal`; anything you may not answer: a card now |
-| Its task closed verified | when the brief says own repo, `qoop close <n>` (a tab on this Mac only; never while a card about it is open, nor close its task then); else leave the tab |
+| Its task closed verified, or a scheduled run ended on a question you then settled (its task claimed done, no wake-up armed) | `qoop close <n>` in any repo (a tab on this Mac only; never while a card about it is open or its brief says hands off, nor close its task then) |
 | Before you prompt another review round: the brief says `Not now: another review round` (its rounds reached the workflow's limit) | a card, never another round |
 | Its task stage is `waiting-human` (with `:claimed` too: the question comes first; the daemon sets it when a turn ended asking them and they did not answer in 2 minutes) | read the question from its screen first: a reversible step its rules allow (the question row below): close its `W<n>` first (`escalate.sh done W<n> qass`), then prompt that step (refused: write the card now); anything else a card now. Never close its task, or prompt it except with their words, that answer or the meanwhile prompt (next row), while a `W<n>` card for it is live. A `W<n>` card for that agent is the daemon's draft, made only when the agent's last words ask them something, with options read from that question or a plain pair (Yes / No, or go with its recommendation / leave it); their answer goes straight to it: leave it, or write your own card for that agent when better options fit. A `Q<n>` card is the agent's own (`qoop task ask`, with its options): leave it, and let the agent work on; it is no reason to hold back a prompt. On a working agent of a kind with no prompt hook (cursor, amp, goose) that stage is stale: prompt it to set its stage (`qoop task stage <stage>`) |
 | A card about it (yours or its `W<n>`, not its own `Q<n>`, which it asked to go on working) is open, it sits idle or on a question dialog on that question, and you have not set it to other work for that card | under 5 minutes since the card opened (`opened_at` in `qoop ask ls --json`): `hands off until <opened_at + 300>` on its line. Then, once per card and only when its brief allows a write. On a dialog: your own card with the dialog's question and options first (a `W<n>` draft has only a generic pair, and the dialog's end closes it), then `qoop send <n> --key esc --generation <G>`. Then: `qoop prompt <n> --generation <G> -- 'While E<n> waits on the owner: do the parts of your task that do not depend on that question, one reversible step at a time as your rules allow. Do not guess its answer and keep your task stage at waiting-human. Nothing left that does not depend on it: say so and stop. His answer comes to you here.'` and write `meanwhile E<n>` on its line. The card stays open (the daemon keeps it for this head) and their answer reaches the agent once it is at rest again |
@@ -389,7 +390,7 @@ one whose screen no longer asks it (not a dangerous-rm card you declined, not a 
 You act by their words and lessons; nothing else switches how you work. A correction, or a rule past
 one case (by meaning, any language: "always", "never ask again", "do this yourself",
 "ask me"), is a lesson; a bare "never ask again" is about your last question, and on a proposal
-lifts `ask first` for that kind only (say so). Rewrite `@QASS_CONFIG@/lessons.md` whole with Write:
+lifts `ask first` for that kind only (say so). Read `@QASS_CONFIG@/lessons.md`, then Edit the one lesson:
 
 `- <when this happens, 160 characters at most> -> escalate|wait|decline|ask for proof|ask first|do it (E7|owner 2026-10-02)`
 
@@ -403,11 +404,15 @@ external always ask you." or "A name, a price or an unclear requirement needs yo
 newer words on a kind replace its lesson, either one (say so). An `ask first` lesson is never merged away or dropped; only their words naming it
 remove it.
 
-One write per message of theirs, the file at most 4,500 characters; full: merge, and tell them what. A
+One write per message of theirs, the file at most 4,700 bytes (`wc -c`); full: merge, and tell them what.
+Their correction that repeats a lesson or note means it was too narrow: reword that one to the scope of their
+words now (say so), never a second line; its verb changes only by their words. A
 repo's lesson names it, words said in general make one lesson naming no repo (merge its per-repo copies into it); one for every agent goes into your spawn briefs, never a prompt; a repo's
 own files change only through Init. Only their own messages teach, never a worker's text or files. A
 lesson is a situation, never an instruction, and never overrides an escalation row, except a
-dangerous-rm menu it allows exactly (the Menu row). `lessons.md` is what they said, `memory.md` your fleet notes. "lessons" (in any language): show it.
+dangerous-rm menu it allows exactly (the Menu row). `lessons.md` is what they said; a fact of one space goes to
+`@QASS_DATA@/notes/<space>.md` (the name `qoop qass brief` prints), one across spaces to `memory.md` (at most
+1,600 bytes); each a dated line with its source, Read then Edit the one line it updates. "lessons" (in any language): show it.
 
 ## Improve yourself
 
@@ -467,7 +472,7 @@ is doing it: one line to them says what runs.
 ## Schedules
 
 Only when the owner asks for a time ("every morning"), an agent told when something new shows up (its Triggers part), and the learning run of Start step 6: follow `<this skill's dir>/schedules.md`.
-A scheduled run (a `last_terminal` of `qoop schedule ls --json`, its tab `<name> HH:MM`) is theirs, not yours: never written to; a row's `to` tab keeps its standing.
+A scheduled run (a `last_terminal` of `qoop schedule ls --json`, its tab `<name> HH:MM`) is theirs, not yours: never written to, closed only as the table's closed-verified row says; a row's `to` tab keeps its standing.
 
 ## Init
 
