@@ -24,5 +24,23 @@ Only their own words act on `owner.md`; you never add to it from your own readin
   copy `owner.md` to `@LEARN@/history/owner.md.<date>-drop`; remove that rule (and its
   `Every prompt` line) with Edit; say in one line what went.
 - "learn keep <n>": that report's "Needs your word" line `<n>` (in their language): add the rule to `owner.md`
-  under its section, as the run writes them; say so.
+  under its section, as the run writes them; say so. From a card, the report is the card's date.
 - "learned" (in any language): show `owner.md`.
+
+## Waiting on their word: a card each
+
+They asked for these as cards, not a report line (12-13). A `qass-learn` run that ended (its tab
+`qass-learn HH:MM`) with a report: read the newest `@LEARN@/reports/*.md`. Each item under
+"Needs your word" with no `learn` card yet for that date and number in `goals.md` becomes one card, as
+in Cards of SKILL.md: terminal `-`, `later`, handle `learn`, one item a card.
+
+```
+doing: the learning run of <date> found a rule you said that needs your yes
+why: it would let agents do what they ask you for today, so only your word adds it
+asks: keep "<rule>" for every agent? you said "<quote>"
+A: Keep it | your words | learn keep <n> of <date>
+B: Leave it | it stays how it is | leave learn <n> of <date>
+```
+
+Their A: "learn keep" above for that report's item; their B: nothing. Then `escalate.sh done E<n>`.
+
