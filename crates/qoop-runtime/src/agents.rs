@@ -79,8 +79,9 @@ pub struct TerminalAgent {
     /// change, since it described a process that is gone.
     pub background_agents: usize,
     /// How many background shells and monitors the footer showed running at its last reading,
-    /// by the same loop and with the same reset as `background_agents`. Read by the index, not
-    /// by the sleep check: those are processes, and `sleep_blockers` judges them.
+    /// by the same loop and with the same reset as `background_agents`. Read by the index; the
+    /// sleep check reads it only for codex, whose terminals are outside the tab's tree
+    /// (`idle::screen_holds_sleep`), and leaves the rest to `sleep_blockers`.
     pub background_tasks: usize,
     /// The sub-agents the agent's hooks said started and have not said ended, by the agent's
     /// own id for each. With the same reset as `background_agents`.
@@ -224,6 +225,8 @@ pub struct ReapSnapshot {
     /// Sub-agents running, the count the status shows: what the hooks said started and has
     /// not ended, or what the screen lists, whichever is more (see `subagents`).
     pub background_agents: usize,
+    /// The shells and monitors the screen lists (see `background_tasks` on the agent).
+    pub background_tasks: usize,
     pub idle_since: Option<i64>,
 }
 
@@ -1685,6 +1688,7 @@ impl AgentRegistry {
             boundary,
             setup_gate: agent.setup_gate,
             background_agents: subagents(agent),
+            background_tasks: agent.background_tasks,
             idle_since,
         })
     }

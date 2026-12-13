@@ -250,6 +250,47 @@ pub fn is_stdio_server(argv: &[String]) -> bool {
     opencode && argv.get(1).is_some_and(|a| a == "serve") && argv.iter().any(|a| a == "--stdio")
 }
 
+/// Codex's shared app-server daemon (`codex app-server --managed-daemon` and its
+/// `app-server daemon pid-update-loop`): the first TUI starts it off the terminal and it
+/// outlives that TUI, serving every codex tab (measured, 0.167). No job of the tab that
+/// started it, so it holds no sleep, and a sleep by hand must not end it with the other tabs'
+/// background terminals under it.
+pub fn is_codex_daemon(argv: &[String]) -> bool {
+    let codex = argv
+        .first()
+        .is_some_and(|a| a.rsplit('/').next() == Some("codex"));
+    // A person's own `codex app-server --listen ...` is a job like any other.
+    codex
+        && argv.get(1).is_some_and(|a| a == "app-server")
+        && (argv.iter().any(|a| a == "--managed-daemon")
+            || argv.get(2).is_some_and(|a| a == "daemon"))
+}
+
+/// What only an agent's screen shows running that putting its tab to sleep would lose, as the
+/// reason it stays awake. A sub-agent is no process and ends with the tab, so a sleep a person
+/// asked for (`end_jobs`) may end it. Codex's background terminals run under its shared daemon,
+/// outside the tab's tree: ending the tab leaves them running (measured, 0.167: a `sleep 900`
+/// outlived its TUI) and no sleep can reach them, so they hold a person's sleep too. Other
+/// agents' shells are in the tab's tree, where [`sleep_blockers`] judges them.
+pub fn screen_holds_sleep(
+    program: &str,
+    agents: usize,
+    tasks: usize,
+    end_jobs: bool,
+) -> Option<String> {
+    if program == "codex" && tasks > 0 {
+        let (s, it) = if tasks == 1 {
+            ("", "it")
+        } else {
+            ("s", "them")
+        };
+        return Some(format!(
+            "codex has {tasks} background terminal{s} running (`/stop` in codex ends {it})"
+        ));
+    }
+    (agents > 0 && !end_jobs).then(|| format!("{program} has {agents} background agents running"))
+}
+
 /// What in a terminal's process tree would outlive, or be lost to, putting it to sleep.
 ///
 /// Walked from the terminal's leader by parent. Two kinds block, named by program:
@@ -1443,6 +1484,81 @@ mod tests {
             row(24, 23, 24, Some(5), "Google Chrome"),
         ];
         assert!(sleep_blockers(&t, 10, Some(20), 5, &|_| false).is_empty());
+    }
+
+    #[test]
+    fn codexs_shared_daemon_is_not_its_first_tabs_job() {
+        // Measured, codex 0.167: the first TUI starts the shared app-server daemon as two
+        // children off the tty, each in a group of its own; background terminals and MCP
+        // servers hang under it and it outlives the TUI (re-parented to pid 1). It is no job
+        // of that tab: it must not hold the tab awake, nor be ended with the tab's jobs.
+        let argv = |words: &[&str]| words.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        let daemon =
+            "/h/.codex/packages/app-server-daemon/releases/0.167.0-aarch64-apple-darwin/bin/codex";
+        let t = [
+            row(10, 1, 10, Some(5), "zsh"),
+            row(20, 10, 20, Some(5), "codex"),
+            row(30, 20, 30, None, "codex"),
+            row(31, 20, 31, None, "codex"),
+            row(40, 30, 40, Some(6), "sleep"),
+        ];
+        let argv_of = |pid: i32| match pid {
+            30 => argv(&[
+                daemon,
+                "app-server",
+                "--listen",
+                "unix://",
+                "--analytics-default-enabled",
+                "--managed-daemon",
+            ]),
+            31 => argv(&[daemon, "app-server", "daemon", "pid-update-loop"]),
+            _ => argv(&["sleep", "900"]),
+        };
+        let safe = |pid: i32| is_codex_daemon(&argv_of(pid));
+        assert!(sleep_blockers(&t, 10, Some(20), 5, &safe).is_empty());
+        assert!(
+            blocker_rows(&t, 10, Some(20), 5, &safe).is_empty(),
+            "a sleep by hand leaves it be"
+        );
+        assert!(!is_codex_daemon(&argv(&["codex", "exec", "review"])));
+        assert!(!is_codex_daemon(&argv(&["/usr/bin/foo", "app-server"])));
+        assert!(!is_codex_daemon(&argv(&[
+            "codex",
+            "app-server",
+            "--listen",
+            "ws://127.0.0.1:4500"
+        ])));
+    }
+
+    #[test]
+    fn what_only_the_screen_shows_holds_a_sleep() {
+        // A sub-agent is no process and ends with the tab: a sleep by hand may end it.
+        assert_eq!(
+            screen_holds_sleep("claude", 2, 0, false),
+            Some("claude has 2 background agents running".to_string())
+        );
+        assert_eq!(screen_holds_sleep("claude", 2, 0, true), None);
+        // Codex's background terminals run under its shared daemon: ending the tab leaves
+        // them running (measured, 0.167: a `sleep 900` outlived its TUI), so they hold
+        // even a sleep by hand.
+        for end_jobs in [false, true] {
+            assert_eq!(
+                screen_holds_sleep("codex", 0, 1, end_jobs),
+                Some(
+                    "codex has 1 background terminal running (`/stop` in codex ends it)"
+                        .to_string()
+                )
+            );
+        }
+        assert_eq!(
+            screen_holds_sleep("codex", 0, 2, false),
+            Some(
+                "codex has 2 background terminals running (`/stop` in codex ends them)".to_string()
+            )
+        );
+        // Claude's shells are in its own tree, judged there (a `QOOP_SLEEP_SAFE` watcher goes).
+        assert_eq!(screen_holds_sleep("claude", 0, 3, false), None);
+        assert_eq!(screen_holds_sleep("codex", 0, 0, false), None);
     }
 
     #[test]
