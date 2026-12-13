@@ -6699,6 +6699,19 @@ fn only_working_and_background_marks_move() {
     assert!(!crate::shell::moves(Kind::Sleeping));
 }
 
+/// Work running in the background wears the working mark, still and breathing.
+#[test]
+fn background_work_wears_the_working_mark() {
+    use crate::state::{Kind, mark_dots};
+    use qoop_domain::status::Status;
+    for frame in [None, Some(0), Some(5), Some(31)] {
+        assert_eq!(
+            mark_dots(Kind::Status(Status::Background), frame),
+            mark_dots(Kind::Status(Status::Working), frame)
+        );
+    }
+}
+
 /// The working mark's clock: with an agent working the window steps a frame every 160 ms and
 /// draws again; once nothing works the clock stops by itself, and a window with nothing
 /// working never starts one.

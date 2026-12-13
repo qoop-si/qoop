@@ -85,7 +85,8 @@ pub fn mark_dots(kind: Kind, frame: Option<u32>) -> Vec<(u8, u8)> {
         dots
     };
     match kind {
-        Kind::Status(Status::Working) => match frame {
+        // Work running in the background breathes as a turn does (qass's pick, 2026-12-13).
+        Kind::Status(Status::Working | Status::Background) => match frame {
             Some(f) => breath(f),
             None => vec![CENTRE, ARM[0], ARM[1]],
         },
@@ -93,7 +94,6 @@ pub fn mark_dots(kind: Kind, frame: Option<u32>) -> Vec<(u8, u8)> {
         Kind::Status(Status::Blocked) => RING.to_vec(),
         Kind::Status(Status::Failed) => vec![(0, 0), (2, 0), CENTRE, (0, 2), (2, 2)],
         Kind::Status(Status::Done) => (0..3).flat_map(|y| (0..3).map(move |x| (x, y))).collect(),
-        Kind::Status(Status::Background) => vec![RING[(frame.unwrap_or(0) % 8) as usize]],
         Kind::Sleeping => vec![(0, 1), CENTRE, (2, 1)],
         Kind::Status(Status::Parked | Status::Idle | Status::Unknown) => vec![CENTRE],
     }

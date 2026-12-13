@@ -129,9 +129,6 @@ pub const NAME_AT: usize = 1;
 const DOT: char = '\u{25cf}';
 /// The failed dot: a diamond, the same single column as the circle.
 const FAILED_DOT: char = '\u{25c6}';
-/// The background dot: a hollow circle in the working ink, the same Geometric Shapes block
-/// and the same font coverage as the filled one it sits beside.
-const BACKGROUND_DOT: char = '\u{25cb}';
 /// The column the state dot sits at: one leading space.
 const DOT_AT: usize = 1;
 
@@ -142,7 +139,6 @@ const DOT_AT: usize = 1;
 fn dot_glyph(role: crate::theme::Role) -> char {
     match role {
         crate::theme::Role::Failed => FAILED_DOT,
-        crate::theme::Role::Background => BACKGROUND_DOT,
         _ => DOT,
     }
 }
@@ -156,9 +152,10 @@ fn dot_glyph(role: crate::theme::Role) -> char {
 /// wants    the empty ring          failed   an X
 /// done     the full square         idle     the centre dot
 /// asleep   a line across the middle, an eye shut
-/// idle, a task still running in the background
-///          one dot going round the ring, a step a frame, clockwise from the top left
 /// ```
+///
+/// An idle agent with work still running in the background breathes as working does (qass's
+/// pick, 2026-12-13): its row's `N background tasks` line says which it is.
 ///
 /// The dots that run while an agent works settle into its next state's picture, so the
 /// mark says one thing in one language wherever it stands. The grid takes the braille
@@ -171,13 +168,14 @@ fn cell_mark(role: crate::theme::Role, working: bool, tick: u64) -> String {
     use crate::theme::Role;
     if !crate::colorlevel::braille() {
         let plain = match role {
-            Role::Working if working => ['-', '\\', '|', '/'][(tick % 4) as usize],
-            Role::Working => '~',
+            Role::Working | Role::Background if working => {
+                ['-', '\\', '|', '/'][(tick % 4) as usize]
+            }
+            Role::Working | Role::Background => '~',
             Role::Blocked => '?',
             Role::Failed => '!',
             Role::Done => '*',
             Role::Sleeping => 'z',
-            Role::Background => 'o',
             Role::Saved => 'p',
             _ => '.',
         };
@@ -197,17 +195,13 @@ fn cell_mark(role: crate::theme::Role, working: bool, tick: u64) -> String {
         (0, 1),
     ];
     let dots: Vec<(usize, usize)> = match role {
-        Role::Working => breath(if working { tick } else { 0 }),
+        Role::Working | Role::Background => breath(if working { tick } else { 0 }),
         Role::Blocked => RING.to_vec(),
         Role::Failed => vec![(0, 0), (2, 0), (1, 1), (0, 2), (2, 2)],
         Role::Done => (0..3).flat_map(|y| (0..3).map(move |x| (x, y))).collect(),
         Role::Sleeping => vec![(0, 1), (1, 1), (2, 1)],
         // Parked: a bookmark, its top across and its sides down to the notch.
         Role::Saved => vec![(0, 0), (1, 0), (2, 0), (0, 1), (2, 1), (0, 2), (2, 2)],
-        // A braille cell takes one ink, so the centre cannot stay grey beside a sky dot: the
-        // dot goes round alone, which no other state is (the centre is never missing from
-        // working's frames, and idle's dot is the centre).
-        Role::Background => vec![RING[if working { (tick / 2 % 8) as usize } else { 0 }]],
         _ => vec![(1, 1)],
     };
     braille_pair(&dots)
@@ -222,9 +216,9 @@ fn cell_mark(role: crate::theme::Role, working: bool, tick: u64) -> String {
 /// wants    a diagonal /       failed   a diagonal \
 /// done     the full square    idle     the lower left dot
 /// asleep   the lower line
-/// idle, a task still running in the background
-///          one dot going round the four, a step a frame, clockwise from the upper left
 /// ```
+///
+/// Background work breathes as working does, as in [`cell_mark`].
 ///
 /// One glyph, so the font spaces every dot of it. No working frame is another state's
 /// picture.
@@ -236,20 +230,15 @@ fn one_cell_mark(role: crate::theme::Role, working: bool, tick: u64) -> String {
     const BR: u32 = 0x20;
     // One step every two ticks, as the grid's breath.
     const TURN: [u32; 4] = [TL | TR | BL, TL | TR | BR, TR | BR | BL, TL | BR | BL];
-    // The background dot's round, at the same pace. Its frame at the lower left is idle's
-    // picture, which only the ink tells apart: sky against grey.
-    const ORBIT: [u32; 4] = [TL, TR, BR, BL];
     let dots = match role {
-        Role::Working if working => TURN[(tick / 2 % 4) as usize],
-        Role::Working => TURN[0],
+        Role::Working | Role::Background if working => TURN[(tick / 2 % 4) as usize],
+        Role::Working | Role::Background => TURN[0],
         Role::Blocked => TR | BL,
         Role::Failed => TL | BR,
         Role::Done => TL | TR | BL | BR,
         Role::Sleeping => BL | BR,
         // Parked: the top bar, sleep's mirror, in the brand's quiet ink.
         Role::Saved => TL | TR,
-        Role::Background if working => ORBIT[(tick / 2 % 4) as usize],
-        Role::Background => ORBIT[0],
         _ => BL,
     };
     format!("{} ", char::from_u32(0x2800 + dots).unwrap_or(' '))
@@ -3050,24 +3039,20 @@ const SWEEP_TICKS: u64 = 25;
 /// What moves in the column, and so how fast the run loop has to step it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Motion {
-    /// Only the background dots going round: one frame is two of the working clock's ticks,
-    /// so the loop steps every other tick and every wake changes a cell.
-    Orbit,
     /// A working agent's spinner, breath and sweep, at the working clock.
     Spin,
 }
 
 /// Whether anything the column draws is moving, and what.
 ///
-/// A working agent whose row is on it spins. An idle agent with background work orbits, however
-/// long it has been idle (a row with work running is never stale), but only where the orbit is
-/// drawn: not in the folded strip (`strip`), which shows a still circle. A working agent
+/// A working agent whose row is on it spins, and so does an idle agent with background work,
+/// however long it has been idle (a row with work running is never stale). A working agent
 /// folded away under its space's rule draws no row, so it moves nothing and arms no timer;
 /// the keyboard's own agent always draws. The run loop asks this before it arms the next
 /// frame.
 /// ponytail: an agent scrolled out of the window still counts, a scroll-aware check
 /// would need the window's arithmetic twice.
-pub fn moves(c: &Column, strip: bool) -> Option<Motion> {
+pub fn moves(c: &Column) -> Option<Motion> {
     let drawn = |a: &AgentRow| {
         c.view == View::Priority
             || !c.shut.contains(&a.workspace)
@@ -3077,19 +3062,9 @@ pub fn moves(c: &Column, strip: bool) -> Option<Motion> {
         if !a.agent || !drawn(a) {
             return None;
         }
-        if spins(a) {
-            return Some(Motion::Spin);
-        }
-        (role_of(a) == crate::theme::Role::Background && !strip).then_some(Motion::Orbit)
+        (spins(a) || role_of(a) == crate::theme::Role::Background).then_some(Motion::Spin)
     };
-    let mut found = None;
-    for m in c.agents.iter().filter_map(motion) {
-        if m == Motion::Spin {
-            return Some(m);
-        }
-        found = Some(m);
-    }
-    found
+    c.agents.iter().find_map(motion)
 }
 
 /// The mark an agent's row opens with: its state dot, or, while it works and the
@@ -3121,7 +3096,7 @@ fn asleep_mark() -> String {
 /// The folded strip's one-cell mark: the spinner while it works and the column moves, the
 /// state dot otherwise. The strip is three columns wide, too narrow for the two-cell grid.
 fn strip_mark(c: &Column, agent: &AgentRow, role: crate::theme::Role) -> char {
-    if c.tick > 0 && spins(agent) {
+    if c.tick > 0 && (spins(agent) || role == crate::theme::Role::Background) {
         SPIN[(c.tick % SPIN.len() as u64) as usize]
     } else {
         dot_glyph(role)
@@ -7757,7 +7732,7 @@ mod tests {
     /// moves: its dot turns the spinner, in the working colour, while every calm row is
     /// byte for byte what it was. No state word is ever drawn.
     /// A row that carries the daemon's status is drawn by it alone: a turn waiting on its
-    /// sub-agents spins, a shell left running orbits with the idle, a task waiting on the owner
+    /// sub-agents spins, a shell left running breathes as working does, a task waiting on the owner
     /// wants him, and done is the daemon's finish, focused or not, until a look clears it.
     #[test]
     fn a_row_with_a_status_is_drawn_by_it() {
@@ -7878,7 +7853,6 @@ mod tests {
             cell_mark(Role::Blocked, false, 0),
             cell_mark(Role::Done, false, 0),
             cell_mark(Role::Failed, false, 0),
-            cell_mark(Role::Background, false, 0),
         ];
         for tick in 1..=64u64 {
             let mark = cell_mark(Role::Working, true, tick);
@@ -7900,7 +7874,6 @@ mod tests {
             Role::Blocked,
             Role::Done,
             Role::Failed,
-            Role::Background,
         ]
         .iter()
         .map(|&role| one_cell_mark(role, false, 0))
@@ -7927,75 +7900,25 @@ mod tests {
         );
     }
 
-    /// The background dot goes once round the ring in eight frames (four on one cell), a
-    /// frame every two ticks as working's breath, and no frame of it is another state's
-    /// picture: one dot, never the centre's (idle), never working's plus, never blocked's
-    /// ring. On one cell its lower left frame is idle's picture, and only the ink (sky
-    /// against grey) tells them apart there.
+    /// Work running in the background wears working's mark at every frame, on the grid, on
+    /// one cell and in plain characters (qass's pick, 2026-12-13): its row's line, not its
+    /// mark, says it is the background.
     #[test]
-    fn the_background_dot_orbits_and_is_never_another_states_picture() {
+    fn background_work_wears_the_working_mark() {
         use crate::theme::Role;
-        let grid: Vec<String> = (0..16u64)
-            .map(|t| cell_mark(Role::Background, true, t))
-            .collect();
-        let cells: std::collections::BTreeSet<&String> = grid.iter().collect();
-        assert_eq!(cells.len(), 8, "{grid:?}");
-        assert_eq!(grid[0], grid[1], "a frame lasts two ticks");
-        assert_ne!(grid[1], grid[2]);
-        assert_eq!(
-            cell_mark(Role::Background, true, 16),
-            grid[0],
-            "eight frames round"
-        );
-        assert_eq!(
-            cell_mark(Role::Background, false, 9),
-            grid[0],
-            "still it rests on the first"
-        );
-        let others: Vec<String> = [
-            Role::Idle,
-            Role::Sleeping,
-            Role::Blocked,
-            Role::Done,
-            Role::Failed,
-        ]
-        .iter()
-        .map(|&r| cell_mark(r, false, 0))
-        .collect();
         for tick in 0..=64u64 {
-            let orbit = cell_mark(Role::Background, true, tick);
-            assert!(!others.contains(&orbit), "tick {tick}: {orbit:?}");
-            for t in 0..=64u64 {
-                assert_ne!(
-                    orbit,
-                    cell_mark(Role::Working, true, t),
-                    "tick {tick} against working {t}"
+            for moving in [false, true] {
+                assert_eq!(
+                    cell_mark(Role::Background, moving, tick),
+                    cell_mark(Role::Working, moving, tick)
+                );
+                assert_eq!(
+                    one_cell_mark(Role::Background, moving, tick),
+                    one_cell_mark(Role::Working, moving, tick)
                 );
             }
         }
-
-        let one: Vec<String> = (0..8u64)
-            .map(|t| one_cell_mark(Role::Background, true, t))
-            .collect();
-        let cells: std::collections::BTreeSet<&String> = one.iter().collect();
-        assert_eq!(cells.len(), 4, "{one:?}");
-        let idle = one_cell_mark(Role::Idle, false, 0);
-        assert_eq!(
-            one.iter().filter(|m| **m == idle).count(),
-            2,
-            "the lower left frame only"
-        );
-        let others: Vec<String> = [Role::Sleeping, Role::Blocked, Role::Done, Role::Failed]
-            .iter()
-            .map(|&r| one_cell_mark(r, false, 0))
-            .collect();
-        for tick in 0..=16u64 {
-            let orbit = one_cell_mark(Role::Background, true, tick);
-            assert!(!others.contains(&orbit), "tick {tick}: {orbit:?}");
-            for t in 0..=16u64 {
-                assert_ne!(orbit, one_cell_mark(Role::Working, true, t));
-            }
-        }
+        assert_eq!(dot_glyph(Role::Background), dot_glyph(Role::Working));
     }
 
     /// A working ring never closes into the shape blocked wears: the two must read apart
@@ -8964,9 +8887,7 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(mark(7).1, Some(Role::Background));
-        assert!(mark(7).0.contains(BACKGROUND_DOT), "{:?}", mark(7).0);
         assert_eq!(mark(8).1, None);
-        assert!(!mark(8).0.contains(BACKGROUND_DOT));
 
         // The job ends: plain idle with its unseen entry still set, the finish it is.
         let mut ended = agents.clone();
@@ -9028,19 +8949,19 @@ mod tests {
             )
         };
         assert!(
-            moves(&c(&open, 1, View::Tree), false) == Some(Motion::Spin),
+            moves(&c(&open, 1, View::Tree)) == Some(Motion::Spin),
             "an open working agent moves"
         );
         assert!(
-            moves(&c(&folded, 1, View::Tree), false).is_none(),
+            moves(&c(&folded, 1, View::Tree)).is_none(),
             "a folded one moves nothing"
         );
         assert!(
-            moves(&c(&folded, 2, View::Tree), false) == Some(Motion::Spin),
+            moves(&c(&folded, 2, View::Tree)) == Some(Motion::Spin),
             "the keyboard's own always draws"
         );
         assert!(
-            moves(&c(&folded, 1, View::Priority), false) == Some(Motion::Spin),
+            moves(&c(&folded, 1, View::Priority)) == Some(Motion::Spin),
             "priority folds nothing"
         );
         let calm = vec![agent(1, 1, "claude", "idle")];
@@ -9057,18 +8978,15 @@ mod tests {
             WIDTH,
             &open,
         );
-        assert!(
-            moves(&still, false).is_none(),
-            "nothing working, nothing moving"
-        );
+        assert!(moves(&still).is_none(), "nothing working, nothing moving");
     }
 
-    /// The orbit asks for the loop only where it is drawn and seen: an idle agent with a job
-    /// running in an open space does, however long it has been idle (work running is never
-    /// stale), a folded space and the folded strip do not, the keyboard's own row does, and a
-    /// working agent beside it still takes the fast clock.
+    /// Background work breathes as working does, and asks for the loop only where it is drawn:
+    /// an idle agent with a job running in an open space does, however long it has been idle
+    /// (work running is never stale), in the folded strip too; a folded space does not, the
+    /// keyboard's own row does.
     #[test]
-    fn a_background_orbit_moves_the_column_only_where_it_is_seen() {
+    fn background_work_moves_the_column_only_where_it_is_seen() {
         let spaces = vec![space(1, "app"), space(2, "dub")];
         let busy = |terminal, workspace, age| {
             let mut a = agent_at(terminal, workspace, "claude", "idle", age);
@@ -9077,7 +8995,7 @@ mod tests {
         };
         let (seen, unseen) = (Seen::new(), Unseen::new());
         let (open, folded) = (Shut::new(), Shut::from([2]));
-        let motion = |agents: &[AgentRow], shut, focused, strip| {
+        let motion = |agents: &[AgentRow], shut, focused| {
             let mut c = column(
                 &spaces,
                 agents,
@@ -9092,31 +9010,26 @@ mod tests {
                 shut,
             );
             c.now_unix = NOW;
-            moves(&c, strip)
+            moves(&c)
         };
         let live = vec![busy(1, 1, 60)];
-        assert_eq!(motion(&live, &open, 9, false), Some(Motion::Orbit));
-        assert_eq!(
-            motion(&live, &open, 9, true),
-            None,
-            "the strip shows a still circle"
-        );
+        assert_eq!(motion(&live, &open, 9), Some(Motion::Spin));
         let hidden = vec![busy(2, 2, 60)];
         assert_eq!(
-            motion(&hidden, &folded, 9, false),
+            motion(&hidden, &folded, 9),
             None,
             "a folded space draws no row"
         );
         assert_eq!(
-            motion(&hidden, &folded, 2, false),
-            Some(Motion::Orbit),
+            motion(&hidden, &folded, 2),
+            Some(Motion::Spin),
             "the keyboard's row draws"
         );
         let stale = vec![busy(1, 1, ACTIVITY_STALE_SECS + 60)];
         assert_eq!(
-            motion(&stale, &open, 9, false),
-            Some(Motion::Orbit),
-            "work running is never stale, so the row keeps going round"
+            motion(&stale, &open, 9),
+            Some(Motion::Spin),
+            "work running is never stale, so the row keeps breathing"
         );
         // And it stays lit: a stale idle row without work dims, this one does not.
         let mut old_free = agent_at(2, 1, "claude", "idle", ACTIVITY_STALE_SECS + 60);
@@ -9131,9 +9044,9 @@ mod tests {
         assert_eq!(tree_row(&rows, 2).colour, Some(crate::theme::Role::Faint));
         let mut both = live.clone();
         both.push(agent(3, 1, "claude", "working"));
-        assert_eq!(motion(&both, &open, 9, false), Some(Motion::Spin));
+        assert_eq!(motion(&both, &open, 9), Some(Motion::Spin));
         let free = vec![agent(1, 1, "claude", "idle")];
-        assert_eq!(motion(&free, &open, 9, false), None);
+        assert_eq!(motion(&free, &open, 9), None);
     }
 
     /// Past frame zero a working agent's activity carries the band and a waiting one's
