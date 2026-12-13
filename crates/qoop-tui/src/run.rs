@@ -29881,6 +29881,7 @@ mod tests {
             option: None,
             task: None,
             item: None,
+            space: None,
             body: AskCard {
                 handle: handle.to_string(),
                 urgency: "later".to_string(),

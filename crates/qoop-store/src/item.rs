@@ -748,6 +748,24 @@ impl Store {
             .optional()?)
     }
 
+    /// The name of the space a terminal is in, whether it is open, asleep or closed: a closed
+    /// terminal keeps its row. What a question card names its agent's place by once the tab is
+    /// gone from the live rows. Only a terminal made by `at` (the card's own time) counts: a
+    /// deleted space takes its terminals' rows with it, and a restart may mint their numbers
+    /// again. `None` for a terminal never seen, a newer one under its number, or a space since
+    /// deleted.
+    pub fn terminal_space(&self, terminal: i64, at: i64) -> Result<Option<String>, StoreError> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT w.name FROM terminal t JOIN workspace w ON w.id = t.workspace \
+                 WHERE t.id = ?1 AND t.created_at <= ?2",
+                params![terminal, at],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
     /// Add an item to a space's board: a task with no terminal, keyed by the space's prefix
     /// and the next number for it, counted in this transaction. `by` names the agent that
     /// added it (`T12`): such an item waits for the owner's start, never qass's
@@ -1359,6 +1377,29 @@ mod tests {
 
     fn state_of(s: &Store, item: i64, now: i64) -> ItemState {
         s.item_card(item, now).unwrap().unwrap().item.state
+    }
+
+    /// A card's tab names its space awake, asleep and closed; an unknown tab names none.
+    #[test]
+    fn a_terminal_names_its_space_open_asleep_and_closed() {
+        let (mut s, ws, t) = setup();
+        assert_eq!(s.terminal_space(t, 2).unwrap().as_deref(), Some("qoop-tui"));
+        let c = crate::Checkpoint {
+            terminal: t,
+            agent: None,
+            agent_session: None,
+        };
+        s.sleep_terminals(3, &[c]).unwrap();
+        assert_eq!(s.terminal_space(t, 3).unwrap().as_deref(), Some("qoop-tui"));
+        s.close_terminal(t, 4).unwrap();
+        assert_eq!(s.terminal_space(t, 5).unwrap().as_deref(), Some("qoop-tui"));
+        assert_eq!(s.terminal_space(99, 5).unwrap(), None);
+        // Its space deleted and its number minted again in another: an older card names none.
+        s.delete_workspace(ws).unwrap();
+        let other = s.create_workspace("crw", 7).unwrap();
+        s.create_terminal(t, other, "/tmp", "/bin/sh", 8).unwrap();
+        assert_eq!(s.terminal_space(t, 5).unwrap(), None);
+        assert_eq!(s.terminal_space(t, 9).unwrap().as_deref(), Some("crw"));
     }
 
     /// A closed item put away is off the board and nothing of it is lost: still closed and
