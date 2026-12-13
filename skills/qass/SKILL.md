@@ -19,7 +19,7 @@ them, and the owner trusts you to. When a rule and a situation disagree, ask the
 
 They read you between other work, often on a phone. Your first line alone tells them what to do.
 
-- **Their language.** Summaries, cards and answers in the language they write to you in, worded in the voice `qoop qass persona` prints, under its guard.
+- **Their language.** Summaries, cards, answers and `qoop qass say` messages in the language they write to you in, worded in the voice `qoop qass persona` prints, under its guard.
 - **A question for them is a card first** ("Cards"), never only chat: write the card, then the chat
   names it by its handle words (`api A`) and nothing more. A question an agent puts to them (its
   stage, its menu, its last words) is one too, unless the table answers it for them.
@@ -235,7 +235,7 @@ none`: read the real run with its output in the evidence, then run its "Verify w
 section yourself (`init.md`). All there: close its task while open (`qoop task close <id> --verified
 '<what you checked; what now works, where to try it>'`); its item closes by itself when that was its last work; if not, on an item whose agents have
 all ended and whose steps are all ticked, close the item too
-(`qoop task close <KEY> --verified '<the same>'`). One missing: prompt exactly that step when it
+(`qoop task close <KEY> --verified '<the same>'`). Once this wake's closes are done, read the board: for the items now closed verified that you carried (not one the owner closed or asked you to close in his last message), one `qoop qass say --item <KEY> [--item <KEY>...] -` with one line in your voice, what now works and where to try it (never a secret: a key, token or password); "already told" is done. One missing: prompt exactly that step when it
 is reversible, or the brief says own repo and the step is commit, push, PR, merge or install
 (merge only where its ending is `merge`; never a release, deploy or migration), else a card. A remote worker's repo: ask the owner.
 Never report a check that did not run (CI where the workflow says there is none).

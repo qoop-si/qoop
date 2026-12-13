@@ -176,8 +176,13 @@ pub fn remote_of(agent: &str) -> Option<&str> {
 /// Whether the caller holds a terminal's token that is in qass's own space: the only one
 /// that may write a card.
 fn qass_speaks(agents: &AgentRegistry, caller: &Caller) -> Result<(), String> {
+    qass_writes(agents, caller, "a card")
+}
+
+/// [`qass_speaks`], naming what is written (`a card`, `a message`) in its refusals.
+fn qass_writes(agents: &AgentRegistry, caller: &Caller, what: &str) -> Result<(), String> {
     let (Some(terminal), Some(token)) = (caller.terminal, caller.token.as_deref()) else {
-        return Err("a card is written from qass's own terminal".into());
+        return Err(format!("{what} is written from qass's own terminal"));
     };
     if !crate::tasks::admitted(agents, terminal, token) {
         return Err(format!(
@@ -185,7 +190,7 @@ fn qass_speaks(agents: &AgentRegistry, caller: &Caller) -> Result<(), String> {
         ));
     }
     if caller.space.as_deref() != Some(QASS_SPACE) {
-        return Err("a card is written from qass's own space".into());
+        return Err(format!("{what} is written from qass's own space"));
     }
     Ok(())
 }
@@ -1257,7 +1262,7 @@ pub(crate) async fn write(
         | AskOp::Close { card, .. }
         | AskOp::Dismiss { card }
         | AskOp::Answer { card, .. } => card.clone(),
-        AskOp::Ask { .. } => String::new(),
+        AskOp::Ask { .. } | AskOp::Say { .. } => String::new(),
     };
     let result = match action {
         AskOp::Add {
@@ -1309,6 +1314,60 @@ pub(crate) async fn write(
                 Ok(result) => result,
                 Err(reason) => return failed(id, reason),
             }
+        }
+        AskOp::Say { items, text } => {
+            if let Err(reason) = qass_writes(agents, &caller, "a message") {
+                return failed(id, reason);
+            }
+            if items.is_empty() {
+                return failed(id, "name the board items it is about: --item <KEY>");
+            }
+            let at = now();
+            let (terminal, space) = (caller.terminal.unwrap_or_default(), caller.space.clone());
+            let tell = connections.clone();
+            // Sent from inside the write, once it is committed: a write that outlives the store's
+            // deadline still reaches the phone, and nothing is said that was not kept.
+            let said = store
+                .run(move |s| {
+                    let said = s.say_items(&items, &text, at)?;
+                    if let Ok(said) = &said {
+                        tell.qass_said(crate::control::EventMessage::QassSaid {
+                            id: said.id,
+                            at,
+                            text: said.text.clone(),
+                            items: said
+                                .items
+                                .iter()
+                                .map(|t| crate::control::SaidItem {
+                                    key: t.key.clone(),
+                                    title: t.title.clone(),
+                                    space: t.space.clone(),
+                                })
+                                .collect(),
+                            terminal,
+                            space,
+                        });
+                    }
+                    Ok(said)
+                })
+                .await;
+            return match said {
+                Ok(Ok(_)) => {
+                    agents.tasks_changed();
+                    ControlResponse::AskWritten {
+                        id,
+                        card: named,
+                        result: AskResult::Said,
+                    }
+                }
+                Ok(Err(reason)) => failed(id, reason),
+                // The write may still land, and its message with it.
+                Err(HandleError::Timeout) => failed(
+                    id,
+                    "qoop did not confirm in time; the message may still go out",
+                ),
+                Err(e) => failed(id, why(e)),
+            };
         }
         AskOp::Ask {
             asks,
@@ -3737,6 +3796,119 @@ mod tests {
         };
         assert!(rest("idle").at_rest() && rest("done").at_rest());
         assert!(!rest("failed").at_rest() && !rest("starting").at_rest());
+    }
+
+    /// qass tells the owner an item is done: refused from any terminal but qass's own, refused
+    /// for an item not closed verified, sent once whole (`QassSaid`) for one that is, and
+    /// refused the second time for the same close.
+    #[tokio::test]
+    async fn qass_says_once_from_its_own_terminal() {
+        let agents = Arc::new(AgentRegistry::new().expect("registry"));
+        let connections = Arc::new(ConnectionRegistry::default());
+        let terminals = Arc::new(TerminalRegistry::default());
+        let s = qoop_store::Store::in_memory().expect("store");
+        let ws = s.create_workspace("crw", 1).unwrap();
+        s.create_workspace(QASS_SPACE, 2).unwrap();
+        let (item, key) = s.add_item(ws, "crw alarms", "", None, 10).unwrap();
+        let store = StoreHandle::new(s);
+        let token = crate::agents::mint_token(9);
+        agents.register(
+            9,
+            qoop_domain::TerminalId::new("9".to_string()),
+            token.clone(),
+        );
+        let qass = |space: &str| Caller {
+            terminal: Some(9),
+            token: Some(token.as_str().to_string()),
+            space: Some(space.to_string()),
+        };
+        let say = || AskOp::Say {
+            items: vec![key.clone()],
+            text: "Boss, crw alarms are done; try `crw --help`.".into(),
+        };
+        let mut heard = connections.subscribe_qass_said();
+        let ask = |caller: Caller, op: AskOp| {
+            let (terminals, agents, connections, store) = (
+                terminals.clone(),
+                agents.clone(),
+                connections.clone(),
+                store.clone(),
+            );
+            async move {
+                write(
+                    "1".into(),
+                    caller,
+                    None,
+                    op,
+                    &terminals,
+                    &agents,
+                    &connections,
+                    &store,
+                )
+                .await
+            }
+        };
+        let refused = |said: &ControlResponse, why: &str| matches!(said, ControlResponse::Failed { reason, .. } if reason.contains(why));
+        let said = ask(qass("work"), say()).await;
+        assert!(
+            refused(&said, "a message is written from qass's own space"),
+            "{said:?}"
+        );
+        let tokenless = Caller {
+            terminal: Some(9),
+            token: None,
+            space: Some(QASS_SPACE.into()),
+        };
+        let said = ask(tokenless, say()).await;
+        assert!(
+            refused(&said, "a message is written from qass's own terminal"),
+            "{said:?}"
+        );
+        let other = Caller {
+            terminal: Some(4),
+            token: Some(token.as_str().to_string()),
+            space: Some(QASS_SPACE.into()),
+        };
+        assert!(refused(&ask(other, say()).await, "was refused"));
+        let said = ask(qass(QASS_SPACE), say()).await;
+        assert!(refused(&said, "is not closed verified"), "{said:?}");
+        store
+            .run(move |s| {
+                s.start_item(item, 20)?;
+                s.close_task(item, qoop_store::task::Outcome::Verified, "works", 30)
+                    .map(|_| ())
+            })
+            .await
+            .unwrap();
+        let said = ask(qass(QASS_SPACE), say()).await;
+        assert!(
+            matches!(
+                said,
+                ControlResponse::AskWritten {
+                    result: AskResult::Said,
+                    ..
+                }
+            ),
+            "{said:?}"
+        );
+        match heard.try_recv().expect("the message went out") {
+            crate::control::EventMessage::QassSaid {
+                text,
+                items,
+                terminal,
+                space,
+                ..
+            } => {
+                assert!(text.starts_with("Boss, crw alarms are done"));
+                assert_eq!(items[0].title, "crw alarms");
+                assert_eq!(items[0].space.as_deref(), Some("crw"));
+                assert_eq!((terminal, space.as_deref()), (9, Some(QASS_SPACE)));
+            }
+            other => panic!("{other:?}"),
+        }
+        let said = ask(qass(QASS_SPACE), say()).await;
+        assert!(refused(&said, "already told"), "{said:?}");
+        assert!(heard.try_recv().is_err(), "nothing said twice");
     }
 
     /// A terminal 7 on a Mac with qass, its task opened as an edit opens one (the owner's cut

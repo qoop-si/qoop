@@ -12635,6 +12635,8 @@ where
                             Incoming::Event(EventMessage::TasksChanged) => state.board.stale = true,
                             // A result shown: nothing the index draws.
                             Incoming::Event(EventMessage::ShowsChanged) => {}
+                            // qass's message to the owner's phone: the bridge pushes it, nothing here draws it.
+                            Incoming::Event(EventMessage::QassSaid { .. }) => {}
                             // The machine started or stopped running out of something: read again.
                             Incoming::Event(EventMessage::PressureChanged) => state.pressure.stale(),
                             // The schedules' list is read again; the panel is what draws it.

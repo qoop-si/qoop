@@ -26,7 +26,7 @@ use std::path::Path;
 
 pub use ask::{Added, AskError, AskRow};
 pub use history::History;
-pub use item::{ItemAgent, ItemCard, ItemRow, ItemState, StepRow};
+pub use item::{ItemAgent, ItemCard, ItemRow, ItemState, Said, SaidItem, StepRow};
 use rusqlite::{Connection, OptionalExtension, params};
 pub use schedule::{ScheduleError, ScheduleRow, ScheduleRunRow, Trigger};
 pub use show::ShowRow;

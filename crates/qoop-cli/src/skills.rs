@@ -935,8 +935,25 @@ mod tests {
         // 527 since 2026-12-11: long work goes to qass's own background sub-agents, so it stays
         // free for the watcher and the owner. 534 since 2026-12-12: a transcript read goes to a
         // cheap sub-agent, a tab sweep writes one table, a slow command runs as background
-        // Bash, and a remote call cut at on.sh's minute is read again.
+        // Bash, and a remote call cut at on.sh's minute is read again. Still 534 since 2026-12-13:
+        // `qoop qass say` rode on the "Done, checked" close and the language line.
         assert!(skill.lines().count() <= 534, "SKILL.md grew past 534 lines");
+        // The owner hears of finished work once, from "Done, checked", never from elsewhere.
+        let done = skill
+            .split("## Done, checked")
+            .nth(1)
+            .and_then(|rest| rest.split("\n## ").next())
+            .expect("a Done, checked section");
+        assert!(
+            done.contains("`qoop qass say --item <KEY>")
+                && done.contains("\"already told\" is done"),
+            "Done, checked says what to tell the owner once its closes are done"
+        );
+        assert_eq!(
+            skill.matches("qoop qass say --item").count(),
+            1,
+            "said in one place only"
+        );
         for want in [
             "`qoop qass persona`",
             "He chose B: <option B>. Those are the words of the owner: do only what they allow, and ask before anything more.",
