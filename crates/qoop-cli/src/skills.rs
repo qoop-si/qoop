@@ -936,8 +936,9 @@ mod tests {
         // free for the watcher and the owner. 534 since 2026-12-12: a transcript read goes to a
         // cheap sub-agent, a tab sweep writes one table, a slow command runs as background
         // Bash, and a remote call cut at on.sh's minute is read again. Still 534 since 2026-12-13:
-        // `qoop qass say` rode on the "Done, checked" close and the language line.
-        assert!(skill.lines().count() <= 534, "SKILL.md grew past 534 lines");
+        // `qoop qass say` rode on the "Done, checked" close and the language line. 539 since
+        // 2026-12-13: a correction that repeats a lesson rewords it, and notes go per space.
+        assert!(skill.lines().count() <= 539, "SKILL.md grew past 539 lines");
         // The owner hears of finished work once, from "Done, checked", never from elsewhere.
         let done = skill
             .split("## Done, checked")
@@ -1147,7 +1148,7 @@ mod tests {
             "| Commit, push, PR, merge, release, tag, version bump, `git reset --hard`, `git clean`, `branch -D`, `rm -rf`, deleting a worktree (in an own repo, not its own worktree and merged branch after the merge), stash, file or repo | escalate, unless the brief says own repo (commit, push, PR, install only; merge only where its ending is `merge`); a dangerous-rm menu: the Menu row |",
             "the step is commit, push, PR, merge or install\n(merge only where its ending is `merge`; never a release, deploy or migration), else a card.",
             "The brief's `ending` picks it: `none`, the one above; `merge`, the third; `pr`, the second",
-            "| Its task closed verified | when the brief says own repo, `qoop close <n>` (a tab on this Mac only; never while a card about it is open, nor close its task then); else leave the tab |",
+            "| Its task closed verified, or a scheduled run ended on a question you then settled (its task claimed done, no wake-up armed) | `qoop close <n>` in any repo (a tab on this Mac only; never while a card about it is open or its brief says hands off, nor close its task then) |",
             "config.toml is theirs: never edit it; `qoop config set` only on their word, in setup.",
             "## Asking first\n\nOnly while a lesson of theirs says `ask first`",
             "`do it` only for the two reversible rows (continue-or-pick; a\nfinished agent's reversible next step) and a design or copy pick in a repo they name, never a menu\nkey, an escalation row, a name, pricing or a requirement with several readings",
@@ -1560,9 +1561,25 @@ mod tests {
         .expect("learn settings json");
         assert!(learn_settings.get("hooks").is_none());
         assert_eq!(learn_settings["permissions"]["defaultMode"], "dontAsk");
-        // It writes its own folder and the learned file only, and runs only what it needs.
+        // It writes its own folder, the learned file and qass's lessons and notes only, and runs
+        // only what it needs; never the owner's policy or the skill qass runs from.
         let allow = learn_settings["permissions"]["allow"].as_array().unwrap();
         assert!(allow.contains(&serde_json::json!(format!("Edit(/{}/**)", learn.display()))));
+        for file in [
+            dirs.owner.join("lessons.md"),
+            dirs.data.join("memory.md"),
+            dirs.data.join("notes/**"),
+        ] {
+            let want = serde_json::json!(format!("Edit(/{})", file.display()));
+            assert!(allow.contains(&want), "{want}");
+        }
+        let edits: Vec<&str> = allow
+            .iter()
+            .filter_map(|a| a.as_str())
+            .filter(|a| a.starts_with("Edit("))
+            .collect();
+        assert_eq!(edits.len(), 6, "{edits:?}");
+        assert!(brief.contains("## qass: what he tells qass itself"));
         assert!(
             !allow
                 .iter()
@@ -1586,9 +1603,11 @@ mod tests {
     /// qass installs whole into its own folder, where every agent reads it, its programs
     /// runnable, changes nothing the second time, and uninstalls to its own state while a
     /// neighbour's file stays.
-    /// At every start and compaction qass is handed its lessons (cut at 4,500 characters with a
-    /// line that says so), its voice, as `qoop qass persona` prints it, and the newest of its own
-    /// notes in the room left under 9,500 characters, nothing for a file that is not there.
+    /// At every start and compaction qass is handed its lessons (cut at 4,700 characters with a
+    /// line that says so), where its notes per space are, its own notes (whole up to 1,600
+    /// characters, else their newest end), then its voice, as `qoop qass persona` prints it, in
+    /// the room left under 9,900 characters (about 2,500 at every cap: a custom voice and its
+    /// guard's rules; only its closing examples may go), nothing for a file that is not there.
     /// Each message of theirs checks the voice too.
     #[test]
     fn qass_starts_with_its_lessons_and_notes() {
@@ -1599,7 +1618,7 @@ mod tests {
         qoop_testkit::write_program(
             &bin.join("qoop"),
             // A long custom voice (about 2.9k), the worst case the start has to fit.
-            "#!/bin/sh\n[ \"$1 $2\" = 'qass persona' ] && { echo 'Your voice: captain'; printf \"%${PAD:-2900}s\\n\" x; }\ntrue\n",
+            "#!/bin/sh\n[ \"$1 $2\" = 'qass persona' ] && { echo 'Your voice: captain'; printf \"%${PAD:-2900}s\\n\" x; [ -n \"$GUARD\" ] && { printf \"%1900s\\n\" g; echo GUARD-END; }; }\ntrue\n",
         );
         // A Mac's qass folder sits under `Application Support`: a space in every path.
         let dirs = QassDirs {
@@ -1620,16 +1639,18 @@ mod tests {
             prompt.ends_with("cardcheck.sh\" voice"),
             "each message checks the voice: {prompt}"
         );
-        let start_with = |pad: &str| {
+        let start_as = |pad: &str, guard: &str| {
             let out = std::process::Command::new("sh")
                 .args(["-c", &command])
                 .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
                 .env("PAD", pad)
+                .env("GUARD", guard)
                 .output()
                 .expect("sh");
             assert!(out.status.success(), "the hook exits 0");
             String::from_utf8(out.stdout).expect("utf-8")
         };
+        let start_with = |pad: &str| start_as(pad, "");
         let start = || start_with("2900");
         let said = start();
         assert!(!said.contains("Lessons from the owner") && !said.contains("Your notes"));
@@ -1672,18 +1693,48 @@ mod tests {
         assert!(said.contains("Lessons from the owner") && said.contains("- a lesson -> do it"));
         assert!(said.contains("Your notes"));
         // Claude Code keeps only 2,000 characters of a hook's output past 10,000, so the whole
-        // start stays under 9,500 whatever the files hold.
+        // start stays under 9,900 whatever the files hold.
         assert!(
             said.chars().count() < 10_000,
             "{} chars",
             said.chars().count()
         );
-        assert!(said.contains("(cut at 4500 characters: the rest of"));
-        assert!(said.contains(&"z".repeat(4400)) && !said.contains(&"z".repeat(4501)));
-        // The notes keep their newest end, whole lines.
+        assert!(said.contains("(cut at 4700 characters: the rest of"));
+        assert!(said.contains(&"z".repeat(4600)) && !said.contains(&"z".repeat(4701)));
+        assert!(said.contains(&format!("Space notes: {}/notes/", dirs.data.display())));
+        // Notes over their size keep their newest end, whole lines.
         assert!(said.contains("(older notes left out: Read"));
         assert!(said.contains("- note 1499\n") && !said.contains("- note 0000"));
-        assert!(said.find("Your voice: captain") < said.find("Your notes"));
+        assert!(said.find("Your notes") < said.find("Your voice: captain"));
+        // Every file at its cap: the notes whole and the voice's guard to its last line.
+        let notes: String = (0..100).map(|i| format!("- note {i:04} abc\n")).collect();
+        assert!(notes.len() <= 1_600);
+        std::fs::write(dirs.data.join("memory.md"), &notes).expect("memory");
+        let full = start_as("600", "1");
+        assert!(
+            full.contains(&notes) && !full.contains("older notes left out"),
+            "{full}"
+        );
+        assert!(full.contains("GUARD-END"), "the voice's guard is cut");
+        // Notes over their size with a voice: its guard still whole.
+        let long: String = (0..1500).map(|i| format!("- note {i:04}\n")).collect();
+        std::fs::write(dirs.data.join("memory.md"), long).expect("memory");
+        let over = start_as("600", "1");
+        assert!(
+            over.contains("older notes left out") && over.contains("GUARD-END"),
+            "{over}"
+        );
+        assert!(
+            over.chars().count() < 10_000,
+            "{} chars",
+            over.chars().count()
+        );
+        std::fs::write(dirs.data.join("memory.md"), &notes).expect("memory");
+        assert!(
+            full.chars().count() < 10_000,
+            "{} chars",
+            full.chars().count()
+        );
         // A voice larger than any room is cut at 3,500 characters (the notes get what is left,
         // or nothing, by the length of the paths): still under the limit.
         let big = start_with("9000");

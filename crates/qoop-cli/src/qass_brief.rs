@@ -1,9 +1,10 @@
 //! `qoop qass brief <n>`: what qass must know before it writes to one agent, worked out here
 //! so the model does no arithmetic. Facts only, never a gate: times, counts and the record's
 //! own words where they are short (the newest evidence line, cut to 80 characters); never a
-//! screen's or a transcript's text. At most 200 words, cut here.
+//! screen's or a transcript's text. At most 200 words, cut here. After them, qass's own notes
+//! on the agent's space (`notes/<space>.md` in its folder), whole lines up to 1,500 characters.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use qoop_history::{BaseDirs, Message, Role};
 use qoop_runtime::paths;
@@ -89,6 +90,56 @@ struct Facts {
     now: i64,
     /// Seconds east of UTC, for a clock time he reads.
     offset: i64,
+    /// qass's notes on the agent's space: their file, and its text when it exists.
+    notes: Option<(PathBuf, Option<String>)>,
+}
+
+/// A space's notes come at most this long, in whole lines.
+const NOTES_CHARS: usize = 1_500;
+
+/// The file name a space's notes go under: lowercase, every run of anything but letters and
+/// digits one dash, none at the ends; `None` when nothing is left.
+fn notes_slug(space: &str) -> Option<String> {
+    // A lowercased capital can bring a combining mark (`İ` is `i` and U+0307): dropped, not a dash.
+    let lower: String = space
+        .to_lowercase()
+        .chars()
+        .filter(|c| !('\u{300}'..='\u{36f}').contains(c))
+        .collect();
+    let slug = lower
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join("-");
+    (!slug.is_empty()).then_some(slug)
+}
+
+/// qass's notes on `space` in its folder: the file, and its text when there is one.
+fn read_notes(qass: &Path, space: &str) -> Option<(PathBuf, Option<String>)> {
+    let path = qass
+        .join("notes")
+        .join(format!("{}.md", notes_slug(space)?));
+    let text = std::fs::read_to_string(&path).ok();
+    Some((path, text))
+}
+
+/// The notes block: the path, then whole lines up to [`NOTES_CHARS`], then where the rest is.
+fn notes_lines(space: &str, path: &Path, text: Option<&str>) -> Vec<String> {
+    let path = path.display();
+    let Some(text) = text else {
+        return vec![format!("notes ({space}): none yet, {path}")];
+    };
+    let mut out = vec![format!("notes ({space}): {path}")];
+    let mut used = 0;
+    for line in text.lines().filter(|l| !l.trim().is_empty()) {
+        used += line.chars().count() + 1;
+        if used > NOTES_CHARS {
+            out.push(format!("rest: Read {path}"));
+            return out;
+        }
+        out.push(line.to_string());
+    }
+    out
 }
 
 /// The newest message the owner typed, in seconds: not a notification, and not one that
@@ -447,7 +498,13 @@ fn compose(f: &Facts) -> (Vec<String>, serde_json::Value) {
         last += &format!(". Not now: {}", not_now.join(", "));
     }
     lines.push(last);
-    let lines = cap(lines, WORDS);
+    let mut lines = cap(lines, WORDS);
+    // His and qass's notes on this space, after the verdict and outside its 200 words.
+    let notes = f.notes.as_ref().map(|(path, text)| {
+        let block = notes_lines(&f.space, path, text.as_deref());
+        lines.extend(block.iter().cloned());
+        serde_json::json!({"path": path, "lines": block})
+    });
 
     let json = serde_json::json!({
         "terminal": f.terminal,
@@ -474,6 +531,7 @@ fn compose(f: &Facts) -> (Vec<String>, serde_json::Value) {
         "person_until": f.person.flatten(),
         "person_known": f.person.is_some(),
         "last_typed_by": typed_by.as_ref().map_or("unknown", |(by, _)| typed_by_key(by)),
+        "notes": notes,
     });
     (lines, json)
 }
@@ -691,10 +749,10 @@ fn gather(n: u32) -> std::io::Result<Facts> {
             })
         })
     });
+    let space = space_of(&row["workspace"]).unwrap_or_default();
     Ok(Facts {
         terminal: n,
         name,
-        space: space_of(&row["workspace"]).unwrap_or_default(),
         state: row["state"].as_str().unwrap_or("unknown").to_string(),
         state_since: row["last_active_at_unix"].as_i64(),
         generation: row["generation"].as_u64(),
@@ -703,6 +761,8 @@ fn gather(n: u32) -> std::io::Result<Facts> {
         qass: qass_row
             .and_then(|r| r["terminal"].as_u64())
             .and_then(|t| u32::try_from(t).ok()),
+        notes: folder.as_deref().and_then(|f| read_notes(f, &space)),
+        space,
         log: folder
             .and_then(|f| std::fs::read_to_string(f.join(PROMPTED_LOG)).ok())
             .map(|t| parse_log(&t))
@@ -1295,5 +1355,72 @@ mod tests {
         assert!(brief(&f).contains("last typed: by qass 15 min ago"));
         f.log = Vec::new();
         assert!(brief(&f).contains("last typed: by him 15 min ago"));
+    }
+
+    /// The space's notes come after the verdict, outside the 200 words, cut at whole lines.
+    #[test]
+    fn a_space_s_notes_follow_the_verdict_cut_at_whole_lines() {
+        let mut f = facts();
+        let path = std::path::PathBuf::from("/q/notes/qoop.md");
+        let text: String = (0..100)
+            .map(|i| format!("- note {i:03} ışık über (2026-12-13, owner)\n"))
+            .collect();
+        f.notes = Some((path.clone(), Some(text)));
+        let (lines, json) = compose(&f);
+        let verdict = lines.iter().position(|l| l.starts_with("Allowed now"));
+        let head = lines
+            .iter()
+            .position(|l| l == "notes (qoop): /q/notes/qoop.md");
+        assert!(verdict < head && verdict.is_some(), "{lines:?}");
+        let facts_part = lines[..=verdict.unwrap()].join(" ");
+        assert!(words(&facts_part) <= WORDS);
+        let notes = lines[head.unwrap() + 1..].join("\n");
+        assert!(notes.contains("- note 000 ışık über"), "{notes}");
+        // Cut by characters, not bytes: 36 lines fit by characters, 33 by bytes.
+        assert!(notes.contains("- note 035"), "{notes}");
+        assert!(notes.chars().count() <= 1_600, "{}", notes.chars().count());
+        assert!(notes.ends_with("rest: Read /q/notes/qoop.md"), "{notes}");
+        assert!(!notes.contains("- note 099"));
+        assert!(
+            lines
+                .iter()
+                .all(|l| !l.starts_with("- note") || l.ends_with("owner)"))
+        );
+        assert_eq!(json["notes"]["path"], "/q/notes/qoop.md");
+        assert_eq!(
+            json["notes"]["lines"].as_array().map(Vec::len),
+            Some(lines.len() - head.unwrap())
+        );
+        // Short notes come whole, with no `rest` line.
+        f.notes = Some((path.clone(), Some("- one fact (12-13, owner)\n".into())));
+        let out = brief(&f);
+        assert!(out.ends_with("notes (qoop): /q/notes/qoop.md\n- one fact (12-13, owner)"));
+        // No file yet: the path to write, so qass keeps one file per space.
+        f.notes = Some((path, None));
+        assert!(brief(&f).ends_with("notes (qoop): none yet, /q/notes/qoop.md"));
+        // No space: no notes line.
+        f.notes = None;
+        assert!(!brief(&f).contains("notes ("));
+    }
+
+    /// One file per space, whatever its name: lowercase, anything but letters and digits a dash.
+    #[test]
+    fn a_space_s_notes_file_is_its_slug() {
+        let dir = tempfile::tempdir().expect("dir");
+        assert_eq!(notes_slug("XHeron").as_deref(), Some("xheron"));
+        assert_eq!(notes_slug(" My space/../x ").as_deref(), Some("my-space-x"));
+        assert_eq!(notes_slug("a b").as_deref(), notes_slug("a-b").as_deref());
+        assert_eq!(notes_slug("Çalışma").as_deref(), Some("çalışma"));
+        assert_eq!(notes_slug("İş").as_deref(), Some("iş"));
+        assert_eq!(notes_slug(""), None);
+        assert_eq!(notes_slug("../"), None);
+        std::fs::create_dir_all(dir.path().join("notes")).expect("notes");
+        std::fs::write(dir.path().join("notes/xheron.md"), "- a (12-13, owner)\n").expect("w");
+        let (path, text) = read_notes(dir.path(), "XHeron").expect("notes");
+        assert_eq!(path, dir.path().join("notes/xheron.md"));
+        assert_eq!(text.as_deref(), Some("- a (12-13, owner)\n"));
+        let (path, text) = read_notes(dir.path(), "crw").expect("path");
+        assert_eq!((path, text), (dir.path().join("notes/crw.md"), None));
+        assert!(read_notes(dir.path(), "").is_none());
     }
 }
