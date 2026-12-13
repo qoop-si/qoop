@@ -14067,15 +14067,18 @@ async fn terminal_task(
                         }
                         // Counted from the live screen here, where it is read whether or
                         // not anyone watches: the published copy goes stale unwatched.
-                        // Each program lists its sub-agents its own way: Claude in a panel
-                        // under its footer, opencode as a count in it, beside its shells.
-                        let (subagents, tasks) = if program == "opencode" {
-                            crate::idle::running_opencode_work(&screen)
-                        } else {
-                            (
+                        // Each program lists its background work its own way: Claude in a
+                        // panel under its footer and counts in it, opencode as counts in its
+                        // footer, Codex and Gemini as a line of their own (their sub-agents
+                        // come from the hooks).
+                        let (subagents, tasks) = match program.as_str() {
+                            "opencode" => crate::idle::running_opencode_work(&screen),
+                            "codex" => (0, crate::idle::running_codex_terminals(&screen)),
+                            "gemini" => (0, crate::idle::running_gemini_processes(&screen)),
+                            _ => (
                                 crate::idle::running_background_agents(&screen),
                                 crate::idle::running_background_tasks(&screen),
-                            )
+                            ),
                         };
                         agents.note_background(stream, subagents, tasks);
                         let osc = qoop_detect::OscContext {

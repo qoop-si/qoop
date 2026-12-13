@@ -419,6 +419,43 @@ pub fn running_opencode_work(screen: &[String]) -> (usize, usize) {
     (agents, tasks)
 }
 
+/// How many background terminals Codex says it is running in this tab: the row
+/// `1 background terminal running · /ps to view · /stop to close`, its own above the composer
+/// once the turn is over, the tail of the status row in a turn. Measured on codex 0.167.0.
+/// Pure, so the measured screens are its tests.
+pub fn running_codex_terminals(screen: &[String]) -> usize {
+    last_count(screen, |kind| {
+        matches!(
+            kind,
+            "background terminal running" | "background terminals running"
+        )
+    })
+}
+
+/// How many background shells Gemini CLI says it is running in this tab: the context summary
+/// row above the input box ends `· 2 Background processes`. From the source of 0.63.0 and
+/// 0.73.0 (`ContextSummaryDisplay.tsx`), not yet measured on a screen.
+pub fn running_gemini_processes(screen: &[String]) -> usize {
+    last_count(screen, |kind| {
+        matches!(kind, "Background process" | "Background processes")
+    })
+}
+
+/// The count of the lowest row holding a ` · ` segment `N <kind>` that `kind` takes: the
+/// agent's own line sits under any answer that quotes it.
+fn last_count(screen: &[String], kind: impl Fn(&str) -> bool) -> usize {
+    screen
+        .iter()
+        .rev()
+        .find_map(|row| {
+            row.split(" · ").find_map(|segment| {
+                let (count, rest) = segment.trim().split_once(' ')?;
+                kind(rest).then(|| count.parse::<usize>().ok()).flatten()
+            })
+        })
+        .unwrap_or(0)
+}
+
 /// How many background shells, monitors and MCP tasks Claude Code says it is running in this
 /// tab, its sub-agents' own included.
 ///
@@ -1141,6 +1178,49 @@ mod tests {
         assert_eq!(running_opencode_work(&scripts), (2, 1));
         let idle = screen(&["  /p/work   17.2K (9%)  ctrl+p commands"]);
         assert_eq!(running_opencode_work(&idle), (0, 0));
+    }
+    #[test]
+    fn codexs_background_terminals_count() {
+        // Measured: codex 0.167.0 in tmux, turn over, `sleep 600` in a background terminal.
+        let idle = screen(&[
+            "• started",
+            "  Worked for 5s • 4:39 AM",
+            "  1 background terminal running · /ps to view · /stop to close",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "  GPT-6.2-Sol default · /tmp/bgx-codex · Start background sleep",
+            "  ← for agents · ? for shortcuts                       ⚠ 1 warning · f2 to view",
+        ]);
+        assert_eq!(running_codex_terminals(&idle), 1);
+        // In a turn the same words ride the status row (source, `unified_exec_footer.rs`).
+        let busy = screen(&[
+            "• Working (0s • esc to interrupt) · 2 background terminals running · /ps to view · /stop to close",
+            "› Ask Codex to do anything",
+        ]);
+        assert_eq!(running_codex_terminals(&busy), 2);
+        let none = screen(&["  Worked for 5s • 4:39 AM", "› Ask Codex to do anything"]);
+        assert_eq!(running_codex_terminals(&none), 0);
+    }
+
+    #[test]
+    fn geminis_background_processes_count() {
+        // From gemini-cli 0.63.0 and 0.73.0 `ContextSummaryDisplay.tsx`: the summary row
+        // above the input box, its parts joined by ` · `.
+        let two = screen(&[
+            " 1 GEMINI.md file · 2 MCP servers · 2 Background processes",
+            "╭──────────────────────────────╮",
+            "│ >   Type your message or @path/to/file │",
+            "╰──────────────────────────────╯",
+        ]);
+        assert_eq!(running_gemini_processes(&two), 2);
+        let one = screen(&[" 1 Background process", "│ >   Type your message │"]);
+        assert_eq!(running_gemini_processes(&one), 1);
+        let none = screen(&[
+            " 1 GEMINI.md file · 2 MCP servers",
+            "│ >   Type your message │",
+        ]);
+        assert_eq!(running_gemini_processes(&none), 0);
     }
 
     #[test]
