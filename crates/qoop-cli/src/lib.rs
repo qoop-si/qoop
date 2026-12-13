@@ -29,6 +29,7 @@ mod keep;
 // Only the notch, a macOS feature, puts a launchd service back on a replaced binary.
 #[cfg(target_os = "macos")]
 mod launchd;
+mod mcp_entry;
 mod messages;
 mod mirror;
 mod notch;
@@ -182,12 +183,14 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
     // the daemon and a remote bootstrap run are not a person's.
     if !matches!(
         args.get(1).map(String::as_str),
-        Some("daemon" | "--hello" | "--handoff-formats" | "relay" | "attach" | "hook-report")
+        Some(
+            "daemon" | "--hello" | "--handoff-formats" | "relay" | "attach" | "hook-report" | "mcp"
+        )
     ) {
         telemetry::honour_env();
     }
     match args.get(1).map(String::as_str) {
-        Some("daemon") => run_daemon(&args),
+        Some("daemon") => run_daemon(&args, phone.is_some()),
         // What a daemon about to move onto this binary asks of it: the handover layout it
         // takes over from. A build that has no such answer fails the question, and is
         // moved onto the old way.
@@ -244,9 +247,9 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
         Some("ask") => ask::run(&args),
         Some("show") => show::run(&args),
         Some("schedule") => schedule::run(&args),
-        Some("doctor") => doctor::run(&args),
+        Some("doctor") => doctor::run(&args, phone.is_some()),
         Some("reload-manifests") => run_reload_manifests(),
-        Some("hooks") => hooks::run(&args),
+        Some("hooks") => hooks::run(&args, phone.is_some()),
         Some("avatar") => avatar::run(&args),
         Some("config") => config::run(&args),
         Some("sound") => sound::run(&args),
@@ -269,7 +272,9 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
         Some("update") => update::run(&args),
         Some("uninstall") => uninstall::run(&args, phone),
         Some("restart") => update::run_restart(&args),
-        Some("pair" | "devices" | "bridge" | "login" | "logout") => phone_command(phone, &args),
+        Some("pair" | "devices" | "bridge" | "login" | "logout" | "mcp" | "connect") => {
+            phone_command(phone, &args)
+        }
         Some("ls") => run_list_spaces(&args),
         Some("stop") => run_stop(&args),
         Some("--version" | "-V") => {
@@ -451,7 +456,9 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
     }
 }
 
-fn run_daemon(args: &[String]) -> std::io::Result<()> {
+/// `phone`: whether this binary carries the phone part, the one that answers `qoop mcp`; only
+/// then does the daemon's look put the `qoop` MCP entry in the agents (`mcp_entry`).
+fn run_daemon(args: &[String], phone: bool) -> std::io::Result<()> {
     // Where this binary is, read first and resolved through any link, before an update
     // can rename a new file over it: on Linux the running path then reads
     // `<path> (deleted)`. It is the file an update replaces and what the daemon becomes.
@@ -553,7 +560,7 @@ fn run_daemon(args: &[String]) -> std::io::Result<()> {
                     if update::release_built() {
                         tokio::spawn(update::auto_timer(exe.clone()));
                     }
-                    if let Some(keeper) = keep::Keeper::for_this(&exe, born) {
+                    if let Some(keeper) = keep::Keeper::for_this(&exe, born, phone) {
                         tokio::spawn(keeper.run());
                     }
                     // Usage counts (ADR-023) from a release build only; a debug build may be
@@ -3676,10 +3683,13 @@ fn phone_command(phone: Option<Phone>, args: &[String]) -> std::io::Result<()> {
     if args[1..] == ["bridge", "reload"] {
         return Ok(());
     }
-    Err(std::io::Error::other(format!(
-        "`qoop {}` is part of the qoop release; this build has no phone support",
-        args[1]
-    )))
+    // The connections live beside the phone part, but are not about a phone.
+    let why = if matches!(args[1].as_str(), "mcp" | "connect") {
+        "needs the qoop app; this build is the open part alone"
+    } else {
+        "is part of the qoop release; this build has no phone support"
+    };
+    Err(std::io::Error::other(format!("`qoop {}` {why}", args[1])))
 }
 
 /// Start the daemon if there is not one, and wait for its socket.

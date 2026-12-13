@@ -477,7 +477,7 @@ fn agent_dirs_for(home: &Path, sandboxed: bool) -> Vec<PathBuf> {
 }
 
 /// An executable file, through any link: what a package manager leaves in its bin folder.
-fn runnable(file: &Path) -> bool {
+pub(crate) fn runnable(file: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::fs::metadata(file).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
@@ -662,15 +662,27 @@ fn binary(agent: &str) -> &str {
 }
 
 /// `qoop hooks ...`
-pub fn run(args: &[String]) -> std::io::Result<()> {
+/// `phone`: whether this binary has the phone part, which answers `qoop mcp`; only then does
+/// an install put the `qoop` MCP entry in the agents. An uninstall takes it out either way.
+pub fn run(args: &[String], phone: bool) -> std::io::Result<()> {
     match args.get(2).map(String::as_str) {
-        Some("install") => install(&args[3..]),
+        Some("install") => install(&args[3..], phone),
         Some("uninstall") => uninstall(&args[3..]),
         Some("status") | None => status(),
         Some(other) => Err(std::io::Error::other(format!(
             "unknown command {other}; usage: qoop hooks <install|uninstall|status> [agent...]"
         ))),
     }
+}
+
+/// Where the agents' MCP entries are, for this home and this process's environment.
+fn entry_env(home: &Path) -> crate::mcp_entry::Env {
+    crate::mcp_entry::Env::here(
+        home,
+        &std::env::var("PATH").unwrap_or_default(),
+        &agent_dirs(home),
+        None,
+    )
 }
 
 /// Which agents a command is about: the ones named, or every one there is.
@@ -734,7 +746,7 @@ fn status() -> std::io::Result<()> {
     Ok(())
 }
 
-fn install(args: &[String]) -> std::io::Result<()> {
+fn install(args: &[String], phone: bool) -> std::io::Result<()> {
     let dir = hooks_dir();
     safe_hook_dir(&dir)?;
     let Some(home) = home() else {
@@ -770,6 +782,18 @@ fn install(args: &[String]) -> std::io::Result<()> {
         // A script that cannot be written stops the command, as it always has: the install
         // script and an update read the exit status.
         let edited = install_one(&target, &home, &dir)?;
+        if phone && crate::mcp_entry::AGENTS.contains(&target.agent) {
+            let env = entry_env(&home);
+            match crate::mcp_entry::add(target.agent, &env) {
+                Ok(true) => println!("  {:<10} qoop tools added to its MCP servers", target.agent),
+                Ok(false) if crate::mcp_entry::taken(target.agent, &env) => println!(
+                    "  {:<10} a `qoop` MCP server of your own holds the name; left",
+                    target.agent
+                ),
+                Ok(false) => {}
+                Err(e) => println!("  {:<10} qoop tools not added: {e}", target.agent),
+            }
+        }
         // Dropped hooks have no configuration to edit: the file itself goes
         // into the agent's plugin directory.
         if matches!(target.shape, Shape::Dropped { .. }) {
@@ -1004,6 +1028,28 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
     set_off(&config_dir, "hooks", &names, true)?;
     for target in wanted {
         let script = dir.join(target.file);
+        if crate::mcp_entry::AGENTS.contains(&target.agent) {
+            use crate::mcp_entry::Removal;
+            match crate::mcp_entry::remove(target.agent, &entry_env(&home)) {
+                Ok(Removal::Done) => {
+                    println!(
+                        "  {:<10} qoop tools removed from its MCP servers",
+                        target.agent
+                    )
+                }
+                Ok(Removal::NotThere) => {}
+                Ok(Removal::NotOurs(file)) => println!(
+                    "  {:<10} its `qoop` MCP server in {} is not qoop's, left",
+                    target.agent,
+                    file.display()
+                ),
+                Ok(Removal::ByHand(line)) => println!(
+                    "  {:<10} qoop tools left in its MCP servers, which only it edits: {line}",
+                    target.agent
+                ),
+                Err(e) => println!("  {:<10} qoop tools not removed: {e}", target.agent),
+            }
+        }
         if let Shape::Dropped { script } = target.shape {
             let dropped = dropped_path(&target, &home);
             if qoop_runtime::legacy::migrating() {
@@ -1074,7 +1120,7 @@ fn remove_everywhere(
 }
 
 /// Read a configuration, or an empty object if there is not one yet.
-fn read(config: &Path) -> std::io::Result<serde_json::Value> {
+pub(crate) fn read(config: &Path) -> std::io::Result<serde_json::Value> {
     match std::fs::read_to_string(config) {
         Ok(text) if text.trim().is_empty() => Ok(serde_json::json!({})),
         Ok(text) => serde_json::from_str(&text)
@@ -1094,14 +1140,21 @@ fn read(config: &Path) -> std::io::Result<serde_json::Value> {
 /// The new content goes to a temporary file beside the real one and is renamed over it,
 /// so a crash or a full disk never leaves half a settings file. A symlinked configuration
 /// (a dotfiles checkout) is followed first, so the link survives and its target changes.
-fn write(config: &Path, value: &serde_json::Value) -> std::io::Result<()> {
-    if let Some(parent) = config.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
+pub(crate) fn write(config: &Path, value: &serde_json::Value) -> std::io::Result<()> {
     // Looked up before this write's own copy is taken, so that copy can never be the one
     // that is chosen and can never have overwritten the one that should be.
     let text = kept_copy_of(config, value)
         .map_or_else(|| serde_json::to_string_pretty(value).map(|t| t + "\n"), Ok)?;
+    write_text(config, &text)
+}
+
+/// Write a configuration's text back the way [`write`] does: refused when the file is
+/// read-only, a copy kept first, beside and renamed over, links followed, its mode kept. For a
+/// file that is not JSON (Codex's TOML), whose own editor keeps the person's bytes.
+pub(crate) fn write_text(config: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = config.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
     let real = link_target(config);
     // A file this process cannot write is the person saying no (read-only, or owned by
     // somebody else). The rename below asks only the directory, so it would replace the

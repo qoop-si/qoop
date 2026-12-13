@@ -142,6 +142,15 @@ pub(crate) fn walk(
     found
 }
 
+/// Whether OpenCode's shared service runs on this machine now, for `qoop doctor`: the agents
+/// it serves get no qoop tools. One read of the process table and of argvs.
+pub fn shared_service_runs() -> bool {
+    qoop_pty::sys::process_table()
+        .iter()
+        .filter_map(|row| u32::try_from(row.pid).ok())
+        .any(|pid| shared_service(&argv_of(pid)))
+}
+
 /// Whether an argv is OpenCode's shared service: `opencode serve --service`. By argv, since
 /// the table holds only the short name, and the program may run under another name than
 /// `opencode` (a platform binary, a runtime).
