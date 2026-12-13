@@ -1123,6 +1123,7 @@ mod tests {
     #[test]
     fn a_picked_colour_wins_and_anything_else_is_auto() {
         let row = |id, ink| qoop_runtime::control::WorkspaceRow {
+            connections: Vec::new(),
             dir: None,
             keep_awake: false,
             qass_skip: false,

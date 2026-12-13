@@ -2577,6 +2577,7 @@ mod tests {
     fn a_space_is_found_by_id_then_name_and_an_unknown_id_is_refused() {
         let spaces = vec![
             WorkspaceRow {
+                connections: Vec::new(),
                 dir: None,
                 keep_awake: false,
                 qass_skip: false,
@@ -2592,6 +2593,7 @@ mod tests {
                 goal: None,
             },
             WorkspaceRow {
+                connections: Vec::new(),
                 dir: None,
                 keep_awake: false,
                 qass_skip: false,
@@ -2612,6 +2614,7 @@ mod tests {
         assert_eq!(pick_space(&spaces, "fresh").unwrap(), None);
         assert!(pick_space(&spaces, "7").is_err());
         let named = vec![WorkspaceRow {
+            connections: Vec::new(),
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -2648,6 +2651,7 @@ mod tests {
             cwd: "/".into(),
         };
         let space = |id, sleeping| WorkspaceRow {
+            connections: Vec::new(),
             dir: None,
             keep_awake: false,
             qass_skip: false,

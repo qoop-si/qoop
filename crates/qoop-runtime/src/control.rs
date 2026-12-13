@@ -280,6 +280,28 @@ pub enum ControlRequest {
         workspace: i64,
         dir: String,
     },
+    /// Give a space an account connection (GitHub, Slack, Linear) under `label`, change the
+    /// one it has, or take it away (`change`). Widening (a connection the space did not have,
+    /// or read to write) is refused from a process inside a qoop tab, so an agent cannot
+    /// widen its own space by typing a command; narrowing is applied from anywhere.
+    /// Answered `Renamed`, like the goal; clients see it on their next list, `qoop mcp` on
+    /// its next `McpScope`.
+    SetSpaceConnection {
+        id: String,
+        workspace: i64,
+        connection: String,
+        label: String,
+        provider: String,
+        /// Required, with no default: a client that left it out would otherwise remove or
+        /// widen something it never named.
+        change: ConnectionChange,
+    },
+    /// The space the asking process runs in, from the kernel: its parent chain up to the
+    /// shell of a live tab, never anything it says. With it, that space's connections. What
+    /// `qoop mcp` asks to know which tools an agent gets. Answered `McpScope`.
+    McpScope {
+        id: String,
+    },
     /// Put a workspace just before `before` in the list, or last. Answered `Renamed`, like
     /// the colour; the list is read again by whoever asked, and by the others at their next
     /// listing.
@@ -2138,6 +2160,8 @@ impl ControlRequest {
             | Self::SetWorkspaceInk { id, .. }
             | Self::SetSpaceGoal { id, .. }
             | Self::SetSpaceDir { id, .. }
+            | Self::SetSpaceConnection { id, .. }
+            | Self::McpScope { id }
             | Self::MoveWorkspace { id, .. }
             | Self::SetKeepAwake { id, .. }
             | Self::SetQassSkip { id, .. }
@@ -2371,6 +2395,16 @@ pub enum ControlResponse {
     },
     Renamed {
         id: String,
+    },
+    /// The space the asking process runs in, and the connections its agents get. `None`
+    /// (and no connections) for a process outside every tab, or one under OpenCode's shared
+    /// service, whose parent is the first tab that started it rather than the asking one.
+    McpScope {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<i64>,
+        #[serde(default)]
+        connections: Vec<SpaceConnection>,
     },
     /// A terminal is in `workspace` now.
     TerminalMoved {
@@ -2821,6 +2855,42 @@ pub struct WorkspaceRow {
     /// has none yet, and from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// The account connections its agents get, by label. Empty when it has none, and from
+    /// a daemon that predates them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<SpaceConnection>,
+}
+
+/// One account connection a space's agents get: the hub's id for it, the label its tools
+/// are named by, its provider (`github`, `slack`, `linear`), and whether they may write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceConnection {
+    pub connection: String,
+    pub label: String,
+    pub provider: String,
+    #[serde(default)]
+    pub write: bool,
+}
+
+impl From<qoop_store::SpaceConnection> for SpaceConnection {
+    fn from(c: qoop_store::SpaceConnection) -> Self {
+        Self {
+            connection: c.connection,
+            label: c.label,
+            provider: c.provider,
+            write: c.write,
+        }
+    }
+}
+
+/// What `SetSpaceConnection` does to a space's connection: give it read only, give it with
+/// write, or take it away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionChange {
+    Read,
+    Write,
+    Remove,
 }
 
 /// Whether the machine behind a space answers.
@@ -3396,6 +3466,7 @@ impl ControlResponse {
             | Self::WorkspaceAsleep { id, .. }
             | Self::WorkspaceAwake { id, .. }
             | Self::Renamed { id, .. }
+            | Self::McpScope { id, .. }
             | Self::TerminalMoved { id, .. }
             | Self::Stopping { id, .. }
             | Self::Scrollback { id, .. }
@@ -3624,6 +3695,31 @@ pub fn raw_request_id(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection change says what it does: one that leaves `change` out is not read as a
+    /// removal, or as anything else.
+    #[test]
+    fn a_connection_change_is_named_or_refused() {
+        let base = serde_json::json!({
+            "op": "SetSpaceConnection", "id": "a", "workspace": 1,
+            "connection": "c1", "label": "gh", "provider": "github",
+        });
+        assert!(serde_json::from_value::<ControlRequest>(base.clone()).is_err());
+        for (word, change) in [
+            ("read", ConnectionChange::Read),
+            ("write", ConnectionChange::Write),
+            ("remove", ConnectionChange::Remove),
+        ] {
+            let mut asked = base.clone();
+            asked["change"] = word.into();
+            let ControlRequest::SetSpaceConnection { change: read, .. } =
+                serde_json::from_value(asked).expect("a named change")
+            else {
+                panic!("another request");
+            };
+            assert_eq!(read, change);
+        }
+    }
 
     /// One chain names a local agent in every reader: the agent title, the stored name, the
     /// tab's name, the head of the conversation id, then its terminal.

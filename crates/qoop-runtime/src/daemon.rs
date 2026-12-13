@@ -621,6 +621,16 @@ impl ConnectionRegistry {
             .collect()
     }
 
+    /// The process on the other end of a connection, from the kernel.
+    pub fn pid_of(&self, client: &ClientId) -> Option<u32> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| &c.client == client)?
+            .pid
+    }
+
     /// Take a connection out, and say which terminals it watched as someone there: their rows
     /// change.
     fn remove(&self, client: &ClientId) -> Vec<u32> {
@@ -888,6 +898,12 @@ pub struct TerminalHandle {
     /// none was or another was, so the same question asked again is a new turn. Part of the
     /// seal a program answers with (`TerminalHandle::answer_seal`).
     pub menu_turn: Arc<AtomicU64>,
+    /// The shell's pid and its start time, set once it runs (started here or adopted from
+    /// the daemon before): what a process asking the daemon is placed in a tab by
+    /// (`crate::mcp_scope`). The start time, so a pid handed to another process since is
+    /// never this shell; `None` when it could not be read, which gives no space and still
+    /// refuses a widening. `None` as a whole until the shell runs.
+    pub shell: Option<(u32, Option<u64>)>,
 }
 
 impl TerminalHandle {
@@ -943,6 +959,9 @@ pub struct TerminalRegistry {
     /// The conversation id last written down for each terminal, so a report that names
     /// the same one again (every tool call does) costs no write.
     saved_sessions: std::sync::Mutex<BTreeMap<u32, String>>,
+    /// Where each process that asked was placed (`place`), so `qoop mcp`'s polls read no
+    /// process table.
+    scopes: Arc<crate::mcp_scope::Cache>,
 }
 
 impl TerminalRegistry {
@@ -1023,6 +1042,52 @@ impl TerminalRegistry {
         // next agent's id cannot be saved in between and taken for this one.
         let saved = self.saved_sessions.lock().unwrap().remove(&stream);
         Some(saved.unwrap_or(gone))
+    }
+
+    /// Remember the terminal's shell, once it runs.
+    fn set_shell(&self, stream: u32, shell: Option<(u32, Option<u64>)>) {
+        if let Some(handle) = self.inner.lock().unwrap().get_mut(&stream) {
+            handle.shell = shell;
+        }
+    }
+
+    /// Every live terminal's shell, for placing a process in a tab.
+    fn shells(&self) -> Vec<crate::mcp_scope::Shell> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|(terminal, h)| {
+                let (pid, start) = h.shell?;
+                Some(crate::mcp_scope::Shell {
+                    terminal: *terminal,
+                    pid,
+                    start,
+                })
+            })
+            .collect()
+    }
+
+    /// Where the process `pid` runs, read off the kernel (`crate::mcp_scope`): for a
+    /// widening, a fresh walk that fails closed; otherwise the space it gets, cached. An
+    /// error when it cannot be placed at all: no pid, gone, or the process table unreadable.
+    async fn place(
+        &self,
+        pid: Option<u32>,
+        widening: bool,
+    ) -> Result<crate::mcp_scope::Found, String> {
+        let pid = pid.ok_or("the asking process is not known")?;
+        let shells = self.shells();
+        let cache = self.scopes.clone();
+        crate::blocking::run_within(crate::store::STORE_DEADLINE, move || {
+            if widening {
+                crate::mcp_scope::widening_place(pid, &shells)
+            } else {
+                crate::mcp_scope::scope_of(pid, &shells, &cache)
+            }
+        })
+        .await
+        .map_err(|_| "the process table could not be read in time".to_string())?
     }
 
     /// Put a terminal in another workspace. False when there is no such terminal.
@@ -4244,6 +4309,10 @@ fn dispatch(
         ControlRequest::ShowOpen { .. } => Dispatch::Apart,
         // A check of the directory a person named, and the store after it.
         ControlRequest::SetSpaceDir { .. } => Dispatch::Apart,
+        // The process table, when the asker was not placed before, and the store.
+        ControlRequest::SetSpaceConnection { .. } | ControlRequest::McpScope { .. } => {
+            Dispatch::Apart
+        }
         // git and gh, for seconds at most, in a checkout an agent works in.
         ControlRequest::Changes { .. } => Dispatch::Apart,
         // The session index, and a stat of each directory listed: never on the read loop.
@@ -4783,6 +4852,7 @@ async fn handle_control(
                     link_reason: None,
                     goal: row.goal,
                     dir: row.dir,
+                    connections: row.connections.into_iter().map(Into::into).collect(),
                 });
             }
             ControlResponse::Workspaces { id, workspaces }
@@ -5128,6 +5198,30 @@ async fn handle_control(
                     reason: format!("the space's folder was not saved: {e}"),
                 },
             }
+        }
+        ControlRequest::SetSpaceConnection {
+            workspace,
+            connection,
+            label,
+            provider,
+            change,
+            ..
+        } => {
+            let asker = connections.pid_of(client);
+            let asked = qoop_store::SpaceConnection {
+                connection,
+                label,
+                provider,
+                write: change == crate::control::ConnectionChange::Write,
+            };
+            let keep = change != crate::control::ConnectionChange::Remove;
+            Box::pin(set_space_connection(
+                id, workspace, asked, keep, asker, terminals, store,
+            ))
+            .await
+        }
+        ControlRequest::McpScope { .. } => {
+            Box::pin(mcp_scope(id, connections.pid_of(client), terminals, store)).await
         }
         ControlRequest::MoveWorkspace {
             workspace, before, ..
@@ -7712,6 +7806,7 @@ fn open_terminal_with(
         watchers: Arc::default(),
         menu: Arc::default(),
         menu_turn: Arc::default(),
+        shell: None,
     };
     terminals.insert(stream, handle.clone());
     if let Some((session, said)) = adopt.as_ref().and_then(|a| a.session.clone()) {
@@ -7814,6 +7909,118 @@ fn open_terminal_with(
         return Err(e);
     }
     Ok(handle)
+}
+
+/// `McpScope`: the space the process `pid` runs in and that space's connections. A process
+/// that cannot be placed is told so, never answered as one outside every tab: that answer
+/// would quietly take its agent's tools away.
+async fn mcp_scope(
+    id: String,
+    pid: Option<u32>,
+    terminals: &TerminalRegistry,
+    store: &crate::store::StoreHandle,
+) -> ControlResponse {
+    let found = match terminals.place(pid, false).await {
+        Ok(found) => found,
+        Err(reason) => return ControlResponse::Failed { id, reason },
+    };
+    let Some(workspace) = found
+        .space_tab()
+        .and_then(|tab| terminals.workspace_of(tab))
+    else {
+        return ControlResponse::McpScope {
+            id,
+            workspace: None,
+            connections: Vec::new(),
+        };
+    };
+    match store.space_connections(workspace).await {
+        Ok(rows) => ControlResponse::McpScope {
+            id,
+            workspace: Some(workspace),
+            connections: rows.into_iter().map(Into::into).collect(),
+        },
+        Err(e) => ControlResponse::Failed {
+            id,
+            reason: format!("the space's connections could not be read: {e}"),
+        },
+    }
+}
+
+/// `SetSpaceConnection`: with `keep` give the space the connection or change the one it has,
+/// without it take the connection away. A change that widens the space (a connection it did
+/// not have, or read to write) is refused when its asker runs inside a qoop tab: that is the
+/// plain path an agent, or a prompt injection telling it what to type, would take to widen
+/// its own space. A guardrail, not a wall: a process that detaches from its tab gets past it,
+/// and the same process can read the machine key anyway. Narrowing applies from anywhere.
+async fn set_space_connection(
+    id: String,
+    workspace: i64,
+    asked: qoop_store::SpaceConnection,
+    keep: bool,
+    asker: Option<u32>,
+    terminals: &TerminalRegistry,
+    store: &crate::store::StoreHandle,
+) -> ControlResponse {
+    let failed = |reason: String| ControlResponse::Failed {
+        id: id.clone(),
+        reason,
+    };
+    if !keep {
+        return match store
+            .drop_space_connection(workspace, asked.connection)
+            .await
+        {
+            Ok(_) => ControlResponse::Renamed { id: id.clone() },
+            Err(e) => failed(format!("the connection was not taken from the space: {e}")),
+        };
+    }
+    if let Some(fault) = crate::mcp_scope::fault(&asked.connection, &asked.label, &asked.provider) {
+        return failed(fault);
+    }
+    let held = match store.space_connections(workspace).await {
+        Ok(held) => held,
+        Err(e) => return failed(format!("the space's connections could not be read: {e}")),
+    };
+    // Said in words here rather than left to the table's constraint, whose refusal names
+    // no label.
+    if held
+        .iter()
+        .any(|c| c.label == asked.label && c.connection != asked.connection)
+    {
+        return failed(format!(
+            "another connection of this space is called {}",
+            asked.label
+        ));
+    }
+    let had = held.iter().find(|c| c.connection == asked.connection);
+    if had.is_none_or(|c| asked.write && !c.write)
+        && let Some(why) = widening_refused(terminals.place(asker, true).await, had.is_none())
+    {
+        return failed(why);
+    }
+    match store.set_space_connection(workspace, asked).await {
+        Ok(false) => failed(format!("there is no workspace {workspace}")),
+        Ok(true) => ControlResponse::Renamed { id: id.clone() },
+        Err(e) => failed(format!("the connection was not saved: {e}")),
+    }
+}
+
+/// Why a widening is refused, given where its asker runs; `None` when it is not. A process
+/// that cannot be placed is refused like one inside a tab: a guardrail that opens when it
+/// cannot see is none. Each refusal says where the change can be made instead, never the
+/// command that was just refused.
+fn widening_refused(place: Result<crate::mcp_scope::Found, String>, add: bool) -> Option<String> {
+    let why = match place {
+        Ok(found) if found.tab.is_none() => return None,
+        Ok(_) => "a space's connections are not widened from inside a qoop tab".to_string(),
+        Err(e) => format!("{e}, so the space's connections were not widened"),
+    };
+    Some(if add {
+        format!("{why}: add it on the phone, or run `qoop connect use` in a terminal outside qoop")
+    } else {
+        format!("{why}: switch it in the TUI or on the phone")
+    })
 }
 
 /// `SetQassSkip`: write the flag, then the mirror, then tell every client whose row it reaches.
@@ -12685,6 +12892,9 @@ fn spawn_terminal(
     let fallback_start = i32::try_from(fallback_pid)
         .ok()
         .and_then(|pid| qoop_pty::sys::start_time_of(qoop_pty::teardown::Pid(pid)));
+    // The same pair places a process asking the daemon in this tab (`McpScope`), for a new
+    // shell and an adopted one alike.
+    terminals.set_shell(stream, Some((fallback_pid, fallback_start)));
     // The teardown below runs after the task (and its locals) is gone. When the
     // last update was a picture, which carries no grid, the end still needs the
     // live geometry: read it from the handle now, while the registry has it.

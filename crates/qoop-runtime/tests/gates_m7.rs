@@ -132,6 +132,15 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             workspace: 1,
             dir: "/tmp".into(),
         },
+        ControlRequest::SetSpaceConnection {
+            id: "x14f".into(),
+            workspace: 1,
+            connection: "c1".into(),
+            label: "gh".into(),
+            provider: "github".into(),
+            change: qoop_runtime::control::ConnectionChange::Write,
+        },
+        ControlRequest::McpScope { id: "x14g".into() },
         ControlRequest::MoveWorkspace {
             id: "x14c".into(),
             workspace: 1,
@@ -505,6 +514,8 @@ fn every_request_against(terminal: u32) -> Vec<ControlRequest> {
             | ControlRequest::SetWorkspaceInk { .. }
             | ControlRequest::SetSpaceGoal { .. }
             | ControlRequest::SetSpaceDir { .. }
+            | ControlRequest::SetSpaceConnection { .. }
+            | ControlRequest::McpScope { .. }
             | ControlRequest::MoveWorkspace { .. }
             | ControlRequest::SetKeepAwake { .. }
             | ControlRequest::SetQassSkip { .. }

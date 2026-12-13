@@ -4762,6 +4762,7 @@ mod tests {
 
     fn spaces() -> Vec<WorkspaceRow> {
         vec![WorkspaceRow {
+            connections: Vec::new(),
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -7690,6 +7691,7 @@ mod tests {
     #[test]
     fn an_accented_row_is_still_exactly_the_column_wide() {
         let wide = vec![WorkspaceRow {
+            connections: Vec::new(),
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -8084,6 +8086,7 @@ mod tests {
         };
         let space = |name: &str| {
             vec![WorkspaceRow {
+                connections: Vec::new(),
                 dir: None,
                 keep_awake: false,
                 qass_skip: false,
@@ -8520,6 +8523,7 @@ mod tests {
     #[test]
     fn a_tree_fits_nine_agents_without_scrolling() {
         let spaces = vec![WorkspaceRow {
+            connections: Vec::new(),
             dir: None,
             keep_awake: false,
             qass_skip: false,

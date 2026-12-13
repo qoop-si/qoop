@@ -4314,6 +4314,7 @@ mod tests {
             r
         };
         let space = |id: i64, name: &str| qoop_runtime::control::WorkspaceRow {
+            connections: Vec::new(),
             dir: None,
             keep_awake: false,
             qass_skip: false,
