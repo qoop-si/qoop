@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.32.0](https://github.com/qoop-si/qoop/compare/v0.31.0...v0.32.0) (2026-12-13)
+
+
+### New
+
+* **desktop:** neutral black and white palette ([a6ef34f](https://github.com/qoop-si/qoop/commit/a6ef34f20c2f6eace8b06d440fcfaee7a0d1f1e3))
+* **learn:** send items that need the owner's word as cards ([e04ce91](https://github.com/qoop-si/qoop/commit/e04ce91ad0a243a4a17ae22b9704a130c87021d1))
+
 ## [0.31.0](https://github.com/qoop-si/qoop/compare/v0.30.0...v0.31.0) (2026-12-13)
 
 
