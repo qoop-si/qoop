@@ -463,14 +463,27 @@ pub fn running_opencode_work(screen: &[String]) -> (usize, usize) {
 /// How many background terminals Codex says it is running in this tab: the row
 /// `1 background terminal running · /ps to view · /stop to close`, its own above the composer
 /// once the turn is over, the tail of the status row in a turn. Measured on codex 0.167.0.
-/// Pure, so the measured screens are its tests.
+/// Read only from that row: a row whose next non-empty row starts `›` (the composer; a
+/// popup's rows come under it). A live turn always ends with its `Worked for` separator, so
+/// the same words in a reply never sit on the composer, and in the person's draft they are
+/// under it. Pure, so the measured screens are its tests.
+// ponytail: a queued message's preview sits between the status row and the composer, so a
+// turn with one queued reads no terminals until it ends (it reads working then anyway).
 pub fn running_codex_terminals(screen: &[String]) -> usize {
-    last_count(screen, |kind| {
-        matches!(
-            kind,
-            "background terminal running" | "background terminals running"
-        )
-    })
+    let rows: Vec<&String> = screen.iter().filter(|row| !row.trim().is_empty()).collect();
+    rows.windows(2)
+        .rev()
+        .filter(|pair| pair[1].starts_with('›'))
+        .map(|pair| {
+            last_count(std::slice::from_ref(pair[0]), |kind| {
+                matches!(
+                    kind,
+                    "background terminal running" | "background terminals running"
+                )
+            })
+        })
+        .find(|count| *count > 0)
+        .unwrap_or(0)
 }
 
 /// How many background shells Gemini CLI says it is running in this tab: the context summary
@@ -1242,6 +1255,54 @@ mod tests {
         assert_eq!(running_codex_terminals(&busy), 2);
         let none = screen(&["  Worked for 5s • 4:39 AM", "› Ask Codex to do anything"]);
         assert_eq!(running_codex_terminals(&none), 0);
+    }
+
+    #[test]
+    fn a_quoted_codex_footer_counts_nothing() {
+        // Only the row right above the composer is codex's footer: the same words in a reply,
+        // or in the person's draft, are no terminal.
+        let reply = screen(&[
+            "• The footer then reads:",
+            "  1 background terminal running · /ps to view · /stop to close",
+            "",
+            "  Worked for 5s • 6:38 AM",
+            "",
+            "› Ask Codex to do anything",
+            "",
+            "  GPT-6.3-Astra default · /tmp/cx",
+            "  ← for agents · ? for shortcuts",
+        ]);
+        assert_eq!(running_codex_terminals(&reply), 0);
+        let draft = screen(&[
+            "  Worked for 5s • 6:38 AM",
+            "",
+            "› why does it say",
+            "  2 background terminals running · /ps to view",
+            "",
+            "  GPT-6.3-Astra default · /tmp/cx",
+        ]);
+        assert_eq!(running_codex_terminals(&draft), 0);
+        // A quote above the real footer: the footer's count, not the quote's.
+        let both = screen(&[
+            "  3 background terminals running · /ps to view · /stop to close",
+            "  Worked for 5s • 6:38 AM",
+            "",
+            "  1 background terminal running · /ps to view · /stop to close",
+            "",
+            "",
+            "› Ask Codex to do anything",
+        ]);
+        assert_eq!(running_codex_terminals(&both), 1);
+        // A popup under the composer starts its selected row `›` too.
+        let popup = screen(&[
+            "  Worked for 5s • 6:38 AM",
+            "  1 background terminal running · /ps to view · /stop to close",
+            "",
+            "› /mo",
+            "› /model  choose what model and reasoning effort to use",
+            "  /mention  mention a file",
+        ]);
+        assert_eq!(running_codex_terminals(&popup), 1);
     }
 
     #[test]
