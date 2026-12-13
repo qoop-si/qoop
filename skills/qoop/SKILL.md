@@ -116,6 +116,14 @@ qoop worktree ls --stale [--json]                      # clean ones that are mer
 qoop worktree rm <branch|path> [--force]
 ```
 
+Parallel or helper work is for your own sub-agents (Claude: the Agent tool;
+Codex, opencode, Gemini: their own), not for a new tab. A tab is a terminal
+the person sees in their sidebar. Open one with `new` or `worktree new` only
+when the person or qass asked for it, or the work needs a different agent
+product, or a long-lived session the person will talk to themselves. A tab
+you opened is yours to close once its work is done and nothing waits on the
+person there; "close only when asked" below is for tabs you did not open.
+
 `<agent>` is the command that starts one: `claude`, `codex`, `gemini`, `opencode`.
 `new` never starts qoop; a new `--space` name is made once. `worktree new`
 adds `<repo>-wt-<slug>` beside the repository (the branch lowercased, other
