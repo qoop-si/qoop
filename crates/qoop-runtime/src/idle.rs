@@ -340,7 +340,8 @@ pub fn with_descendants(
 /// A subagent lives in Claude's own process, so `sleep_blockers` never sees it, and with the
 /// main turn over the tab reads idle: a sleep would end the agent's work with it. Claude
 /// draws a panel below the prompt box while any exist: a footer line that ends
-/// `↓ to manage`, then the lead's own row (`⏺ main`), then one `◯` row per agent. With only
+/// `↓ to manage` (`enter to view tasks` while the person is in the panel, cut to `…` in a
+/// narrow tab), then the lead's own row (`⏺ main`), then one `◯` row per agent. With only
 /// a workflow running the lead row is left out. A running agent's row has its counter
 /// (`4s · ↓ 35.8k tokens`), last or followed by a note (`· ⚠ Large workflow`); a finished
 /// teammate that stays listed says `idle` instead and holds nothing. A workflow row may have
@@ -349,14 +350,24 @@ pub fn with_descendants(
 /// `sleep_blockers`, which lets a `QOOP_SLEEP_SAFE` watcher go. The footer and the glyph are
 /// required, and the lead row unless every row below the footer is a `◯` row, so a panel
 /// quoted in an answer (a `qoop read` of another tab, with the real prompt and footer below
-/// it) is not mistaken for one. Measured on Claude Code 2.1.284. Pure, so the measured
-/// screens are its tests.
+/// it) is not mistaken for one; a cut footer is only taken with the lead row under it.
+/// Measured on Claude Code 2.1.284 and 2.1.346. Pure, so the measured screens are its tests.
 pub fn running_background_agents(screen: &[String]) -> usize {
-    let Some(footer) = screen
-        .iter()
-        .rposition(|row| row.trim_end().ends_with("↓ to manage"))
-    else {
-        return 0;
+    let whole = |row: &String| {
+        let row = row.trim_end();
+        row.ends_with("↓ to manage") || row.ends_with("enter to view tasks")
+    };
+    // A footer cut in a narrow tab, which a panel row cut the same way is not.
+    let cut = |row: &String| {
+        let row = row.trim();
+        row.ends_with('…') && row.contains(" · ") && !row.starts_with(['◯', '⏺', '●'])
+    };
+    let (footer, was_cut) = match screen.iter().rposition(whole) {
+        Some(at) => (at, false),
+        None => match screen.iter().rposition(cut) {
+            Some(at) => (at, true),
+            None => return 0,
+        },
     };
     let rows: Vec<&str> = screen[footer + 1..]
         .iter()
@@ -367,7 +378,7 @@ pub fn running_background_agents(screen: &[String]) -> usize {
     let lead = rows
         .first()
         .is_some_and(|lead| lead.starts_with(['⏺', '●']));
-    if !lead && !rows.iter().all(|row| row.starts_with('◯')) {
+    if !lead && (was_cut || !rows.iter().all(|row| row.starts_with('◯'))) {
         return 0;
     }
     rows.iter()
@@ -379,42 +390,53 @@ pub fn running_background_agents(screen: &[String]) -> usize {
         .count()
 }
 
-/// How many sub-agents opencode says it is running in this tab: its prompt footer, the last
-/// row with anything on it, holds a `↓ 3 subagents` segment while any child session runs, in
-/// its turn or in the background. Only a segment of that row that ends the count's way is
-/// read, so the same words in an answer above the footer say nothing.
-/// Measured on opencode 2.0.27. Pure, so the measured screens are its tests.
-pub fn running_opencode_subagents(screen: &[String]) -> usize {
+/// What opencode says it runs in this tab: its sub-agents, then its background shells and
+/// scripts. Its prompt footer, the last row with anything on it, holds a group like
+/// `↓ 2 subagents · 1 shell · 17.0K (8%)` while any child session or shell runs, in its turn
+/// or in the background, and two spaces part the group from the rest of the row. Only an
+/// item of that row that ends the count's way is read, so the same words in an answer above
+/// the footer say nothing. Measured on opencode 2.0.27 and 2.3.0 (2.4.0 adds `N scripts`, from
+/// its source). Pure, so the measured screens are its tests.
+pub fn running_opencode_work(screen: &[String]) -> (usize, usize) {
     let Some(footer) = screen.iter().rev().find(|row| !row.trim().is_empty()) else {
-        return 0;
+        return (0, 0);
     };
-    footer
-        .split("  ")
-        .filter_map(|segment| {
-            let mut words = segment.split_whitespace().rev();
-            let (kind, count) = (words.next()?, words.next()?);
-            matches!(kind, "subagent" | "subagents")
-                .then(|| count.parse::<usize>().ok())
-                .flatten()
-        })
-        .sum()
+    let (mut agents, mut tasks) = (0, 0);
+    for item in footer.split("  ").flat_map(|segment| segment.split(" · ")) {
+        let mut words = item.split_whitespace().rev();
+        let (Some(kind), Some(count)) = (words.next(), words.next()) else {
+            continue;
+        };
+        let Ok(count) = count.parse::<usize>() else {
+            continue;
+        };
+        match kind.trim_end_matches('s') {
+            "subagent" => agents += count,
+            "shell" | "script" => tasks += count,
+            _ => {}
+        }
+    }
+    (agents, tasks)
 }
 
-/// How many background shells and monitors Claude Code says it is running in this tab.
+/// How many background shells, monitors and MCP tasks Claude Code says it is running in this
+/// tab, its sub-agents' own included.
 ///
-/// The footer under the prompt box counts them while any exist (`⏵⏵ bypass permissions on ·
-/// 2 shells · 1 monitor · ← 5 agents`), and that is Claude's own claim, which is why it is read
+/// The footer under the prompt box counts them while any exist, the kinds in one segment
+/// joined by commas (`⏵⏵ bypass permissions on · 2 shells, 1 monitor · ← 5 agents`; up to
+/// 2.1.284 each kind was a segment of its own), and that is Claude's own claim, which is why it is read
 /// and the process tree is not: a background shell is a `setsid` process nobody can tell from
 /// a stale one by name, and the tree walk is a sleep-time cost. Only the first line under the
 /// last rule is read, so a footer quoted in an answer above the box says nothing. The turn
 /// summary (`done 4:20 AM · 1 shell still running`) is left out on purpose: it stays in the
 /// transcript after the shell ends. `← N agents` is left out too, it counts teammates that
-/// are listed and not only running (see `running_background_agents`).
-/// Measured on Claude Code 2.1.284. Pure, so the measured screens are its tests.
+/// are listed and not only running (see `running_background_agents`), and so are workflows,
+/// which their panel row and the hook count as sub-agents.
+/// Measured on Claude Code 2.1.284 and 2.1.346. Pure, so the measured screens are its tests.
 pub fn running_background_tasks(screen: &[String]) -> usize {
     // ponytail: with no rule on screen the region is the whole screen, so a plain shell
-    // could in theory read; the `N shell(s)` segment next to a ` · ` is too specific to
-    // meet one, and the count only ever decorates an idle row.
+    // whose first line reads `2 shells, 1 monitor` would count; the count only ever
+    // decorates an idle row.
     let region = qoop_detect::Region::AfterLastHorizontalRule.view(
         screen,
         &qoop_detect::OscContext { title: "" },
@@ -425,11 +447,15 @@ pub fn running_background_tasks(screen: &[String]) -> usize {
     };
     footer
         .split(" · ")
-        .filter_map(|segment| {
-            let (count, kind) = segment.trim().split_once(' ')?;
-            matches!(kind, "shell" | "shells" | "monitor" | "monitors")
-                .then(|| count.parse::<usize>().ok())
-                .flatten()
+        .flat_map(|segment| segment.split(", "))
+        .filter_map(|item| {
+            let (count, kind) = item.trim().split_once(' ')?;
+            matches!(
+                kind.trim_end_matches('s'),
+                "shell" | "monitor" | "MCP task" | "Artifact comment monitor"
+            )
+            .then(|| count.parse::<usize>().ok())
+            .flatten()
         })
         .sum()
 }
@@ -1077,20 +1103,65 @@ mod tests {
             "   ⬝⬝⬝⬝⬝⬝⬝⬝ esc interrupt                                         ↓ 3 subagents  ctrl+p commands    /…/scratchpad/oc-measure:main",
             "",
         ]);
-        assert_eq!(running_opencode_subagents(&s), 3);
+        assert_eq!(running_opencode_work(&s), (3, 0));
         let one = screen(&["  ↓ 1 subagent  ctrl+p commands"]);
-        assert_eq!(running_opencode_subagents(&one), 1);
+        assert_eq!(running_opencode_work(&one), (1, 0));
         // Nothing running: the footer has no count.
         let idle = screen(&["  /…/oc-measure:main  shift+tab agents  ctrl+p commands"]);
-        assert_eq!(running_opencode_subagents(&idle), 0);
+        assert_eq!(running_opencode_work(&idle), (0, 0));
         // The words in an answer above the footer, or mid-sentence in it, are no count.
         let quoted = screen(&[
             "  started 3 subagents  for you",
             "  /…/oc-measure:main  shift+tab agents  ctrl+p commands",
         ]);
-        assert_eq!(running_opencode_subagents(&quoted), 0);
+        assert_eq!(running_opencode_work(&quoted), (0, 0));
         let prose = screen(&["  it said 3 subagents were done  ctrl+p commands"]);
-        assert_eq!(running_opencode_subagents(&prose), 0);
+        assert_eq!(running_opencode_work(&prose), (0, 0));
+    }
+
+    #[test]
+    fn opencodes_footer_joins_subagents_shells_and_usage_with_dots() {
+        // Measured: opencode 2.3.0 in tmux, children and a background shell running, the
+        // context usage after them in the same group.
+        let both = screen(&[
+            "  /private/tmp/x/work   ↓ 2 subagents · 1 shell · 17.0K (8%)  ctrl+p commands    /…/ocx/work",
+        ]);
+        assert_eq!(running_opencode_work(&both), (2, 1));
+        let busy = screen(&[
+            "   ⬝⬝⬝⬝⬝■■■ esc interrupt     ↓ 1 subagent · 1 shell · 17.2K (9%)  ctrl+p commands    /…/ocx/work",
+        ]);
+        assert_eq!(running_opencode_work(&busy), (1, 1));
+        let shell = screen(&[
+            "  /private/tmp/x/work     ↓ 1 shell · 17.1K (9%)  ctrl+p commands    /…/ocx/work",
+        ]);
+        assert_eq!(running_opencode_work(&shell), (0, 1));
+        // From 2.4.0 Code Mode scripts lead the group (source, not yet measured).
+        let scripts =
+            screen(&["  /p/work   ↓ 1 script · 2 subagents · 17.2K (9%)  ctrl+p commands"]);
+        assert_eq!(running_opencode_work(&scripts), (2, 1));
+        let idle = screen(&["  /p/work   17.2K (9%)  ctrl+p commands"]);
+        assert_eq!(running_opencode_work(&idle), (0, 0));
+    }
+
+    #[test]
+    fn a_cut_or_selected_footer_still_heads_the_panel() {
+        // Measured: Claude Code 2.1.346 in a 70 column tab cuts the footer's end, and with the
+        // panel selected (↓) the footer ends `enter to view tasks`.
+        let cut = screen(&[
+            "  ⏵⏵ bypass permissions on · 2 shells, 2 monitors · ← 5 agents · ↓ …",
+            "  ⏺ main",
+            "  ◯ general-purpose  Run the sleep task              37s · ↓ 32.5k tokens",
+        ]);
+        assert_eq!(running_background_agents(&cut), 1);
+        let selected = screen(&[
+            "  ⏵⏵ auto mode on · 2 shells, 2 monitors · enter to view tasks",
+            "  ⏺ main",
+            "  ◯ general-purpose  Run the sleep task              37s · ↓ 32.5k tokens",
+        ]);
+        assert_eq!(running_background_agents(&selected), 1);
+        // A line of an answer cut like a footer, over a quoted row: no lead row follows it.
+        let prose = screen(&["see a · b…", "  ◯ x  y    4s · ↓ 1k tokens"]);
+        assert_eq!(running_background_agents(&prose), 0);
     }
 
     #[test]
@@ -1202,6 +1273,37 @@ mod tests {
             "  ⏵⏵ bypass permissions on · 2 shells · 1 monitor · ← for agents",
         ]);
         assert_eq!(running_background_tasks(&both), 3);
+    }
+
+    #[test]
+    fn the_footer_counts_kinds_joined_by_commas() {
+        // Measured: Claude Code 2.1.346 joins the kinds with a comma in one segment, in its
+        // footer and in the turn summary above the box.
+        let mixed = screen(&[
+            "✻ Cogitated for 14s · done 4:25 AM · 2 shells, 1 monitor still running",
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ bypass permissions on · 2 shells, 1 monitor · ← 5 agents · ↓ to manage",
+        ]);
+        assert_eq!(running_background_tasks(&mixed), 3);
+        // A narrow tab cuts the footer's end; the counts still lead it.
+        let cut = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ bypass permissions on · 2 shells, 2 monitors · …",
+        ]);
+        assert_eq!(running_background_tasks(&cut), 4);
+        // An MCP task and an Artifact comment monitor are work in the background too; a
+        // workflow is not counted here: its panel row and its hook count it as a sub-agent.
+        let other = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ auto mode on · 1 shell, 2 MCP tasks, 1 Artifact comment monitor, 1 background dynamic workflow · ↓ to manage",
+        ]);
+        assert_eq!(running_background_tasks(&other), 4);
     }
 
     #[test]
