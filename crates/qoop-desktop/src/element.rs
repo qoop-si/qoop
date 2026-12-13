@@ -22,9 +22,14 @@ use qoop_runtime::daemon::{ColourWire, SnapshotWire, SpanWire, attrs};
 
 use crate::probe;
 
-/// qoop's own ground and ink: the logo's background and its dots.
-pub const BACKGROUND: [u8; 3] = [0x0f, 0x0f, 0x11];
-pub const FOREGROUND: [u8; 3] = [0xfc, 0xf7, 0xf1];
+/// The terminal's ground and ink, told to the agents as their default colours: the theme's
+/// `TERMINAL_BG` and dark's ink, so the cells and the card round them are one ground.
+pub const BACKGROUND: [u8; 3] = rgb_bytes(crate::theme::TERMINAL_BG);
+pub const FOREGROUND: [u8; 3] = rgb_bytes(crate::theme::DARK.ink);
+
+const fn rgb_bytes(hex: u32) -> [u8; 3] {
+    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
+}
 
 /// The cell grid every pane uses: one font, one size.
 #[derive(Clone, Debug)]

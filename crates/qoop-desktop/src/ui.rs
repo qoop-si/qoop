@@ -426,7 +426,8 @@ pub fn avatar(program: Option<&str>, kind: Kind, size: f32, ring: bool, t: &Them
                 .items_center()
                 .justify_center()
                 .bg(c(t.disc()))
-                .when(!t.dark, |d| d.border_1().border_color(ca(t.line)))
+                .border_1()
+                .border_color(ca(t.line))
                 .child(face),
         )
         .child(
@@ -1092,7 +1093,7 @@ pub fn sheet(
         .flex()
         .items_center()
         .justify_center()
-        .bg(ca(if t.dark { 0x000000a0 } else { 0x26262640 }))
+        .bg(ca(t.scrim))
         .p(px(12.))
         .child(
             div()
