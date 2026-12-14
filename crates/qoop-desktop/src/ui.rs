@@ -392,8 +392,8 @@ mod mac {
     }
 }
 
-/// The state mark: real dots on the 3x3 grid, `size` px square. Always drawn beside the
-/// word, so it is hidden from a screen reader, which reads the word.
+/// The state mark: real dots on the 3x3 grid, `size` px square. Hidden from a screen
+/// reader: the word beside it, or the label of the control it sits in, says the state.
 pub fn mark(kind: Kind, t: &Theme, size: f32) -> Div {
     dots_mark(&mark_dots_now(kind), mark_ink(kind, t), size)
 }

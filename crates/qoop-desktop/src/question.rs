@@ -1039,11 +1039,11 @@ impl Desk {
         )
     }
 
-    /// Whether `u` undoes a pick on `slot` here: anywhere on the Inbox and Home; on an agent's
+    /// Whether `u` undoes a pick on `slot` here: anywhere on the Inbox; on an agent's
     /// page, only that agent's own picks (its menu, its cards).
     fn u_undoes(&self, slot: &Slot) -> bool {
         match (self.page, slot) {
-            (Page::Inbox | Page::Home, _) => true,
+            (Page::Inbox, _) => true,
             (Page::Session(on), Slot::Agent(t)) => on == *t,
             (Page::Session(on), Slot::Card(id)) => self
                 .asks
@@ -1265,7 +1265,7 @@ impl Desk {
     }
 
     /// D2, the Answer panel under the agent's terminal while it waits on a menu: "Answer" and
-    /// one line saying the terminal shows the question, then the answers as Home's card has
+    /// one line saying the terminal shows the question, then the answers as the Inbox's card has
     /// them (the agent's own digits, the hold bar, Hand to qass `q`, Explain `e`, Write my own
     /// `w`), what qass made of it and where else it is open. A light frame in the Needs-you ink
     /// while it waits; none for a machine not reached, whose question is the last one seen.

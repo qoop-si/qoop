@@ -1,6 +1,6 @@
 //! The Inbox page, as mail: on the left, everything that needs the owner as one list, one row
-//! per open loop, oldest first, from the shared rules (`qoop_tui::inbox`), then "Not waiting on
-//! you" and the quiet sections (With qass, Finished, Answered today); on the right, the picked
+//! per open loop, oldest first, from the shared rules (`qoop_tui::inbox`), then the quiet
+//! sections (With qass, Finished, Answered today); on the right, the picked
 //! item's card whole. Digits answer the card in the reader, `u` undoes, a pick waits its 3 s in
 //! the hold bar at the foot of the page. The list holds still under the pointer or the keys.
 //!
@@ -10,11 +10,15 @@
 use std::collections::HashMap;
 
 use gpui::{AnyElement, Context, FontWeight, Role, Window, div, prelude::*, px};
-use qoop_runtime::control::{AgentRow, AskInfo, ControlRequest, TerminalStream, WorkspaceRow};
+use qoop_domain::status::Status;
+use qoop_runtime::control::{
+    AgentRow, AskInfo, ControlRequest, ControlResponse, TerminalStream, WorkspaceRow,
+};
 use qoop_tui::inbox::{Context as Around, Inbox, Item, ItemKind};
 
 use crate::app::{Desk, Page};
-use crate::link;
+use crate::link::{self, Up};
+use crate::question::Said;
 use crate::state::{self, Kind, Pick, Slot};
 use crate::theme::{MONO_FONT, Theme, c, ca};
 use crate::ui::{self, Icon};
@@ -296,11 +300,10 @@ impl Desk {
     /// The ring follows the keyboard: when focus is on a card or inside one (Tab into its
     /// options), that card has the ring, so a digit answers the card the person is on.
     pub(crate) fn follow_card_focus(&mut self, list: &Inbox, window: &Window, cx: &gpui::App) {
-        let items = match self.page {
-            Page::Inbox => self.shown(list),
-            Page::Home => crate::home::needs(list),
-            _ => return,
-        };
+        if self.page != Page::Inbox {
+            return;
+        }
+        let items = self.shown(list);
         let on = self
             .card_focus
             .borrow()
@@ -316,22 +319,13 @@ impl Desk {
         }
     }
 
-    /// The card the keys answer: on the Inbox the one with the ring; on Home the one last
-    /// clicked or tabbed into while Home still shows it, else the first (oldest).
+    /// The card the keys answer: on the Inbox the one with the ring; none on any other page.
     pub(crate) fn keyed_item(&self, list: &Inbox) -> Option<Item> {
-        let items = match self.page {
-            Page::Inbox => {
-                let items = self.shown(list);
-                return self.cursor_in(&items).map(|at| items[at].clone());
-            }
-            Page::Home => crate::home::needs(list),
-            _ => return None,
-        };
-        items
-            .iter()
-            .find(|i| self.inbox_cursor.as_ref() == Some(&i.slot))
-            .or(items.first())
-            .map(|i| (*i).clone())
+        if self.page != Page::Inbox {
+            return None;
+        }
+        let items = self.shown(list);
+        self.cursor_in(&items).map(|at| items[at].clone())
     }
 
     /// The position of the card with the focus ring: the one picked, else the same place in the
@@ -422,11 +416,10 @@ impl Desk {
         }
     }
 
-    /// A key on the Inbox or Home, for the card the keys answer ([`Self::keyed_item`]), or on an
-    /// agent's page for its Answer panel: a digit
-    /// is the agent's own answer of that number (once its menu is armed), `q` hands it to qass
-    /// where the hand rule allows, `e` asks the agent to explain, `w` opens the field for words
-    /// of one's own, `x` is Not now. Whether the key was taken.
+    /// A key on the Inbox, for the card the keys answer ([`Self::keyed_item`]), or on an agent's
+    /// page for its Answer panel: a digit is the agent's own answer of that number (once its menu
+    /// is armed), `q` hands it to qass where the hand rule allows, `e` asks the agent to explain,
+    /// `w` opens the field for words of one's own, `x` is Not now. Whether the key was taken.
     pub(crate) fn card_key(
         &mut self,
         key: &str,
@@ -437,10 +430,6 @@ impl Desk {
         let Some(item) = self.key_item(&list) else {
             return false;
         };
-        // A key acts on the card in sight: Home scrolls it into view.
-        if self.page == Page::Home {
-            *self.reveal.borrow_mut() = Some(item.slot.clone());
-        }
         if key == "x" {
             // Gated as a digit is, and on the card having had the keys a moment: a second `x`
             // never puts away the card that has just moved up unseen.
@@ -686,8 +675,8 @@ impl Desk {
             })
     }
 
-    /// The Inbox page as mail: on the left the list (the items oldest first, then "Not waiting
-    /// on you" and the quiet sections), on the right the picked item's card whole with what
+    /// The Inbox page as mail: on the left the list (the items oldest first, then the quiet
+    /// sections), on the right the picked item's card whole with what
     /// `⌘J` goes to next. The list widens by its divider; a main column too narrow for both
     /// puts the reader under the item rows, above the rest. The hold bar stays at the foot.
     pub fn inbox_page(&self, list: &Inbox, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -792,8 +781,8 @@ impl Desk {
     }
 
     /// The list in two parts. First "N waiting, oldest first" and the item rows, one list box
-    /// whose picked row is its active descendant; then "Not waiting on you" with the other
-    /// agents and the quiet sections. Held, the rows stay where they are: a row that left
+    /// whose picked row is its active descendant; then the quiet sections. Held, the rows
+    /// stay where they are: a row that left
     /// stays dimmed with its new state word, not a link, and the quiet sections leave out an
     /// agent the held rows draw, so none is on the page twice. New ones are counted.
     fn inbox_list(
@@ -1741,15 +1730,17 @@ impl Desk {
                     cx,
                 )
             }
-            // A failed agent still takes a prompt: what it failed on, Try again (`continue`, as
-            // Home's card has it), words of one's own, and Open.
+            // A failed agent still takes a prompt: what it failed on and its last rows, Try again
+            // (`continue`), words of one's own, and Open.
             (ItemKind::Failed, Some(row), _) => {
                 let terminal = row.terminal;
                 let again = self.again(terminal);
-                let line = self
+                let rows = self
                     .failed_rows
                     .get(&terminal)
-                    .and_then(|(_, rows)| failure_line(rows));
+                    .map(|(_, rows)| rows)
+                    .filter(|rows| !rows.is_empty());
+                let line = rows.and_then(|rows| failure_line(rows));
                 let own_open = self
                     .own
                     .as_ref()
@@ -1768,6 +1759,14 @@ impl Desk {
                         )
                         .debug_selector(move || format!("failed-line-{terminal}")),
                     )
+                    // Its last rows, whole, under the line read from them.
+                    .when_some(rows, |d, rows| {
+                        d.child(
+                            screen_box(rows)
+                                .w_full()
+                                .debug_selector(move || format!("failed-rows-{terminal}")),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -1775,7 +1774,7 @@ impl Desk {
                             .items_center()
                             .gap(px(4.))
                             .map(|d| match &again {
-                                crate::home::Again::Ready => d.child(
+                                Again::Ready => d.child(
                                     ui::pill(
                                         ("failed-again", u64::from(terminal)),
                                         "Try again: type continue and Enter",
@@ -1790,7 +1789,7 @@ impl Desk {
                                         },
                                     )),
                                 ),
-                                crate::home::Again::Off(why) => d.child(
+                                Again::Off(why) => d.child(
                                     ui::pill_off(
                                         ("failed-again", u64::from(terminal)),
                                         &format!("Try again, unavailable: {why}"),
@@ -1799,7 +1798,7 @@ impl Desk {
                                     .debug_selector(move || format!("failed-again-off-{terminal}"))
                                     .child("Try again"),
                                 ),
-                                crate::home::Again::Sent => d,
+                                Again::Sent => d,
                             })
                             .child(
                                 ui::pill(("open-agent", u64::from(terminal)), "Open the agent", t)
@@ -1809,6 +1808,23 @@ impl Desk {
                                         this.open(Page::Session(terminal), window, cx)
                                     })),
                             ),
+                    )
+                    // Why Try again is off, in words under it: its label is not on screen.
+                    .when_some(
+                        match &again {
+                            Again::Off(why) => Some(why.clone()),
+                            _ => None,
+                        },
+                        |d, why| {
+                            d.child(
+                                div()
+                                    .debug_selector(move || format!("failed-again-why-{terminal}"))
+                                    .text_size(px(12.5))
+                                    .text_color(c(t.t2))
+                                    .whitespace_normal()
+                                    .child(why),
+                            )
+                        },
                     )
                     .child(match own_open {
                         Some(own) => div().id("own-answer").child(own.field.clone()),
@@ -2515,7 +2531,7 @@ impl Desk {
     }
 }
 
-/// Where a card's answers are drawn: on a card (the Inbox's reader, Home), whose head has Not
+/// Where a card's answers are drawn: on a card (the Inbox's reader), whose head has Not
 /// now, `keys` on the one the keys answer; or in the agent page's panel, with Done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AnswersIn {
@@ -2774,6 +2790,136 @@ fn unresolved_title(card: Option<&AskInfo>) -> String {
         Some(agent) => agent.to_string(),
         None => "qass".to_string(),
     }
+}
+
+/// How many of a failed agent's last rows its card shows.
+const FAILED_ROWS: usize = 6;
+
+/// The id of a failed agent's `Scrollback`, followed by the terminal.
+const FAILED: &str = "failed-rows-";
+
+impl Desk {
+    /// Whether Try again can type into `terminal` now, as a held reply is typed: only into an
+    /// agent still failed, over a fresh link to a computer reached, and once per failure.
+    pub(crate) fn again(&self, terminal: TerminalStream) -> Again {
+        let Some(row) = self.model.row(terminal) else {
+            return Again::Off("It has gone.".into());
+        };
+        if Kind::of(row) != Kind::Status(Status::Failed) {
+            return Again::Off("It is no longer failed.".into());
+        }
+        if !self.connected || !self.fresh {
+            return Again::Off("qoop is connecting again, so nothing can be typed now.".into());
+        }
+        if self.as_of(row.workspace).is_some() {
+            let machine = self
+                .model
+                .space(row.workspace)
+                .map_or_else(|| "Its computer".to_string(), state::machine_name);
+            return Again::Off(format!(
+                "{machine} is not reached, so nothing can be typed."
+            ));
+        }
+        // Sent for this failure: it has not acted since.
+        let sent = matches!(
+            self.said.get(&Slot::Agent(terminal)),
+            Some(Said::Sent { label, at })
+                if label == AGAIN && row.last_active_at_unix.is_none_or(|acted| acted <= *at)
+        );
+        if sent { Again::Sent } else { Again::Ready }
+    }
+
+    /// Try again on a failed agent: `continue` and Enter typed into it, as a reply is (no
+    /// restart exists). Nothing unless [`Self::again`] says it is ready.
+    pub(crate) fn try_again(&mut self, terminal: TerminalStream) {
+        if self.again(terminal) != Again::Ready {
+            return;
+        }
+        let _ = self.up.send(Up::Paste(terminal, AGAIN.as_bytes().to_vec()));
+        let _ = self.up.send(Up::Input(terminal, b"\r".to_vec()));
+        self.said.insert(
+            Slot::Agent(terminal),
+            Said::Sent {
+                label: AGAIN.into(),
+                at: crate::app::unix_now(),
+            },
+        );
+    }
+
+    /// Ask each failed agent for its last rows, once per thing it did: the Inbox's Failed card
+    /// shows them. One asked and not answered is not asked again until a new connection or a refusal
+    /// forgets it ([`Self::failed_rows_forget`], [`Self::failed_rows_came`]).
+    pub(crate) fn ask_failed_rows(&mut self) {
+        let wanted: Vec<(TerminalStream, Option<i64>)> = self
+            .model
+            .rows
+            .iter()
+            .filter(|r| Kind::of(r) == Kind::Status(Status::Failed))
+            .filter(|r| {
+                let asked = self.failed_asked.get(&r.terminal);
+                let read = self.failed_rows.get(&r.terminal).map(|(at, _)| at);
+                asked != Some(&r.last_active_at_unix) && read != Some(&r.last_active_at_unix)
+            })
+            .map(|r| (r.terminal, r.last_active_at_unix))
+            .collect();
+        for (terminal, at) in wanted {
+            self.failed_asked.insert(terminal, at);
+            self.ask(ControlRequest::Scrollback {
+                id: format!("{FAILED}{terminal}"),
+                terminal,
+                up: FAILED_ROWS * 2,
+                rows: FAILED_ROWS * 2,
+            });
+        }
+    }
+
+    /// A new connection: a `Scrollback` out went with the old one and is never answered, so
+    /// what was asked is asked again.
+    pub(crate) fn failed_rows_forget(&mut self) {
+        self.failed_asked.clear();
+    }
+
+    /// Take in a failed agent's last rows, or its refusal (asked again on the next listing);
+    /// false for any other answer.
+    pub(crate) fn failed_rows_came(&mut self, answer: &ControlResponse) -> bool {
+        let Some(terminal) = answer
+            .request_id()
+            .strip_prefix(FAILED)
+            .and_then(|t| t.parse::<u32>().ok())
+        else {
+            return false;
+        };
+        let asked = self.failed_asked.remove(&terminal);
+        let ControlResponse::Scrollback { lines, .. } = answer else {
+            return true;
+        };
+        // The rows under the last one written are the prompt's blank screen, not its words.
+        let end = lines
+            .iter()
+            .rposition(|l| !l.trim().is_empty())
+            .map_or(0, |at| at + 1);
+        let rows = lines[end.saturating_sub(FAILED_ROWS)..end]
+            .iter()
+            .map(|l| l.trim_end().to_string())
+            .collect();
+        if let Some(at) = asked {
+            self.failed_rows.insert(terminal, (at, rows));
+        }
+        true
+    }
+}
+
+/// What Try again types into a failed agent.
+const AGAIN: &str = "continue";
+
+/// Whether Try again can go now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Again {
+    Ready,
+    /// Sent for this failure: the card's Sent line says so, and it is not sent twice.
+    Sent,
+    /// Not now, and why.
+    Off(String),
 }
 
 #[cfg(test)]

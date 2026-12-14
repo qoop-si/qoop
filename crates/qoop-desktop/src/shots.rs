@@ -2,12 +2,13 @@
 //! the app connected to a running daemon, and steps from `QOOP_SHOTS` drive it. Ignored by
 //! default; run it with `--ignored` against an isolated stack, with `QOOP_RUNTIME_DIR=<s>`,
 //! `XDG_CONFIG_HOME=<s>/c`, `XDG_DATA_HOME=<s>/d`, `QOOP_SHOTS_DIR=<out>` and
-//! `QOOP_SHOTS="wait:3;shot:home;open:qass;shot:qass"` set.
+//! `QOOP_SHOTS="wait:3;shot:inbox;open:qass;shot:qass"` set.
 //!
-//! Steps, `;` apart: `wait:SECS`, `shot:NAME`, `open:inbox|board|schedules|settings|qass|home`,
+//! Steps, `;` apart: `wait:SECS`, `shot:NAME`, `open:inbox|board|schedules|settings|qass`,
 //! `agent:N` (terminal N's page), `click:X,Y`, `dbl:X,Y`, `wheel:X,Y,LINES` (positive up),
-//! `key:KEYS` (as `simulate_keystrokes` spells them), `type:TEXT`, `move:X,Y`. X and Y are points
-//! of the 1440 x 900 window.
+//! `key:KEYS` (as `simulate_keystrokes` spells them, space apart; a letter nothing takes is
+//! typed into the focused field), `move:X,Y`, `side:W` (the column W points wide). X and Y are
+//! points of the 1440 x 900 window.
 
 use std::borrow::Cow;
 use std::sync::Arc;
@@ -92,7 +93,6 @@ fn shots() {
                 let page = match (verb, arg) {
                     ("agent", n) => Page::Session(n.parse().expect("a terminal")),
                     (_, "inbox") => Page::Inbox,
-                    (_, "home") => Page::Home,
                     (_, "board") => Page::Board,
                     (_, "schedules") => Page::Schedules,
                     (_, "settings") => Page::Settings,
@@ -170,6 +170,17 @@ fn shots() {
                     .expect("the window");
                     cx.run_until_parked();
                 }
+                pump(&mut cx, 0.5);
+            }
+            "side" => {
+                cx.update_window(any, |root, _, cx| {
+                    let desk = root.downcast::<Desk>().expect("the desk");
+                    desk.update(cx, |d, cx| {
+                        d.side_w = arg.parse().expect("a width");
+                        cx.notify();
+                    });
+                })
+                .expect("the window");
                 pump(&mut cx, 0.5);
             }
             other => panic!("no step {other}"),

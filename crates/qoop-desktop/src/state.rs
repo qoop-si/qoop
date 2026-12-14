@@ -126,7 +126,7 @@ pub struct Model {
     pub stamps: BTreeMap<u32, i64>,
 }
 
-/// One line of home's lists: an awake agent's row, or a sleeping tab that held an agent.
+/// One line of the column's lists: an awake agent's row, or a sleeping tab that held an agent.
 #[derive(Clone, Copy, Debug)]
 pub enum Entry<'a> {
     Live(&'a AgentRow),
@@ -276,7 +276,7 @@ pub fn in_filter(entry: &Entry<'_>, tab: StateTab) -> bool {
     }
 }
 
-/// One space header and all its agents, as home lists them.
+/// One space header and all its agents, as the column lists them.
 pub struct Group<'a> {
     pub space: &'a WorkspaceRow,
     pub rows: Vec<Entry<'a>>,
@@ -791,7 +791,7 @@ pub fn holds(agents: usize, shells: usize) -> String {
     }
 }
 
-/// "1 schedule, 1 on", "3 schedules, 2 on": Home's Next runs card and the Schedules top bar.
+/// "1 schedule, 1 on", "3 schedules, 2 on": the Schedules tab and the Schedules top bar.
 pub fn schedules_line(schedules: &[ScheduleInfo]) -> String {
     let on = schedules.iter().filter(|s| !s.paused).count();
     format!("{}, {on} on", count(schedules.len(), "schedule"))
@@ -1932,10 +1932,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// A space where everything sleeps has no awake row at all: it is still on home, with its
-    /// sleeping agent. And an older daemon's sleeping row still counts once.
+    /// A space where everything sleeps has no awake row at all: it is still in the column, with
+    /// its sleeping agent. And an older daemon's sleeping row still counts once.
     #[test]
-    fn a_space_asleep_is_on_home_and_an_older_daemons_sleeper_counts_once() {
+    fn a_space_asleep_is_in_the_column_and_an_older_daemons_sleeper_counts_once() {
         let mut m = fixture();
         m.spaces
             .push(sleepy_space(7, "docs", &[(70, 70, Some("codex"), "")]));
@@ -1961,7 +1961,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn home_groups_by_space_without_qass_and_with_each_sleeping_tab_once() {
+    fn the_column_groups_by_space_without_qass_and_with_each_sleeping_tab_once() {
         let m = fixture();
         let groups = m.groups();
         let names: Vec<&str> = groups.iter().map(|g| g.space.name.as_str()).collect();

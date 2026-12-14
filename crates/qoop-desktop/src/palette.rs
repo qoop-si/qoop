@@ -83,8 +83,7 @@ impl Row {
     }
 }
 
-const PAGES: [(&str, Icon, Page); 6] = [
-    ("Home", Icon::Home, Page::Home),
+const PAGES: [(&str, Icon, Page); 5] = [
     ("Inbox", Icon::Inbox, Page::Inbox),
     ("Board", Icon::Board, Page::Board),
     ("Schedules", Icon::Clock, Page::Schedules),

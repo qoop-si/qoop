@@ -868,8 +868,8 @@ impl Desk {
             .on_click(cx.listener(|this, _, window, cx| this.open_palette(window, cx)))
     }
 
-    /// The pages as four icon tabs side by side: Home, Inbox with what waits, Board and
-    /// Schedules; the page on screen is the selected one. Too narrow for four, they wrap whole.
+    /// The pages as three icon tabs side by side: the Inbox with what waits, the Board and
+    /// Schedules; the page on screen is the selected one. Too narrow for three, they wrap whole.
     fn page_tabs(&self, inbox: &Inbox, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let tab = |id: &'static str,
                    which: Icon,
@@ -928,7 +928,6 @@ impl Desk {
             .flex_wrap()
             .gap(px(2.))
             .mt(px(6.))
-            .child(tab("nav-home", Icon::Home, "Home", Page::Home, 0, None, cx))
             .child(tab(
                 "nav-inbox",
                 Icon::Inbox,
@@ -1082,6 +1081,14 @@ impl Desk {
             format!("{label}, qass holds {}", state::count(cards, "card"))
         } else {
             label
+        }
+    }
+
+    /// Whether computer `m` answers now.
+    pub(crate) fn machine_up(&self, m: usize) -> bool {
+        match m {
+            0 => self.lost_at.is_none() && self.connected,
+            _ => self.machine_state(m) == MachineState::Live,
         }
     }
 

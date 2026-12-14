@@ -187,7 +187,7 @@ impl Desk {
     }
 
     /// Read the runs of every schedule of the machine shown: what the page shows while it is
-    /// open, else only the newest (home's "Last:" line).
+    /// open, else only the newest.
     pub(crate) fn ask_runs(&mut self, schedules: &[i64]) {
         let machine = self.sched_machine();
         let limit = if self.page == Page::Schedules {
@@ -254,7 +254,7 @@ impl Desk {
         if self.schedule_page.via.is_none() {
             self.ask_runs(&ids);
         } else {
-            // Home's "Last:" line keeps reading this Mac's newest run.
+            // This Mac's newest run keeps being read.
             for &schedule in &ids {
                 let id = link::fresh_id("runs");
                 self.schedule_page.asked.insert(id.clone(), (0, schedule));

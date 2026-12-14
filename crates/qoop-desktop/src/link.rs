@@ -664,10 +664,10 @@ mod tests {
             .expect("an answer")
     }
 
-    /// A real daemon's sleeping agent tab, read through the mux as the window reads it, is on
-    /// home: the daemon lists it under its space, not as an agent row.
+    /// A real daemon's sleeping agent tab, read through the mux as the window reads it, is in
+    /// the column: the daemon lists it under its space, not as an agent row.
     #[tokio::test]
-    async fn a_sleeping_agent_tab_of_a_real_daemon_is_on_home() {
+    async fn a_sleeping_agent_tab_of_a_real_daemon_is_in_the_column() {
         use crate::state::{Kind, Model};
         isolated_remotes();
         let d = qoop_testkit::TestDaemon::start().await;
@@ -760,7 +760,7 @@ mod tests {
             .groups()
             .into_iter()
             .find(|g| g.space.id == space)
-            .expect("the sleeping space is on home");
+            .expect("the sleeping space is in the column");
         let kinds: Vec<(u32, Kind)> = group
             .rows
             .iter()

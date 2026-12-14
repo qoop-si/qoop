@@ -1,5 +1,6 @@
 //! The column's lists under its head: the Agents strip (Spaces or Priority, and a new space),
-//! the state filter, and the spaces with their agents, newest first.
+//! the state filter, and the spaces with their agents, newest first. Each agent is one line:
+//! its title, then its state's mark (and a waiting one's age); the rest is in its name.
 //!
 //! The hold: while the pointer is over the column, or the keyboard drives inside it, the rows
 //! drawn stay where they are. Only the person's own changes (a fold, a rename, a new space, an
@@ -25,6 +26,10 @@ use crate::link;
 use crate::state::{self, Entry, Kind, SideView, StateTab};
 use crate::theme::{Theme, c, ca};
 use crate::ui::{self, Icon};
+
+/// The gap between two words of an agent row: one space of DM Sans at 13 px (3.46 px,
+/// measured with the shot harness's text system).
+pub(crate) const WORD_GAP: f32 = 3.5;
 
 /// A write to the spaces nobody answered is given up after this many seconds (the Board's).
 const SPACE_WAIT: i64 = 30;
@@ -1678,10 +1683,12 @@ impl Desk {
             })
     }
 
-    /// One agent of the list, on two lines: its whole title, wrapping (in Priority after its
-    /// space), then its state's mark and word in the state's ink, its age ("Needs you 3m",
-    /// "Working 12m") and qass's eye with its card count. A computer not reached greys it:
-    /// "Working as of 15:16".
+    /// One agent of the list, on one line: its title's words flowing and wrapping (in Priority
+    /// after its space), the state's mark right after the last word, never alone on a line, and
+    /// a Needs you row's age beside the mark. A word longer than the row breaks inside itself,
+    /// never cut. A computer not reached greys the row and says "as of 15:16" after the mark.
+    /// The state word, the age of any other row, "Sent 15:30" and qass's cards are in the
+    /// label, said by a screen reader and shown as the tooltip.
     fn agent_row(
         &self,
         entry: Entry<'_>,
@@ -1694,113 +1701,121 @@ impl Desk {
         let kind = entry.kind();
         let terminal = entry.terminal();
         let on = self.page == Page::Session(terminal);
-        let handed = matches!(entry, Entry::Live(r) if self.model.with_qass(r));
-        let cards = self.cards_of(terminal, entry.workspace()).len();
         let as_of = self.as_of(entry.workspace());
         let stale = as_of.is_some();
         let space = self.model.space(entry.workspace());
         let label = self.row_name(entry, inbox);
         let title = title.unwrap_or_else(|| entry.title());
-        // In Priority each row says its space, in its ink, before its title.
-        let text = match space.filter(|_| tagged) {
-            Some(w) => {
-                // Another computer's agent says which computer it is on, too.
-                let tag = match state::machine_of(w.id) {
-                    0 => state::short_space(w),
-                    _ => format!("{}/{}", state::machine_name(w), state::short_space(w)),
-                };
-                let highlight = gpui::HighlightStyle {
-                    color: Some(t.space(state::space_slot(w))),
-                    font_weight: Some(FontWeight::SEMIBOLD),
-                    ..Default::default()
-                };
-                gpui::StyledText::new(format!("{tag} {title}"))
-                    .with_highlights([(0..tag.len(), highlight)])
-            }
-            None => gpui::StyledText::new(title),
-        };
-        let (mark, word, age) = match &as_of {
-            Some(when) => (
-                ui::dots_mark(&state::mark_dots(kind, None), t.t3, 10.),
-                format!("{} {when}", capital(kind.word())),
-                None,
-            ),
-            None => (
-                ui::mark(kind, t, 10.),
-                capital(kind.word()),
-                self.side_age(entry, inbox),
-            ),
-        };
         let title_ink = match (stale, kind.needs_you()) {
             (true, _) => t.t3,
             (false, true) => t.ink,
             (false, false) => t.t1,
         };
-        ui::control(("tree-row", u64::from(terminal)), Role::Link, label, t)
-            .debug_selector(move || format!("tree-row-{terminal}"))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .py(px(3.))
-            .pr(px(8.))
-            // Under a space the title lines up with the space's name; in Priority, flush.
-            .pl(px(if tagged { 8. } else { 24. }))
-            .rounded(px(10.))
-            .text_size(px(13.))
-            .when(on, |d| ui::current(d, t))
-            .hover(|s| ui::paint(s, t.hover()))
-            .child(
-                div()
-                    .debug_selector(move || format!("tree-title-{terminal}"))
-                    .min_w_0()
-                    .whitespace_normal()
-                    .line_height(px(18.))
-                    .text_color(c(title_ink))
-                    .child(text),
-            )
-            .child(
-                div()
-                    .debug_selector(move || format!("tree-state-{terminal}"))
-                    .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_x(px(5.))
-                    .text_size(px(11.5))
-                    .child(mark)
-                    .child(
-                        div()
-                            .text_color(c(if stale { t.t3 } else { ui::word_ink(kind, t) }))
-                            .child(word),
-                    )
-                    .children(age.map(|age| div().text_color(c(t.t3)).child(age)))
-                    .children(self.sent_word(terminal).filter(|_| !stale).map(|sent| {
-                        div()
-                            .debug_selector(move || format!("tree-sent-{terminal}"))
-                            .text_color(c(t.t2))
-                            .child(sent)
-                    }))
-                    .when(handed || cards > 0, |d| {
-                        d.child(
-                            div()
-                                .debug_selector(move || format!("tree-cards-{terminal}"))
-                                .flex_none()
-                                .flex()
-                                .items_center()
-                                .gap(px(3.))
-                                .px(px(5.))
-                                .rounded(px(8.))
-                                .bg(ca(t.needs_bg))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(c(t.needs_text))
-                                .child(ui::icon(Icon::Eye, 11., c(t.t2)))
-                                .when(cards > 0, |d| d.child(cards.to_string())),
-                        )
-                    }),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                this.open(Page::Session(terminal), window, cx)
-            }))
-            .into_any_element()
+        let word = |w: &str| {
+            div()
+                .min_w_0()
+                .whitespace_normal()
+                .line_height(px(18.))
+                .text_color(c(title_ink))
+                .child(w.to_string())
+        };
+        // In Priority each row says its space, in its ink, before its title; another
+        // computer's agent says which computer it is on, too.
+        let tag = space.filter(|_| tagged).map(|w| {
+            let tag = match state::machine_of(w.id) {
+                0 => state::short_space(w),
+                _ => format!("{}/{}", state::machine_name(w), state::short_space(w)),
+            };
+            word(&tag)
+                .text_color(t.space(state::space_slot(w)))
+                .font_weight(FontWeight::SEMIBOLD)
+        });
+        let mut words: Vec<&str> = title.split_whitespace().collect();
+        let last = words.pop();
+        let mark = match &as_of {
+            Some(_) => ui::dots_mark(&state::mark_dots(kind, None), t.t3, 10.),
+            None => ui::mark(kind, t, 10.),
+        };
+        let age = (kind.needs_you() && !stale)
+            .then(|| self.side_age(entry, inbox))
+            .flatten();
+        ui::control(
+            ("tree-row", u64::from(terminal)),
+            Role::Link,
+            label.clone(),
+            t,
+        )
+        .debug_selector(move || format!("tree-row-{terminal}"))
+        .tooltip(ui::tip_text(label, *t))
+        .flex()
+        .flex_row()
+        .flex_wrap()
+        .items_center()
+        // A gap falls only between two words on one line, so no line ends on a space.
+        .gap_x(px(WORD_GAP))
+        .py(px(3.))
+        .pr(px(8.))
+        // Under a space the title lines up with the space's name; in Priority, flush.
+        .pl(px(if tagged { 8. } else { 24. }))
+        .rounded(px(10.))
+        .text_size(px(13.))
+        .when(on, |d| ui::current(d, t))
+        .hover(|s| ui::paint(s, t.hover()))
+        .children(tag)
+        .children(
+            words
+                .into_iter()
+                .enumerate()
+                .map(|(n, w)| word(w).debug_selector(move || format!("tree-word-{terminal}-{n}"))),
+        )
+        // The last word, the mark and the age never part: the mark stays on the last
+        // word's line, and the word can still break inside itself (the mark then sits at the
+        // foot of it, on its last line).
+        .child(
+            div()
+                .debug_selector(move || format!("tree-tail-{terminal}"))
+                .flex()
+                .items_end()
+                .min_w_0()
+                .children(
+                    last.map(|w| word(w).debug_selector(move || format!("tree-last-{terminal}"))),
+                )
+                .child(
+                    div()
+                        .debug_selector(move || format!("tree-mark-{terminal}"))
+                        .flex_none()
+                        .h(px(18.))
+                        .flex()
+                        .items_center()
+                        .when(last.is_some(), |d| d.ml(px(5.)))
+                        .child(mark),
+                )
+                .children(age.map(|age| {
+                    div()
+                        .debug_selector(move || format!("tree-age-{terminal}"))
+                        .flex_none()
+                        .ml(px(5.))
+                        .line_height(px(18.))
+                        .text_size(px(11.5))
+                        .text_color(c(t.needs_text))
+                        .child(age)
+                })),
+        )
+        // Grey alone is not enough to say a row is stale, and Priority has no computer
+        // heading to say it.
+        .children(as_of.map(|when| {
+            div()
+                .debug_selector(move || format!("tree-asof-{terminal}"))
+                .min_w_0()
+                .whitespace_normal()
+                .text_size(px(11.5))
+                .text_color(c(t.t3))
+                .child(when)
+        }))
+        .on_click(
+            cx.listener(move |this, _, window, cx| this.open(Page::Session(terminal), window, cx)),
+        )
+        .into_any_element()
     }
 
     /// The word a held row that left says now: the agent's own state, or "Closed" once it is
@@ -1876,8 +1891,10 @@ fn state_words(kinds: impl Iterator<Item = Kind>) -> Vec<(String, Option<Kind>)>
         .collect()
 }
 
-/// A state word at the head of a row's second line: "Idle", "Sleeping", "Needs you".
-fn capital(word: &str) -> String {
+/// `text` with its first letter capital: a daemon's refusal ("its agent has not said which
+/// conversation this is yet") read as a sentence.
+fn capital_first(text: &str) -> String {
+    let word = text.trim();
     let mut chars = word.chars();
     chars.next().map_or_else(String::new, |first| {
         first.to_uppercase().chain(chars).collect()
@@ -1905,10 +1922,4 @@ fn icon_button(id: impl Into<ElementId>, label: &str, icon: Icon, t: &Theme) -> 
         .rounded(px(6.))
         .hover(|s| ui::paint(s, t.hover()))
         .child(ui::icon(icon, 14., c(t.t1)))
-}
-
-/// `text` with its first letter capital: a daemon's refusal ("its agent has not said which
-/// conversation this is yet") read as a sentence.
-fn capital_first(text: &str) -> String {
-    capital(text.trim())
 }

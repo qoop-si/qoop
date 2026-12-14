@@ -1,4 +1,4 @@
-//! The window headless, on GPUI's test platform: home from fixture rows, the prefix keys, New
+//! The window headless, on GPUI's test platform: the column from fixture rows, the prefix keys, New
 //! work's keyboard path, and the input method in the text field.
 
 use gpui::{AppContext, Entity, EntityInputHandler, TestAppContext, VisualTestContext};
@@ -26,10 +26,8 @@ fn open_with(
     vcx.update(|window, cx| {
         desk.update(cx, |d, cx| {
             d.apply(Down::Connected, window, cx);
-            // The window opens on Home (`the_window_opens_on_home`); most tests begin on the Inbox.
-            assert_eq!(d.page, Page::Home);
-            d.page = Page::Inbox;
-            d.back = Page::Inbox;
+            assert_eq!(d.page, Page::Inbox);
+            assert_eq!(d.back, Page::Inbox);
             d.config_path = std::path::PathBuf::from("/nonexistent/qoop/config.toml");
             d.pet_path = std::path::PathBuf::from("/nonexistent/qoop/avatar.json");
             d.model = fixture();
@@ -1789,8 +1787,8 @@ fn the_local_daemon_down_offers_start_and_no_remote_retry(cx: &mut TestAppContex
 }
 
 /// Every control at the column's top takes the ring: from the window's own focus, Tab once
-/// reaches the fold toggle, twice qass (its agent page), three times Go to, then the tabs Home,
-/// Inbox, Board and Schedules, then New agent, each focused with a key as the last input (what
+/// reaches the fold toggle, twice qass (its agent page), three times Go to, then the tabs Inbox,
+/// Board and Schedules, then New agent, each focused with a key as the last input (what
 /// `focus_visible` draws the ring on), and Space presses the one that has it.
 #[gpui::test]
 fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
@@ -1819,10 +1817,9 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
     };
     for (tabs, link, from) in [
         (2, Page::Session(9), Page::Inbox),
-        (4, Page::Home, Page::Inbox),
-        (5, Page::Inbox, Page::Settings),
-        (6, Page::Board, Page::Inbox),
-        (7, Page::Schedules, Page::Inbox),
+        (4, Page::Inbox, Page::Settings),
+        (5, Page::Board, Page::Inbox),
+        (6, Page::Schedules, Page::Inbox),
     ] {
         vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(from, window, cx)));
         vcx.run_until_parked();
@@ -1855,7 +1852,7 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
     // New agent: Space opens its sheet.
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
     vcx.run_until_parked();
-    press(&mut vcx, 8, "New agent");
+    press(&mut vcx, 7, "New agent");
     assert!(
         desk.read_with(&vcx, |d, _| d.sheet.is_some()),
         "New agent opens"
@@ -1891,7 +1888,7 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
         "Space opens the menu"
     );
     vcx.simulate_keystrokes("escape");
-    // In order after New agent (8): the order switch (9), the strip's + (10), then the state
+    // In order after New agent (7): the order switch (8), the strip's + (9), then the state
     // tabs some agent is in, the computers' headings and each space's fold and +. Each by Tab
     // from the window, each pressed with Space.
     let reset = |vcx: &mut VisualTestContext| {
@@ -1910,20 +1907,20 @@ fn every_sidebar_link_takes_tab_and_its_ring(cx: &mut TestAppContext) {
         vcx.run_until_parked();
     };
     reset(&mut vcx);
-    press(&mut vcx, 9, "the order switch");
+    press(&mut vcx, 8, "the order switch");
     assert_eq!(
         desk.read_with(&vcx, |d, _| d.side_view),
         crate::state::SideView::Priority
     );
     reset(&mut vcx);
-    press(&mut vcx, 10, "the strip's +");
+    press(&mut vcx, 9, "the strip's +");
     assert_eq!(
         desk.read_with(&vcx, |d, _| d.space_edit.as_ref().map(|e| e.target)),
         Some(crate::column::EditFor::New)
     );
     // Further on, by as many Tabs as it takes: the Working tab, acme-web's fold, its +.
     let mut found = (false, false, false);
-    for n in 11..40 {
+    for n in 10..40 {
         reset(&mut vcx);
         press(&mut vcx, n, "a column control");
         let (filter, fold, sheet) = desk.read_with(&vcx, |d, _| {
@@ -3690,9 +3687,17 @@ fn tab_card(id: &str, terminal: u32, status: &str) -> qoop_runtime::control::Ask
     .expect("card")
 }
 
-/// The count beside an agent on Home (the sidebar's, off Home, in the next test): its open cards only, nothing at zero,
-/// and never on a remote agent whose number matches a card's (a card names this Mac's
-/// terminal; the mux numbers a remote's its own way).
+/// What an agent row of the sidebar is named, its tooltip too: `row_name` of its live row.
+fn row_label(desk: &Entity<Desk>, vcx: &VisualTestContext, terminal: u32) -> String {
+    desk.read_with(vcx, |d, _| {
+        let row = d.model.row(terminal).expect("its row");
+        d.row_name(crate::state::Entry::Live(row), &d.inbox())
+    })
+}
+
+/// The count an agent row's name says: its open cards only, nothing at zero, and never on a
+/// remote agent whose number matches a card's (a card names this Mac's terminal; the mux
+/// numbers a remote's its own way).
 #[gpui::test]
 fn an_agent_row_counts_its_open_question_cards(cx: &mut TestAppContext) {
     let (desk, mut vcx, _rx) = open(cx);
@@ -3709,15 +3714,16 @@ fn an_agent_row_counts_its_open_question_cards(cx: &mut TestAppContext) {
     });
     vcx.run_until_parked();
     assert!(
-        vcx.debug_bounds("tree-cards-1").is_some(),
-        "the sidebar counts"
+        row_label(&desk, &vcx, 1).ends_with(", qass holds 2 cards"),
+        "the sidebar counts: {}",
+        row_label(&desk, &vcx, 1)
     );
     assert!(
-        vcx.debug_bounds("tree-cards-3").is_none(),
+        !row_label(&desk, &vcx, 3).contains("qass holds"),
         "nothing at zero"
     );
     assert!(
-        vcx.debug_bounds("tree-cards-2164260865").is_none(),
+        !row_label(&desk, &vcx, 0x8100_0001).contains("qass holds"),
         "not a remote agent's"
     );
     desk.read_with(&vcx, |d, _| {
@@ -3745,8 +3751,8 @@ fn the_session_page_lists_its_agents_cards(cx: &mut TestAppContext) {
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("card-Q1").is_some(), "the oldest opened");
     assert!(
-        vcx.debug_bounds("tree-cards-1").is_some(),
-        "the sidebar counts, off Home"
+        row_label(&desk, &vcx, 1).contains("qass holds 2 cards"),
+        "the sidebar counts on an agent's page"
     );
     assert!(
         vcx.debug_bounds("card-row-Q2").is_some(),
@@ -4287,26 +4293,51 @@ fn a_waiting_card_says_what_it_said_and_not_now_puts_it_away(cx: &mut TestAppCon
     );
 }
 
-/// The window opens on Home (the owner, 2026-12-01: "where is our home page?"): what waits on
-/// the person as answerable cards, the agents working now, the computers. A working agent
-/// opens its page; the Inbox link opens the Inbox.
+/// The window opens on the Inbox, with nothing before it (`open` checks `page` and `back`): the
+/// list and the oldest card are drawn, and Escape leaves it where it is.
 #[gpui::test]
-fn the_window_opens_on_home(cx: &mut TestAppContext) {
+fn the_window_opens_on_the_inbox(cx: &mut TestAppContext) {
     let (desk, mut vcx, _rx) = open(cx);
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
     vcx.run_until_parked();
-    assert!(vcx.debug_bounds("home").is_some(), "Home is drawn");
+    assert!(vcx.debug_bounds("inbox-listbox").is_some(), "the list");
+    assert!(vcx.debug_bounds("inbox-row-t2").is_some(), "what waits");
     assert!(
         vcx.debug_bounds("inbox-card-t2").is_some(),
-        "what waits, as its card"
+        "the oldest, as its card"
     );
-    assert!(vcx.debug_bounds("home-computer-0").is_some(), "This Mac");
-    click_on(&mut vcx, "home-agent-1");
-    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(1));
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
-    vcx.run_until_parked();
-    click_on(&mut vcx, "home-inbox");
+    vcx.simulate_keystrokes("escape");
     assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Inbox);
+}
+
+/// Escape on the Board opened from the Inbox the window opened on goes back to that Inbox, and
+/// there does nothing, nor does `ctrl-a i` (no page is before it). Schedules keeps its Escape:
+/// it closes the calendar and never leaves the page.
+#[gpui::test]
+fn escape_on_the_board_goes_back_to_the_launch_inbox(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Board, window, cx)));
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("escape");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Inbox);
+    vcx.simulate_keystrokes("escape");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Inbox);
+    vcx.simulate_keystrokes("ctrl-a i");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Inbox);
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            d.open(Page::Schedules, window, cx);
+            d.schedule_page.calendar = true;
+        })
+    });
+    vcx.run_until_parked();
+    vcx.simulate_keystrokes("escape");
+    assert!(
+        desk.read_with(&vcx, |d, _| !d.schedule_page.calendar),
+        "Escape closes the calendar"
+    );
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Schedules);
+    vcx.simulate_keystrokes("escape");
+    assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Schedules);
 }
 
 /// An agent that ended its turn waiting for words gets ready answers, as a question with options
@@ -6782,7 +6813,7 @@ fn listed_with(name: &str, waiting: bool) -> ControlResponse {
 }
 
 /// The column's top, in order down: the corner's fold toggle, qass, Go to, the page tabs, New
-/// agent, the Agents strip; the tabs Home, Inbox, Board and Schedules side by side on one row.
+/// agent, the Agents strip; the tabs Inbox, Board and Schedules side by side on one row.
 /// No small Inbox list, no wordmark and no gear in the column: Settings is the band's.
 #[gpui::test]
 fn the_column_head_is_qass_go_to_tabs_new_agent(cx: &mut TestAppContext) {
@@ -6793,10 +6824,10 @@ fn the_column_head_is_qass_go_to_tabs_new_agent(cx: &mut TestAppContext) {
             .unwrap_or_else(|| panic!("{s} is not drawn"))
             .origin
     };
-    let down = ["side-toggle", "nav-qass", "goto", "nav-home", "new-work"];
+    let down = ["side-toggle", "nav-qass", "goto", "nav-inbox", "new-work"];
     let ys: Vec<_> = down.iter().map(|s| at(&mut vcx, s)).collect();
     assert!(ys.windows(2).all(|w| w[0].y < w[1].y), "{down:?} at {ys:?}");
-    let tabs = ["nav-home", "nav-inbox", "nav-board", "nav-schedules"];
+    let tabs = ["nav-inbox", "nav-board", "nav-schedules"];
     let xs: Vec<_> = tabs.iter().map(|s| at(&mut vcx, s)).collect();
     assert!(
         xs.windows(2).all(|w| w[0].y == w[1].y && w[0].x < w[1].x),
@@ -7274,14 +7305,13 @@ fn the_qass_block_opens_qass_and_says_when_it_asks(cx: &mut TestAppContext) {
     assert_eq!(desk.read_with(&vcx, |d, _| d.page), Page::Session(9));
 }
 
-/// The four tabs open their pages, and the one on screen is the selected one; the Inbox's
+/// The three tabs open their pages, and the one on screen is the selected one; the Inbox's
 /// carries the count of what waits.
 #[gpui::test]
 fn the_page_tabs_open_their_pages(cx: &mut TestAppContext) {
     let (desk, mut vcx, _rx) = open(cx);
     assert!(vcx.debug_bounds("nav-inbox-count").is_some(), "1 waits");
     let pages = [
-        ("nav-home", Page::Home),
         ("nav-board", Page::Board),
         ("nav-schedules", Page::Schedules),
         ("nav-inbox", Page::Inbox),
@@ -7371,7 +7401,7 @@ fn go_to_filters_by_the_typed_words_and_enter_opens_the_agent(cx: &mut TestAppCo
         "palette-agent-1",
         "palette-agent-2",
         "palette-space-1",
-        "palette-page-home",
+        "palette-page-inbox",
         "palette-action-new",
     ] {
         assert!(vcx.debug_bounds(row).is_some(), "{row} before typing");
@@ -7386,7 +7416,7 @@ fn go_to_filters_by_the_typed_words_and_enter_opens_the_agent(cx: &mut TestAppCo
     for gone in [
         "palette-agent-1",
         "palette-space-1",
-        "palette-page-home",
+        "palette-page-inbox",
         "palette-action-new",
     ] {
         assert!(vcx.debug_bounds(gone).is_none(), "{gone} is dropped");
@@ -8168,54 +8198,130 @@ fn the_filter_shows_one_state_and_says_how_many_are_hidden(cx: &mut TestAppConte
     assert!(vcx.debug_bounds("side-filter-note").is_none());
 }
 
-/// An agent row is two lines: its whole title, wrapping in the column's width (never cut),
-/// then its state's word and its age.
+/// An agent row is one line: its title's words flow and wrap in the column, one space apart,
+/// never cut (a 60-character token breaks inside itself, mid-title or last); the mark sits right
+/// after the last word, on its line; a Needs you row has its age there, any other none; the state
+/// word and the age are in the row's name, not drawn.
 #[gpui::test]
-fn an_agent_row_wraps_its_whole_title_over_its_state_and_age(cx: &mut TestAppContext) {
+fn an_agent_row_is_one_line_with_its_mark_after_the_title(cx: &mut TestAppContext) {
     let (desk, mut vcx, _rx) = open(cx);
-    let long = "Refactor the payment gateway adapter into smaller modules with tests and docs";
-    vcx.update(|_, cx| {
-        desk.update(cx, |d, cx| {
+    let titled = |vcx: &mut VisualTestContext, title: &str| {
+        desk.update(vcx, |d, cx| {
             let row = d
                 .model
                 .rows
                 .iter_mut()
                 .find(|r| r.terminal == 1)
                 .expect("1");
-            row.agent_title = Some(long.into());
+            row.agent_title = Some(title.into());
             row.last_active_at_unix = Some(2000 - 12 * 60);
+            // Agent 2 waits on the person since 3 minutes ago.
+            d.model.rows[1].last_active_at_unix = Some(2000 - 3 * 60);
             cx.notify();
-        })
+        });
+        vcx.run_until_parked();
+    };
+    let at = |vcx: &mut VisualTestContext, s: String| {
+        vcx.debug_bounds(s.clone().leak())
+            .unwrap_or_else(|| panic!("{s} is not drawn"))
+    };
+    let right = |b: gpui::Bounds<gpui::Pixels>| b.origin.x + b.size.width;
+    let bottom = |b: gpui::Bounds<gpui::Pixels>| b.origin.y + b.size.height;
+    // Short: one line, the mark right after the last word, one space between the words.
+    titled(&mut vcx, "Fix tax");
+    let row = at(&mut vcx, "tree-row-1".into());
+    let first = at(&mut vcx, "tree-word-1-0".into());
+    let last = at(&mut vcx, "tree-last-1".into());
+    let mark = at(&mut vcx, "tree-mark-1".into());
+    assert!(
+        mark.origin.y < bottom(first) && bottom(mark) > first.origin.y,
+        "on the first word's line: {mark:?} {first:?}"
+    );
+    assert!(mark.origin.x >= right(last), "right of the last word");
+    let gap = last.origin.x - right(first);
+    assert!(
+        (gap - gpui::px(crate::column::WORD_GAP)).abs() <= gpui::px(1.),
+        "one space apart: {gap:?}"
+    );
+    assert!(vcx.debug_bounds("tree-state-1").is_none(), "no second line");
+    assert!(
+        vcx.debug_bounds("tree-age-1").is_none(),
+        "a working row: no age"
+    );
+    assert!(
+        vcx.debug_bounds("tree-age-2").is_some(),
+        "Needs you: its age"
+    );
+    let name = row_label(&desk, &vcx, 1);
+    assert!(name.contains("Working, 12 minutes"), "{name}");
+    // Long: it wraps, and the mark is on the last line, inside the row.
+    titled(
+        &mut vcx,
+        "Refactor the payment gateway adapter into smaller modules with tests and docs",
+    );
+    let row2 = at(&mut vcx, "tree-row-1".into());
+    let first = at(&mut vcx, "tree-word-1-0".into());
+    let tail = at(&mut vcx, "tree-tail-1".into());
+    let mark = at(&mut vcx, "tree-mark-1".into());
+    assert!(row2.size.height > row.size.height, "wrapped: {row2:?}");
+    assert!(mark.origin.y > bottom(first), "on the last line");
+    assert!(
+        mark.origin.y >= tail.origin.y && bottom(mark) <= bottom(tail),
+        "with the last word"
+    );
+    assert!(right(mark) <= right(row2), "inside the row");
+    // A 60-character token, mid-title and last: inside the row.
+    let token = "src/components/checkout/TaxRoundingForEuropeanOrder.spec.tsx";
+    assert_eq!(token.len(), 60);
+    titled(&mut vcx, &format!("Trace {token} before the release"));
+    let row3 = at(&mut vcx, "tree-row-1".into());
+    let mid = at(&mut vcx, "tree-word-1-1".into());
+    assert!(right(mid) <= right(row3), "mid-title: {mid:?} in {row3:?}");
+    titled(&mut vcx, &format!("Read the log at {token}"));
+    let row4 = at(&mut vcx, "tree-row-1".into());
+    let last = at(&mut vcx, "tree-last-1".into());
+    let mark = at(&mut vcx, "tree-mark-1".into());
+    assert!(right(last) <= right(row4), "last: {last:?} in {row4:?}");
+    assert!(right(mark) <= right(row4), "its mark too");
+}
+
+/// An agent row whose title is empty (a held title can be) draws its mark alone, with no margin
+/// before it, and its name still says what it is.
+#[gpui::test]
+fn an_agent_row_with_an_empty_title_draws_its_mark_alone(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    pointer_on_column(&mut vcx);
+    desk.update(&mut vcx, |d, cx| {
+        d.held
+            .as_mut()
+            .expect("held")
+            .titles
+            .insert(1, String::new());
+        cx.notify();
     });
     vcx.run_until_parked();
-    let side = vcx.debug_bounds("sidebar").expect("the column");
-    let title = vcx.debug_bounds("tree-title-1").expect("its title");
-    let line = vcx.debug_bounds("tree-state-1").expect("its state line");
-    assert!(
-        title.size.height > gpui::px(30.),
-        "wrapped over more than one line: {title:?}"
-    );
-    assert!(
-        title.origin.x + title.size.width <= side.origin.x + side.size.width,
-        "inside the column"
-    );
-    assert!(
-        line.origin.y >= title.origin.y + title.size.height,
-        "the state under the title"
-    );
-    let (name, age) = desk.read_with(&vcx, |d, _| {
-        let inbox = d.inbox();
-        let agents = d.model.agents();
-        let one = agents
-            .iter()
-            .find(|e| e.terminal() == 1)
-            .copied()
-            .expect("1");
-        (d.row_name(one, &inbox), d.side_age(one, &inbox))
-    });
-    assert!(name.starts_with(long), "the whole title: {name}");
+    assert!(vcx.debug_bounds("tree-word-1-0").is_none(), "no word");
+    assert!(vcx.debug_bounds("tree-last-1").is_none(), "no last word");
+    let tail = vcx.debug_bounds("tree-tail-1").expect("its tail");
+    let mark = vcx.debug_bounds("tree-mark-1").expect("its mark");
+    assert_eq!(mark.origin.x, tail.origin.x, "no margin before the mark");
+    let name = row_label(&desk, &vcx, 1);
     assert!(name.contains("Working"), "{name}");
-    assert_eq!(age.as_deref(), Some("12m"));
+}
+
+/// A failed agent's row draws its mark and no age; its name says Failed and how long since it
+/// failed (its wait in the Inbox).
+#[gpui::test]
+fn a_failed_row_says_failed_and_how_long_in_its_label(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    answer(&desk, &mut vcx, failed_listing(1960));
+    let since = desk.read_with(&vcx, |d, _| d.inbox().since_of(2));
+    assert!(since.is_some(), "an Inbox item");
+    assert!(vcx.debug_bounds("tree-mark-2").is_some(), "its mark");
+    assert!(vcx.debug_bounds("tree-age-2").is_none(), "no age drawn");
+    let name = row_label(&desk, &vcx, 2);
+    let span = crate::state::spoken_span(2000 - since.expect("since"));
+    assert!(name.contains(&format!("Failed, {span}")), "{name}");
 }
 
 /// A folded space says what it holds in words, the states that want a person first, each in
@@ -8377,6 +8483,10 @@ fn a_computer_not_reached_says_why_offers_retry_and_keeps_its_rows_greyed(cx: &m
     assert!(
         vcx.debug_bounds("tree-row-2164260865").is_some(),
         "its agent"
+    );
+    assert!(
+        vcx.debug_bounds("tree-asof-2164260865").is_some(),
+        "its row says as of when, not only in grey"
     );
     assert_eq!(
         desk.read_with(&vcx, |d, _| d.heading_count(remote, true)),
@@ -10232,15 +10342,14 @@ fn held_pick(desk: &Entity<Desk>, vcx: &VisualTestContext) -> Option<crate::stat
     desk.read_with(vcx, |d, _| d.holds.held.last().map(|h| h.pick.clone()))
 }
 
-/// Home's Needs you: the oldest card has the keys. A digit is the agent's own answer of that
+/// The Inbox: the oldest card has the keys. A digit is the agent's own answer of that
 /// number and no other (Explain's number is no key there); `q` hands it to qass, `e` asks the
 /// agent to explain, `w` opens the field for one's own words; `u` undoes each.
 #[gpui::test]
-fn home_keys_answer_the_oldest_card(cx: &mut TestAppContext) {
+fn inbox_keys_answer_the_oldest_card(cx: &mut TestAppContext) {
     use crate::state::{Pick, Slot};
     let (desk, mut vcx, _rx) = open(cx);
     answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100), (1, 11, 1, 300)]));
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("inbox-card-t3").is_some(), "the oldest");
     assert!(vcx.debug_bounds("card-keys").is_some(), "it says the keys");
@@ -10292,12 +10401,11 @@ fn home_keys_answer_the_oldest_card(cx: &mut TestAppContext) {
 
 /// Not now: `x` puts the card with the keys away, and so does a click on another card's.
 #[gpui::test]
-fn home_not_now_puts_the_card_away(cx: &mut TestAppContext) {
+fn inbox_not_now_puts_the_card_away(cx: &mut TestAppContext) {
     use crate::state::Slot;
     let (desk, mut vcx, mut rx) = open(cx);
     vcx.simulate_resize(gpui::size(gpui::px(1440.), gpui::px(1600.)));
     answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100), (1, 11, 1, 300)]));
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
     vcx.run_until_parked();
     sent(&mut rx);
     let put = |rx: &mut UnboundedReceiver<Up>| -> Vec<u32> {
@@ -10345,25 +10453,13 @@ fn home_not_now_puts_the_card_away(cx: &mut TestAppContext) {
     assert_eq!(put(&mut rx), vec![1], "a click on it");
 }
 
-/// A failed agent is on Home's right, not under Needs you: its last rows are read once and
-/// shown, and Try again types `continue` and Enter into it.
+/// The Inbox's card of a failed agent shows its last rows, read once: at most six, the blank
+/// screen under the words left out, in a box under the line said from them, with Try again and
+/// Open the agent beside it.
 #[gpui::test]
-fn home_try_again_types_continue_into_a_failed_agent(cx: &mut TestAppContext) {
+fn the_inbox_failed_card_shows_its_last_rows(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);
-    let mut rows = fixture().rows;
-    rows[1].status = Some("failed".into());
-    rows[1].state = "failed".into();
-    rows[1].last_active_at_unix = Some(1900);
-    answer(
-        &desk,
-        &mut vcx,
-        ControlResponse::Agents {
-            id: "agents".into(),
-            agents: rows,
-            splits: Vec::new(),
-            qass_checks: None,
-        },
-    );
+    answer(&desk, &mut vcx, failed_listing(1900));
     let asked: Vec<(String, u32)> = sent(&mut rx)
         .into_iter()
         .filter_map(|up| match up {
@@ -10379,6 +10475,8 @@ fn home_try_again_types_continue_into_a_failed_agent(cx: &mut TestAppContext) {
         vec![("failed-rows-2".to_string(), 2)],
         "its rows, once"
     );
+    let mut lines: Vec<String> = (1..=8).map(|n| format!("row {n}")).collect();
+    lines.extend(["API Error: Connection error.".to_string(), String::new()]);
     answer(
         &desk,
         &mut vcx,
@@ -10386,34 +10484,29 @@ fn home_try_again_types_continue_into_a_failed_agent(cx: &mut TestAppContext) {
             id: "failed-rows-2".into(),
             terminal: 2,
             from: 0,
-            total: 3,
-            lines: vec!["sh-3.2$ claude".into(), "failed".into(), String::new()],
+            total: lines.len() as u64,
+            lines,
         },
     );
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
     vcx.run_until_parked();
     assert_eq!(
         desk.read_with(&vcx, |d, _| d.failed_rows.get(&2).map(|r| r.1.clone())),
-        Some(vec!["sh-3.2$ claude".to_string(), "failed".to_string()]),
-        "the blank screen under the words left out"
+        Some(vec![
+            "row 4".to_string(),
+            "row 5".to_string(),
+            "row 6".to_string(),
+            "row 7".to_string(),
+            "row 8".to_string(),
+            "API Error: Connection error.".to_string(),
+        ]),
+        "the last six, the blank screen under the words left out"
     );
-    assert!(vcx.debug_bounds("home-failed-2").is_some(), "under Failed");
-    assert!(vcx.debug_bounds("home-failed-rows-2").is_some(), "its rows");
-    assert!(
-        vcx.debug_bounds("inbox-card-t2").is_none(),
-        "not under Needs you"
-    );
-    sent(&mut rx);
-    click_on(&mut vcx, "home-again-2");
-    let ups = sent(&mut rx);
-    let at = ups
-        .iter()
-        .position(|u| matches!(u, Up::Paste(2, b) if b == b"continue"))
-        .unwrap_or_else(|| panic!("continue typed: {ups:?}"));
-    assert!(
-        matches!(&ups[at + 1], Up::Input(2, b) if b == b"\r"),
-        "then Enter: {ups:?}"
-    );
+    let line = vcx.debug_bounds("failed-line-2").expect("the failure line");
+    let rows = vcx.debug_bounds("failed-rows-2").expect("its rows");
+    assert!(rows.origin.y > line.origin.y, "under the line");
+    for id in ["failed-again-2", "open-agent-2"] {
+        assert!(vcx.debug_bounds(id).is_some(), "{id} is drawn");
+    }
 }
 
 /// A failed agent's card in the Inbox says what it failed on and can be answered: Try again types
@@ -10466,40 +10559,6 @@ fn the_inbox_card_of_a_failed_agent_can_be_answered(cx: &mut TestAppContext) {
     assert!(
         matches!(&ups[at + 1], Up::Input(2, b) if b == b"\r"),
         "then Enter: {ups:?}"
-    );
-}
-
-/// Working now names each agent by its whole title, wrapped, never cut.
-#[gpui::test]
-fn home_working_now_names_are_whole(cx: &mut TestAppContext) {
-    let (desk, mut vcx, _rx) = open(cx);
-    let long = "Refactor the payment gateway adapter into smaller modules with tests and keep \
-        every word of this title on screen";
-    let mut rows = fixture().rows;
-    rows[0].agent_title = Some(long.into());
-    answer(
-        &desk,
-        &mut vcx,
-        ControlResponse::Agents {
-            id: "agents".into(),
-            agents: rows,
-            splits: Vec::new(),
-            qass_checks: None,
-        },
-    );
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
-    vcx.run_until_parked();
-    let title = vcx
-        .debug_bounds("home-agent-title-1")
-        .expect("the working agent's title");
-    let side = vcx.debug_bounds("home-side").expect("the right column");
-    assert!(
-        title.size.height > gpui::px(30.),
-        "wrapped onto more lines: {title:?}"
-    );
-    assert!(
-        title.origin.x + title.size.width <= side.origin.x + side.size.width,
-        "inside its column"
     );
 }
 
@@ -10603,8 +10662,9 @@ fn the_column_row_says_sent_until_the_state_moves_again(cx: &mut TestAppContext)
     let ControlRequest::AnswerMenu { id, .. } = asked else {
         unreachable!()
     };
-    assert!(
-        vcx.debug_bounds("tree-sent-2").is_none(),
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.sent_word(2)),
+        None,
         "not before it went"
     );
     answer(
@@ -10619,7 +10679,6 @@ fn the_column_row_says_sent_until_the_state_moves_again(cx: &mut TestAppContext)
         clock.len() == 5 && clock.as_bytes()[2] == b':',
         "a local clock: {word}"
     );
-    assert!(vcx.debug_bounds("tree-sent-2").is_some(), "on the row");
     let name = |desk: &Entity<Desk>, vcx: &VisualTestContext| {
         desk.read_with(vcx, |d, _| {
             let inbox = d.inbox();
@@ -10654,15 +10713,15 @@ fn the_column_row_says_sent_until_the_state_moves_again(cx: &mut TestAppContext)
     // The move the answer made: still said.
     answer(&desk, &mut vcx, moved("working"));
     assert!(
-        vcx.debug_bounds("tree-sent-2").is_some(),
+        name(&desk, &vcx).contains(", Sent "),
         "while it works on it"
     );
     answer(&desk, &mut vcx, moved("working"));
-    assert!(vcx.debug_bounds("tree-sent-2").is_some(), "the same state");
+    assert!(name(&desk, &vcx).contains(", Sent "), "the same state");
     // The next move: gone, from its name too.
     answer(&desk, &mut vcx, moved("done"));
     assert!(
-        vcx.debug_bounds("tree-sent-2").is_none(),
+        desk.read_with(&vcx, |d, _| d.sent_word(2)).is_none(),
         "the state moved again"
     );
     assert!(!name(&desk, &vcx).contains("Sent"));
@@ -10709,18 +10768,21 @@ fn typed_continue(ups: &[Up]) -> usize {
 /// the rows are fresh it is off and says why; once sent it goes until the agent acts again; an
 /// agent that recovered gets nothing.
 #[gpui::test]
-fn home_try_again_goes_once_and_only_while_it_can(cx: &mut TestAppContext) {
+fn try_again_goes_once_and_only_while_it_can(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);
     answer(&desk, &mut vcx, failed_listing(1900));
     desk.update(&mut vcx, |d, cx| {
         d.fresh = false;
         cx.notify();
     });
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
     vcx.run_until_parked();
-    assert!(vcx.debug_bounds("home-again-2").is_none(), "not pressable");
-    assert!(vcx.debug_bounds("home-again-off-2").is_some(), "off");
-    assert!(vcx.debug_bounds("home-again-why-2").is_some(), "with why");
+    assert!(
+        vcx.debug_bounds("failed-again-2").is_none(),
+        "not pressable"
+    );
+    assert!(vcx.debug_bounds("failed-again-off-2").is_some(), "off");
+    assert!(vcx.debug_bounds("failed-again-why-2").is_some(), "with why");
     sent(&mut rx);
     desk.update(&mut vcx, |d, _| d.try_again(2));
     assert_eq!(
@@ -10733,15 +10795,21 @@ fn home_try_again_goes_once_and_only_while_it_can(cx: &mut TestAppContext) {
         cx.notify();
     });
     vcx.run_until_parked();
-    click_on(&mut vcx, "home-again-2");
+    click_on(&mut vcx, "failed-again-2");
     assert_eq!(typed_continue(&sent(&mut rx)), 1, "typed once");
-    assert!(vcx.debug_bounds("home-again-2").is_none(), "gone once sent");
+    assert!(
+        vcx.debug_bounds("failed-again-2").is_none(),
+        "gone once sent"
+    );
     desk.update(&mut vcx, |d, _| d.try_again(2));
     assert_eq!(typed_continue(&sent(&mut rx)), 0, "never twice");
     // It acted and failed again: Try again is back.
     let later = crate::app::unix_now() + 5;
     answer(&desk, &mut vcx, failed_listing(later));
-    assert!(vcx.debug_bounds("home-again-2").is_some(), "a new failure");
+    assert!(
+        vcx.debug_bounds("failed-again-2").is_some(),
+        "a new failure"
+    );
     // It recovered before the click: nothing typed.
     let mut rows = fixture().rows;
     rows[1].status = Some("working".into());
@@ -10760,7 +10828,7 @@ fn home_try_again_goes_once_and_only_while_it_can(cx: &mut TestAppContext) {
 /// A failed agent's rows asked and never answered are asked again after a new connection; a
 /// refusal is asked again on the next listing; one out is never asked twice.
 #[gpui::test]
-fn home_failed_rows_are_asked_again_when_unanswered(cx: &mut TestAppContext) {
+fn failed_rows_are_asked_again_when_unanswered(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);
     let asked = |rx: &mut UnboundedReceiver<Up>| -> usize {
         let rows = |r: &ControlRequest| matches!(r, ControlRequest::Scrollback { terminal: 2, .. });
@@ -10802,24 +10870,6 @@ fn home_failed_rows_are_asked_again_when_unanswered(cx: &mut TestAppContext) {
     assert_eq!(asked(&mut rx), 0, "read: not asked again until it acts");
 }
 
-/// The failed card on Home has Not now, as the Inbox's card for a failure does.
-#[gpui::test]
-fn home_failed_card_has_not_now(cx: &mut TestAppContext) {
-    let (desk, mut vcx, mut rx) = open(cx);
-    answer(&desk, &mut vcx, failed_listing(1900));
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
-    vcx.run_until_parked();
-    sent(&mut rx);
-    click_on(&mut vcx, "card-x-t2");
-    assert!(
-        sent(&mut rx).iter().any(|u| matches!(
-            u,
-            Up::Request(r) if matches!(**r, ControlRequest::PutAway { terminal: 2, .. })
-        )),
-        "Not now puts it away"
-    );
-}
-
 /// `w` on a card whose field is open keeps its words and only gives it the keys; opening the
 /// field of another keeps the first one's words as its draft.
 #[gpui::test]
@@ -10827,7 +10877,7 @@ fn writing_my_own_never_loses_the_words_in_an_open_field(cx: &mut TestAppContext
     use crate::state::Slot;
     let (desk, mut vcx, _rx) = open(cx);
     answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100), (1, 11, 1, 300)]));
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
     vcx.run_until_parked();
     std::thread::sleep(qoop_tui::answers::ARMING);
     vcx.simulate_keystrokes("w");
@@ -10852,35 +10902,6 @@ fn writing_my_own_never_loses_the_words_in_an_open_field(cx: &mut TestAppContext
         desk.read_with(&vcx, |d, _| d.drafts.get(&Slot::Agent(3)).cloned()),
         Some("half an answer".to_string()),
         "the first one's words wait as its draft"
-    );
-}
-
-/// A key on Home acts on the card with the keys, and that card is scrolled into view.
-#[gpui::test]
-fn a_key_on_home_brings_its_card_into_view(cx: &mut TestAppContext) {
-    let (desk, mut vcx, _rx) = open(cx);
-    vcx.simulate_resize(gpui::size(gpui::px(1200.), gpui::px(700.)));
-    answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100), (1, 11, 1, 300)]));
-    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Home, window, cx)));
-    vcx.run_until_parked();
-    let list = vcx.debug_bounds("home-waiting").expect("Needs you");
-    vcx.simulate_event(gpui::ScrollEvent {
-        position: list.center(),
-        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
-        ..Default::default()
-    });
-    vcx.run_until_parked();
-    let card = |vcx: &mut VisualTestContext| vcx.debug_bounds("inbox-card-t3").expect("its card");
-    assert!(card(&mut vcx).origin.y < list.origin.y, "scrolled away");
-    std::thread::sleep(qoop_tui::answers::ARMING);
-    vcx.simulate_keystrokes("1");
-    vcx.run_until_parked();
-    vcx.run_until_parked();
-    let top = card(&mut vcx).origin.y;
-    assert!(
-        top >= list.origin.y - gpui::px(16.) && top < list.origin.y + list.size.height,
-        "back in view: {top:?} under {:?}",
-        list.origin.y
     );
 }
 
