@@ -44,8 +44,7 @@ use crate::ui;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
-    /// Where the window opens: what waits, what works, the computers, what runs next.
-    Home,
+    /// Where the window opens: what waits on the person.
     Inbox,
     Session(TerminalStream),
     Qass,
@@ -209,7 +208,7 @@ pub struct Desk {
     /// stop it was read at: a Reply card shows it in place of "It ended its turn".
     pub(crate) last_words: HashMap<u32, (Option<String>, String)>,
     /// A failed agent's last rows (read with `Scrollback`), under when it last did something:
-    /// Home's Failed card shows them.
+    /// The Inbox's Failed card shows them.
     pub(crate) failed_rows: HashMap<u32, (Option<i64>, Vec<String>)>,
     /// The failed agents whose rows are asked and not answered yet, under when they last did
     /// something.
@@ -455,8 +454,8 @@ impl Desk {
                 },
                 ..Model::default()
             },
-            page: Page::Home,
-            back: Page::Home,
+            page: Page::Inbox,
+            back: Page::Inbox,
             side_open: true,
             side_toggle: cx.focus_handle().tab_stop(true),
             worked_in: None,
@@ -1119,10 +1118,12 @@ impl Desk {
             return;
         }
         // Escape leaves the Inbox or the Board for the page before them, and the terminal never
-        // hears it: an Escape typed into an agent interrupts its turn. Not from a field, which
-        // keeps its keys.
+        // hears it: an Escape typed into an agent interrupts its turn. `back` is only set from a
+        // page that is neither, so the one such page it holds is the Inbox the window opened on:
+        // the Board goes back to it, and that Inbox has no page before it. Not from a field,
+        // which keeps its keys.
         if matches!(self.page, Page::Inbox | Page::Board)
-            && !matches!(self.back, Page::Inbox | Page::Board)
+            && self.back != self.page
             && keys::typed(k) == "escape"
             && !self.typing_in_field(window, cx)
         {
@@ -1323,7 +1324,7 @@ impl Desk {
         )
     }
 
-    /// While a question card is on screen, the Inbox or Home is: a digit picks its answer, `q`,
+    /// While a question card is on screen, the Inbox is: a digit picks its answer, `q`,
     /// `e`, `w` and `x` are the card's own offers and Not now there, `u` undoes the pick, Enter in
     /// the own-answer field holds those words. On an agent's page that waits, its Answer panel
     /// takes the same keys for that agent (digits while the terminal has the keys, `q`, `e` and
@@ -1342,14 +1343,14 @@ impl Desk {
             return;
         }
         // The Board has no cards to answer: its digits are the person's own.
-        let on_cards = matches!(self.page, Page::Inbox | Page::Home) && self.sheet.is_none();
-        // `u` is Undo on the Inbox and Home while anything is on hold (the focused card's pick,
+        let on_cards = self.page == Page::Inbox && self.sheet.is_none();
+        // `u` is Undo on the Inbox while anything is on hold (the focused card's pick,
         // else the newest), and on an agent's page, the terminal focused or not, only while a pick
         // for that agent is held and the menu it was made on is still up (a card's: while the card
         // is open). Once the menu is gone it is a letter for the terminal again, and anywhere else
         // it is one too: `ls -lu` never undoes anything.
         if keys::typed(k) == "u" {
-            let slot = if matches!(self.page, Page::Inbox | Page::Home) {
+            let slot = if self.page == Page::Inbox {
                 let list = self.inbox();
                 self.keyed_item(&list)
                     .map(|i| i.slot)
@@ -1804,7 +1805,6 @@ impl Desk {
 
     pub(crate) fn title(&self) -> (String, Option<String>) {
         match self.page {
-            Page::Home => ("Home".into(), None),
             Page::Inbox => ("Inbox".into(), None),
             Page::Session(t) => {
                 let row = self.model.row(t);
@@ -1858,9 +1858,6 @@ impl Desk {
             .flex_col();
         let padded = |page: AnyElement| div().flex_1().min_h_0().p(px(12.)).child(page);
         match self.page {
-            Page::Home => body
-                .child(padded(self.home_page(inbox, t, cx)))
-                .into_any_element(),
             Page::Inbox => body.child(self.inbox_page(inbox, t, cx)).into_any_element(),
             Page::Board => body.child(self.board_page(inbox, t, cx)).into_any_element(),
             Page::Session(_) => body

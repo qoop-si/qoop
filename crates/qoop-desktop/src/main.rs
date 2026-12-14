@@ -1,4 +1,4 @@
-//! qoop desktop: home, sessions and the Inbox over this machine's daemon and its remotes.
+//! qoop desktop: the Inbox and sessions over this machine's daemon and its remotes.
 //! A `bench` build with flags runs the Phase 0 measurement window instead (`view.rs`).
 
 #[cfg(target_os = "macos")]
@@ -15,8 +15,6 @@ mod column;
 mod element;
 #[cfg(target_os = "macos")]
 mod field;
-#[cfg(target_os = "macos")]
-mod home;
 #[cfg(target_os = "macos")]
 mod inbox;
 #[cfg(target_os = "macos")]
