@@ -1,4 +1,5 @@
-//! Kiro CLI, screens built from the terminal interface bundled in its 2.28.0 package.
+//! Kiro CLI, screens built from the terminal interface bundled in its 2.28.0 package and
+//! checked against 3.10.2.
 
 use super::*;
 use AgentRuntimeState::{Blocked, Idle, Working};
@@ -35,6 +36,47 @@ fn an_approval_dialog_is_a_blocker() {
         "approval_dialog",
         Blocked,
     );
+    // 3.10.2's hint row.
+    assert_rule(
+        "kiro",
+        &[
+            "  shell requires approval · trust options                esc to cancel",
+            "  ❯ Allow once",
+            "    Deny once",
+            "  y allow once · n deny once · t create allow rule · d create deny rule",
+            "> Kiro is working · 4s · Type to queue · tab to steer",
+        ],
+        "approval_dialog",
+        Blocked,
+    );
+    let quoted = [
+        "It shows:",
+        "  shell requires approval",
+        "  y allow once · n deny once",
+        "> ask a question, or describe a task ↵",
+        "  claude-sonnet-4 · 12%",
+    ];
+    assert_not_rule("kiro", &quoted, "approval_dialog");
+    assert_no_blocker("kiro", &quoted);
+}
+
+#[test]
+fn the_workspace_trust_question_is_a_setup_gate() {
+    let screen = [
+        "Trust this workspace?",
+        "This folder can contain hooks, agents, MCP servers and workflows that run commands",
+        "  Trust, continue    Don't trust",
+    ];
+    assert_rule("kiro", &screen, "trust_workspace", Blocked);
+    assert!(verdict("kiro", &screen).is_some_and(|v| v.setup_gate));
+    let quoted = [
+        "It asks Trust this workspace? first:",
+        "Trust this workspace?",
+        "  Trust, continue    Don't trust",
+        "> ask a question, or describe a task ↵",
+    ];
+    assert_not_rule("kiro", &quoted, "trust_workspace");
+    assert_no_blocker("kiro", &quoted);
 }
 
 #[test]
@@ -142,6 +184,15 @@ fn the_composer_is_idle() {
     assert_rule("kiro", COMPOSER, "composer_placeholder", Idle);
     assert_rule(
         "kiro",
+        &[
+            "> ask a question, or describe a task ↵",
+            "  claude-sonnet-4 · 12%",
+        ],
+        "composer_placeholder",
+        Idle,
+    );
+    assert_rule(
+        "kiro",
         &["> ask a question or describe a task ↵  ·  exit plan mode: shift+tab"],
         "composer_placeholder",
         Idle,
@@ -173,4 +224,63 @@ fn a_live_gate_under_scrollback_is_still_a_gate() {
         "  Yes, I accept",
     ]);
     assert_rule("kiro", &screen, "trust_all_tools_warning", Blocked);
+}
+
+const RULE: &str =
+    "────────────────────────────────────────────────────────────────────────────────";
+
+/// The bottom of a real 3.10.2 screen (2026-12-13): the status row, then the composer.
+fn real(above: &[&'static str], composer: &'static str) -> Vec<&'static str> {
+    let mut screen = above.to_vec();
+    screen.extend([
+        RULE,
+        "Default · auto · ◔ 1%                                ~/project",
+        composer,
+    ]);
+    screen
+}
+
+#[test]
+fn real_screens_read_working_and_idle() {
+    let thinking = real(
+        &["  Do the thing.", "ᗣ Thinking... (esc to cancel)"],
+        "›  Kiro is working · 1s · Type to steer · Ctrl+S to queue",
+    );
+    assert_eq!(verdict("kiro", &thinking).map(|v| v.state), Some(Working));
+    let steering = real(
+        &["◦ ran 1 command · 1 failed                                        6.8s"],
+        "›  Kiro is working · 3s · Type to steer · Ctrl+S to queue",
+    );
+    assert_rule("kiro", &steering, "working_placeholder", Working);
+    let idle = real(
+        &[
+            "• The exit code was 0.",
+            "▸ Credits: turn 0.03 • session 0.03 | Time: 5s",
+        ],
+        "›  ask a question or describe a task ↵",
+    );
+    assert_rule("kiro", &idle, "composer_placeholder", Idle);
+}
+
+#[test]
+fn the_real_approval_menu_is_a_blocker() {
+    let screen = [
+        RULE,
+        " Run test.sh and capture exit code requires approval",
+        " shell → sh test.sh",
+        " ❯ Allow once                                         ",
+        "   Deny once                                          ",
+        "   Create allow rule to approve future similar actions",
+        "   Create deny rule to block future similar actions   ",
+        " ───────────────────────────────────────────────────────────",
+        "   Allow once and enable Approve for me               ",
+        "   Approve for me lets Kiro approve routine actions, block risky ones, and ask when unsure.",
+        RULE,
+        " esc to close · ↑↓ to navigate · ↵ to select · Tab to edit",
+    ];
+    assert_rule("kiro", &screen, "approval_menu", Blocked);
+    // The same rows quoted in an answer have the composer under them.
+    let quoted = real(&screen[1..5], "›  ask a question or describe a task ↵");
+    assert_not_rule("kiro", &quoted, "approval_menu");
+    assert_no_blocker("kiro", &quoted);
 }

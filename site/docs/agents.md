@@ -50,13 +50,21 @@ rules or the hook carry the state.
 | OpenCode | yes | full (plugin) | its open source, plus screens from real sessions |
 | Gemini CLI | yes | full | its open source |
 | Cursor agent | yes | partial | its package |
+| Pi | yes | full (extension) | its open source |
+| Grok Build, Crush | yes | full | their open source |
+| Kiro CLI | yes | full | its package |
+| Antigravity CLI | yes | full | its binary and documentation |
 | Amp | resume only | not set up by `qoop hooks install` | its package (no screen layout in it) |
-| Qwen Code, Kilo, Cline, Kimi, Maki, Pi, Hermes, Grok | yes | none or conversation id | their open source |
-| GitHub Copilot CLI, Factory Droid, Qoder CLI, Kiro | yes | none or conversation id | their packages |
+| Qwen Code, Kilo, Cline, Kimi, Maki, Hermes | yes | none or conversation id | their open source |
+| GitHub Copilot CLI, Factory Droid, Qoder CLI | yes | none or conversation id | their packages |
 | Devin | working and idle only | none | its binary and documentation |
 | Muse | startup gates only | none | its binary and documentation |
-| Antigravity | resume only | none | its binary and documentation |
 | Aider, Goose | generic | not set up by `qoop hooks install` | generic rules |
+
+Grok Build also runs the hooks of Claude Code and Cursor. qoop's Claude, Codex and Cursor hooks
+stay quiet there, so a Grok tab is reported once, as Grok. Crush reports through its hook only
+when each tab runs its own Crush: in client-server mode one shared server runs every tab's
+hooks, and the screen carries the state.
 
 Anything else is read by the generic rules, and a shell reads as a shell.
 

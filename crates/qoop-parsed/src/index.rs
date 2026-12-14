@@ -8,11 +8,11 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use agentparse::Roots;
-use agentparse::{Agent, EntryKind, Session, SessionRef, Source};
+use agentparse::{Agent, EntryKind, Session, SessionRef, Source, Warning};
 use serde::{Deserialize, Serialize};
 
 /// The width of a bucket: every whole and half-hour time zone has its midnight on an edge.
@@ -137,7 +137,13 @@ fn headless(session: &Session) -> bool {
     match session.agent {
         Agent::Claude => said("entrypoint") == Some("sdk-cli"),
         Agent::Codex => said("source").is_some_and(|s| !matches!(s, "cli" | "vscode")),
-        Agent::Opencode | Agent::Gemini => false,
+        Agent::Opencode
+        | Agent::Gemini
+        | Agent::Antigravity
+        | Agent::Pi
+        | Agent::Grok
+        | Agent::Crush
+        | Agent::Kiro => false,
     }
 }
 
@@ -210,24 +216,56 @@ impl Index {
         }
         // A root that could not be read this time (a warning names a path under it) is not a
         // history that is gone: what it held is kept until a read sees it again. The other
-        // roots still forget what left them. A warning under no root keeps everything.
+        // roots still forget what left them. A warning under no root keeps everything. Roots nest
+        // (`~/.gemini/antigravity-cli` is in `~/.gemini`), so a path belongs to the deepest root
+        // it is under. A Crush project's database sits in the project, under no root: a warning
+        // about one is placed at the database, and its sessions' keys (`<db>#<id>`) with it.
         if !warnings.is_empty() {
-            let homes: Vec<String> = [&roots.claude, &roots.codex, &roots.opencode, &roots.gemini]
-                .into_iter()
-                .flatten()
-                .map(|p| p.display().to_string())
-                .collect();
-            let warned: Vec<&String> = homes
-                .iter()
-                .filter(|h| warnings.iter().any(|w| w.message.starts_with(h.as_str())))
-                .collect();
-            let unplaced = warnings
-                .iter()
-                .any(|w| !homes.iter().any(|h| w.message.starts_with(h.as_str())));
+            let place = |w: &Warning| {
+                w.message
+                    .split_once(": ")
+                    .map_or(w.message.clone(), |(p, _)| p.to_string())
+            };
+            let homes: Vec<PathBuf> = [
+                &roots.claude,
+                &roots.codex,
+                &roots.opencode,
+                &roots.gemini,
+                &roots.antigravity,
+                &roots.pi,
+                &roots.grok,
+                &roots.crush,
+                &roots.kiro,
+            ]
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain(
+                warnings
+                    .iter()
+                    .map(place)
+                    .filter(|p| p.ends_with("crush.db"))
+                    .map(PathBuf::from),
+            )
+            .collect();
+            let owner = |path: &str| {
+                homes
+                    .iter()
+                    .filter(|h| {
+                        Path::new(path).starts_with(h)
+                            || h.to_str()
+                                .and_then(|h| path.strip_prefix(h))
+                                .is_some_and(|rest| rest.starts_with('#'))
+                    })
+                    .max_by_key(|h| h.components().count())
+            };
+            let places: Vec<Option<&PathBuf>> = warnings.iter().map(|w| owner(&place(w))).collect();
+            let unplaced = places.iter().any(Option::is_none);
+            let warned: Vec<&PathBuf> = places.into_iter().flatten().collect();
             let held: Vec<String> = self
                 .entries
                 .keys()
-                .filter(|k| unplaced || warned.iter().any(|h| k.starts_with(h.as_str())))
+                .filter(|k| unplaced || owner(k).is_some_and(|o| warned.contains(&o)))
                 .cloned()
                 .collect();
             for key in held {
@@ -732,6 +770,91 @@ mod tests {
             1,
             "an unreadable history is not an empty one"
         );
+    }
+
+    /// The five agents come in through `Roots` like the first four. A Crush project whose
+    /// database is gone this time keeps its sessions, and the other roots still forget what
+    /// left them.
+    #[test]
+    fn a_crush_project_gone_this_time_keeps_its_sessions_and_claude_still_forgets() {
+        let id = "11111111-1111-4111-8111-111111111111";
+        let root = claude_root(&[("-w-a", id, vec![user(T0, "/w/a", "one")])]);
+        let project = tempfile::tempdir().unwrap();
+        let data = project.path().join(".crush");
+        std::fs::create_dir_all(&data).unwrap();
+        let sql = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../qoop-history/tests/fixtures/crush/crush.sql");
+        rusqlite::Connection::open(data.join("crush.db"))
+            .unwrap()
+            .execute_batch(&std::fs::read_to_string(sql).unwrap())
+            .unwrap();
+        let crush = tempfile::tempdir().unwrap();
+        let registry =
+            serde_json::json!({"projects": [{"path": project.path(), "data_dir": data}]});
+        std::fs::write(crush.path().join("projects.json"), registry.to_string()).unwrap();
+        let r = Roots {
+            crush: Some(crush.path().to_path_buf()),
+            ..roots(root.path())
+        };
+        let mut index = Index::default();
+        index.refresh(&r, 1);
+        let agents = |index: &Index| {
+            let mut a: Vec<Agent> = index.summaries().iter().map(|s| s.agent).collect();
+            a.sort_by_key(|a| a.as_str());
+            a
+        };
+        assert_eq!(agents(&index), [Agent::Claude, Agent::Crush, Agent::Crush]);
+        std::fs::rename(&data, project.path().join("moved")).unwrap();
+        std::fs::remove_file(root.path().join(format!("projects/-w-a/{id}.jsonl"))).unwrap();
+        index.refresh(&r, 1);
+        assert_eq!(agents(&index), [Agent::Crush, Agent::Crush]);
+    }
+
+    /// Antigravity's root sits inside Gemini's. An Antigravity history that cannot be read this
+    /// time keeps its own sessions, and Gemini, the shorter root, still forgets what left it.
+    #[test]
+    fn nested_roots_hold_only_the_deepest_ones_sessions() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = tempfile::tempdir().unwrap();
+        let gemini = home.path().join(".gemini");
+        let chats = gemini.join("tmp/p/chats");
+        std::fs::create_dir_all(&chats).unwrap();
+        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let chat = chats.join("session-2026-03-24T11-21-aaaaaaaa.jsonl");
+        std::fs::copy(
+            fixtures.join("tests/fixtures/gemini/gemini-new-session.jsonl"),
+            &chat,
+        )
+        .unwrap();
+        let antigravity = gemini.join("antigravity-cli");
+        let logs =
+            antigravity.join("brain/7a1c0d2e-0000-4000-8000-000000000201/.system_generated/logs");
+        std::fs::create_dir_all(&logs).unwrap();
+        std::fs::copy(
+            fixtures.join("../qoop-history/tests/fixtures/antigravity/brain/7a1c0d2e-0000-4000-8000-000000000201/.system_generated/logs/transcript_full.jsonl"),
+            logs.join("transcript_full.jsonl"),
+        )
+        .unwrap();
+        let r = Roots {
+            gemini: Some(gemini),
+            antigravity: Some(antigravity.clone()),
+            ..Roots::default()
+        };
+        let agents = |index: &Index| {
+            let mut a: Vec<&str> = index.summaries().iter().map(|s| s.agent.as_str()).collect();
+            a.sort();
+            a.dedup();
+            a
+        };
+        let mut index = Index::default();
+        index.refresh(&r, 1);
+        assert_eq!(agents(&index), ["antigravity", "gemini"]);
+        let brain = antigravity.join("brain");
+        std::fs::set_permissions(&brain, std::fs::Permissions::from_mode(0o000)).unwrap();
+        std::fs::remove_file(&chat).unwrap();
+        index.refresh(&r, 1);
+        std::fs::set_permissions(&brain, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(agents(&index), ["antigravity"]);
     }
 
     fn summary(key: &str, cwd: &str, buckets: Vec<(i64, u64, u32)>, child: bool) -> Summary {

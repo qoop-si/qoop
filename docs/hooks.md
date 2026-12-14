@@ -14,7 +14,7 @@ case where a weaker source may overrule a stronger one under ADR-008.
 
 ```text
 qoop hooks status               which are installed, and which agents are not present
-qoop hooks install              every agent on this machine it can install for (a config entry, or opencode's plugin file)
+qoop hooks install              every agent on this machine it can install for (a config entry, or a file in the agent's own folder)
 qoop hooks install claude       one of them
 qoop hooks uninstall claude     exactly what was installed, and nothing else
 ```
@@ -87,8 +87,61 @@ configuration entry it needs in its own header.
 | droid    | session only | https://docs.factory.ai/harness/hooks                                  | `hooks/session/qoop-session-hook.sh` |
 | qwen     | session only | https://qwenlm.github.io/qwen-code-docs/en/users/features/hooks/       | `hooks/session/qoop-session-hook.sh` |
 | qodercli | session only | https://docs.qoder.com/cli/hooks                                       | `hooks/session/qoop-session-hook.sh` |
+| antigravity | yes       | https://antigravity.google/docs/hooks.md                               | `hooks/state/qoop-state-hook.sh` |
+| grok     | yes          | Grok Build's own `docs/user-guide/10-hooks.md` (2.0.21)                 | `hooks/grok/qoop.json`, `hooks/state/qoop-state-hook.sh` |
+| crush    | yes          | charmbracelet/crush `internal/hooks`                                    | `hooks/state/qoop-state-hook.sh` |
+| kiro     | yes          | https://kiro.dev/docs/hooks/                                           | `hooks/kiro/qoop.json`, `hooks/state/qoop-state-hook.sh` |
+| pi       | yes          | pi's `docs/extensions.md`                                              | `hooks/pi/qoop.ts`               |
 
 Notes:
+
+- antigravity, grok, crush, kiro: one shared script, installed once per agent under that
+  agent's name (`qoop-<agent>-hook.sh`), with the state as its argument per event, as for
+  Gemini. It reads each agent's own spelling of the event (`hook_event_name` or
+  `hookEventName`) and of the conversation (`session_id`, `sessionId`, Antigravity's
+  `conversationId`, or `GROK_SESSION_ID`, `KIRO_SESSION_ID`, `CRUSH_SESSION_ID`). A prompt
+  is a `user` event with the prompt's head, a tool call a `tool` event, a turn's end `done`.
+  Kiro and Antigravity are given the task rules at session start and with each prompt, Kiro
+  as plain text and Antigravity as an injected system message (`injectSteps`); Grok Build
+  and Crush discard what a session-start or prompt hook prints, so they get none.
+- antigravity: a hook named `qoop` at the root of `~/.gemini/config/hooks.json`, for
+  `SessionStart`, `PreInvocation` and `Stop`. `PreInvocation` fires on every prompt, with
+  `invocationNum` 0 and the prompt in `lastUserInput`, and stands for the prompt event. It
+  stops after each run of the model, so only a `Stop` with `fullyIdle` true is a turn's end.
+  Its tool events take matcher groups rather than plain commands and are not registered, so
+  no tool label; a permission prompt has no event, and the screen reads it.
+- grok: `~/.grok/hooks/qoop.json` (`$GROK_HOME/hooks`), Claude's shape. Grok Build 2.x keeps
+  a session's transcript at `~/.grok/agent-host/sessions/<id>/session.sqlite`; the 1.x
+  `sessions/<cwd>/<id>/updates.jsonl` is still read. `Notification` is
+  blocked only for `permission_prompt` and `elicitation_dialog`; an event from inside a
+  sub-agent (it carries `subagentType`) is not the tab's, and `SubagentStart`/`SubagentStop`
+  count sub-agents by `subagentId`. On quit Grok sends `SessionEnd`, then a `Stop` with
+  reason `shutdown`, which ends no turn and is not reported. Its `SessionStart` comes once
+  the input box is already at rest, at launch and on a resume, so it reports only the
+  session id. Grok Build also runs the hooks
+  in `~/.claude/settings.json` and `~/.cursor/hooks.json` (and reserves a switch for
+  Codex's), with `GROK_HOOK_EVENT` set: qoop's claude, codex and cursor hooks exit at once
+  when it is set, so a grok tab is reported once, by its own hook.
+- crush: flat entries under `"hooks"` in `~/.config/crush/crush.json`
+  (`$CRUSH_GLOBAL_CONFIG/crush.json`, else `$XDG_CONFIG_HOME/crush/crush.json`). In
+  client-server mode (`CRUSH_CLIENT_SERVER` true, from the variable or
+  `options.experimental.client_server`) every tab's hooks run in one shared server, with the
+  environment of the tab that started it, so the hook reports nothing there and the screen
+  carries the state.
+- kiro: `~/.kiro/hooks/qoop.json` (`$KIRO_HOME/hooks`), which Kiro loads in every workspace
+  whichever agent runs. Its `SessionStart` comes after the first prompt's `UserPromptSubmit`,
+  inside that turn, so it reports only the session id. `PermissionRequest` is left out: Kiro
+  fires it about 2.5 s before its menu shows, while its spinner still turns and clears the
+  blocked at once, so the screen reads the menu instead.
+- pi: the extension `~/.pi/agent/extensions/qoop.ts` (`$PI_CODING_AGENT_DIR/extensions`),
+  installed only when pi's agent directory exists, since `pi` is also other programs' name.
+  It calls `qoop hook-report` itself: `session_start` starting, `agent_start` working with
+  the prompt `before_agent_start` saw (pi draws its Working line only then, after every
+  `before_agent_start` handler: reported earlier, the screen still at rest read idle over
+  it), `tool_call` a tool, `agent_settled` idle. Pi has no permission prompt, so
+  a Pi tab is not expected to read blocked. The extension also maps an extension's dialog
+  (`ui_prompt_start`/`end`) to blocked, which no real Pi capture has shown yet. The rules asked for at session start go with the first
+  prompt, as a message pi keeps out of the transcript view, and one line with each later one.
 
 - copilot, droid, qwen, qodercli: one shared script, installed once per agent
   under that agent's name, registered for `SessionStart` only. It reports the
@@ -162,9 +215,11 @@ Notes:
    `--session-id`, read out of that agent's hook payload on stdin (claude's
    `session_id`, codex's `session_id`, gemini's `session_id` or
    `GEMINI_SESSION_ID`, cursor's `session_id`/`conversation_id`, goose's
-   `session_id`) or out of the plugin event (`data.sessionID` for
-   opencode, `thread.id` for amp). A payload with no id reports with no flag,
-   same as before.
+   `session_id`, antigravity's `conversationId`, grok's `sessionId` or
+   `GROK_SESSION_ID`, crush's and kiro's `session_id`) or out of the plugin
+   event (`data.sessionID` for opencode, `thread.id` for amp, the session
+   manager's id for pi). A payload with no id reports with no flag, same as
+   before.
 3. The daemon admits the report through the existing token and generation
    check, assigns its own per-terminal counter as the observation sequence,
    and applies the normal acceptance rule. The hook's wall clock travels as
@@ -241,6 +296,16 @@ shape in each case:
 - goose: a plugin directory with `hooks/hooks.json` pointing at
   `hooks/goose/qoop-hook.sh` (project `.agents/plugins/` or user
   `~/.agents/plugins/`).
+- antigravity: a hook named `qoop` at the root of `~/.gemini/config/hooks.json`, each event
+  a list of `{ "type": "command", "command": ... }`, as its documentation writes them, with
+  the state as the script's argument.
+- grok, kiro: `qoop hooks install grok kiro`, or copy `hooks/grok/qoop.json` into
+  `~/.grok/hooks/` and `hooks/kiro/qoop.json` into `~/.kiro/hooks/`, with
+  `QOOP_HOOK_SCRIPT` replaced by the path of a copy of `hooks/state/qoop-state-hook.sh`
+  named `qoop-grok-hook.sh` or `qoop-kiro-hook.sh`.
+- crush: flat entries (`{ "command": ... }`) under `"hooks"` in
+  `~/.config/crush/crush.json`, with the state as the script's argument.
+- pi: `qoop hooks install pi`, or copy `hooks/pi/qoop.ts` into `~/.pi/agent/extensions/`.
 
 After installing, drive the agent into a question prompt and check the index:
 the terminal should read `blocked` while the prompt is up. Uninstall by

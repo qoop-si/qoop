@@ -4,13 +4,15 @@
 
 use std::borrow::Cow;
 use std::cell::Cell;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock, Mutex, OnceLock};
 
 use gpui::{
-    A11ySubtreeBuilder, AnyElement, AnyView, App, AssetSource, Bounds, BoxShadow, Context, Div,
-    DivFrameState, ElementId, FocusHandle, FontWeight, GlobalElementId, Hitbox, Hsla,
-    InspectorElementId, Interactivity, LayoutId, Pixels, Render, Role, ScrollHandle, SharedString,
-    Stateful, StyleRefinement, Svg, Toggled, Window, div, point, prelude::*, px, svg,
+    A11ySubtreeBuilder, AnyElement, AnyView, App, AssetSource, Bounds, BoxShadow, Context,
+    DevicePixels, Div, DivFrameState, ElementId, FocusHandle, FontWeight, GlobalElementId, Hitbox,
+    Hsla, ImageSource, InspectorElementId, Interactivity, LayoutId, Pixels, Render, RenderImage,
+    Role, ScrollHandle, SharedString, Stateful, StyleRefinement, Svg, SvgRenderer, SvgSize,
+    Toggled, Window, div, img, point, prelude::*, px, size, svg,
 };
 use qoop_domain::status::Status;
 use qoop_runtime::avatar::{self, Avatar};
@@ -100,8 +102,50 @@ impl Icon {
     }
 }
 
-/// The agents with a logo, as their program is named.
+/// The agents with a one-ink logo, as their program is named.
 const LOGOS: [&str; 4] = ["claude", "codex", "opencode", "gemini"];
+
+/// The agents drawn in their vendor's own logo file, unaltered and in its own colours (the
+/// phone's `assets/logos`), and the share of the disc each takes: a file that is a tile fills
+/// the disc and is clipped round (1.0), a mark with its own margin is drawn larger than 55%.
+const ORIGINALS: [(&str, &[u8], f32); 5] = [
+    (
+        "antigravity",
+        include_bytes!("../assets/logos/antigravity.svg"),
+        0.72,
+    ),
+    ("pi", include_bytes!("../assets/logos/pi.svg"), 0.9),
+    ("grok", include_bytes!("../assets/logos/grok.svg"), 1.0),
+    ("crush", include_bytes!("../assets/logos/crush.svg"), 0.6),
+    ("kiro", include_bytes!("../assets/logos/kiro.svg"), 1.0),
+];
+
+/// An original logo for a disc `disc` wide: the image, rasterised once per size at 3x (crisp on a
+/// 2x display, only shrunk on a 1x one), and the side it is drawn at. `svg()` would draw it as
+/// a one-colour mask, and an `img()` of the file would rasterise it at its own size (1200 px for
+/// Kiro) and shrink it on the GPU with jagged edges.
+fn original(name: &str, disc: f32) -> Option<(Arc<RenderImage>, f32)> {
+    /// Each logo at each pixel width it was drawn at.
+    type Drawn = HashMap<(&'static str, u32), Arc<RenderImage>>;
+    static DRAWN: LazyLock<Mutex<Drawn>> = LazyLock::new(Mutex::default);
+    let (name, bytes, share) = ORIGINALS.iter().find(|(n, ..)| *n == name)?;
+    let side = disc * share;
+    let px = (side * 3.).ceil() as u32;
+    let mut drawn = DRAWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(image) = drawn.get(&(*name, px)) {
+        return Some((image.clone(), side));
+    }
+    let renderer = SvgRenderer::new(Arc::new(Assets));
+    let width = DevicePixels(px as i32);
+    let image = renderer
+        .render_parsed(
+            &renderer.parse_svg(bytes).ok()?,
+            SvgSize::Size(size(width, width)),
+        )
+        .ok()?;
+    drawn.insert((*name, px), image.clone());
+    Some((image, side))
+}
 
 /// An agent's logo as one filled path in a 24 x 24 box: Simple Icons (CC0), the phone's own
 /// `agentPaths.ts`. Drawn in one ink, never a brand colour.
@@ -399,7 +443,14 @@ pub const AVATAR_ROW: &str = "avatar-row";
 /// and its state.
 pub fn avatar(program: Option<&str>, kind: Kind, size: f32, ring: bool, t: &Theme) -> Div {
     let name = program.unwrap_or_default().trim().to_lowercase();
-    let face = if LOGOS.contains(&name.as_str()) {
+    let face = if let Some((image, side)) = original(&name, size) {
+        // A tile fills the disc and is clipped round with it.
+        img(ImageSource::Render(image))
+            .size(px(side))
+            .flex_none()
+            .when(side >= size, |i| i.rounded_full())
+            .into_any_element()
+    } else if LOGOS.contains(&name.as_str()) {
         svg()
             .path(format!("logos/{name}.svg"))
             .size(px(size * 0.55))
@@ -1215,7 +1266,23 @@ mod tests {
                 svg.contains("fill=\"#000\"") && !svg.contains("stroke"),
                 "{name}"
             );
+            // Path data only: a pasted `<path>` or a quote would break the one-path wrapper.
+            let d = logo_body(&format!("logos/{name}.svg")).expect("a body");
+            assert!(
+                d.chars()
+                    .all(|ch| ch.is_ascii_alphanumeric() || " .,-".contains(ch)),
+                "{name}"
+            );
         }
+        // The five in their vendor's own file: each one parses and is drawn in colour at the
+        // size asked, and none is also a one-ink logo.
+        for name in ["antigravity", "pi", "grok", "crush", "kiro"] {
+            assert!(!LOGOS.contains(&name), "{name}");
+            let (image, side) = original(name, 24.).expect(name);
+            assert!(side > 24. * 0.55 && side <= 24., "{name}");
+            assert_eq!(image.size(0).width.0, (side * 3.).ceil() as i32, "{name}");
+        }
+        assert!(original("claude", 24.).is_none());
         assert!(Assets.load("logos/aider.svg").expect("loads").is_none());
         let panel = Assets
             .load("icons/panel.svg")

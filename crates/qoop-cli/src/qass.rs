@@ -53,20 +53,8 @@ fn note_prompted_in(
         .write_all(format!("{now} {from} T{target}\n").as_bytes())
 }
 
-/// How each agent takes its first message, as each was seen to: Claude and Codex as the
-/// argument itself, Gemini after `-i` (which stays interactive) and opencode after `--prompt`.
-/// The one table for every place qoop starts an agent with words to say (qass here, a
-/// scheduled run in `schedule.rs`); `None` for a program qoop does not know.
-pub(crate) fn first_message_args(program: &str, text: &str) -> Option<Vec<String>> {
-    let flag: &[&str] = match program {
-        "claude" | "codex" => &[],
-        "gemini" => &["-i"],
-        "opencode" => &["--prompt"],
-        _ => return None,
-    };
-    let said = flag.iter().map(|w| w.to_string());
-    Some(said.chain([text.to_string()]).collect())
-}
+/// How each agent takes its first message: the one table, shared with the TUI's worktree start.
+pub(crate) use qoop_tui::answers::first_message_args;
 
 /// What starts the qass skill as each agent's first message, as each was seen to take it:
 /// Claude a slash command, Codex a `$skill` mention, Gemini and opencode a request to use
@@ -346,7 +334,11 @@ fn launch_line(
         .find(|a| a.name == agent)
         .map(|a| a.command.clone());
     let program = line.as_deref().map_or(agent, program_of).to_string();
-    let Some(first) = first_message_args(&program, skill_start(&program)) else {
+    // The first-message table is wider than qass: it runs only where its skill installs and an
+    // agent carried on hears `resume_message`. A start and a carry-on both come through here.
+    let qass_runs_on = config::QASS_AGENTS.contains(&program.as_str());
+    let Some(first) = first_message_args(&program, skill_start(&program)).filter(|_| qass_runs_on)
+    else {
         return Err(format!(
             "qass starts on {}; {agent} runs {program}",
             config::QASS_AGENTS.join(", ")
@@ -1625,6 +1617,21 @@ mod tests {
         assert_eq!(said("codex"), ["go"]);
         assert_eq!(said("gemini"), ["-i", "go"]);
         assert_eq!(said("opencode"), ["--prompt", "go"]);
+        assert_eq!(said("agy"), ["-i", "go"]);
+        assert_eq!(said("pi"), ["go"]);
+        assert_eq!(said("grok"), ["go"]);
+        assert_eq!(said("kiro-cli"), ["chat", "go"]);
+        assert!(
+            first_message_args("crush", "x").is_none(),
+            "crush takes no first prompt"
+        );
+        // A message read as a flag, or by Pi as a file, starts with a space; others stay.
+        let as_word = |program: &str, text: &str| first_message_args(program, text).unwrap();
+        assert_eq!(as_word("grok", "--yolo"), [" --yolo"]);
+        assert_eq!(as_word("kiro-cli", "-x"), ["chat", " -x"]);
+        assert_eq!(as_word("agy", "- a list"), ["-i", " - a list"]);
+        assert_eq!(as_word("pi", "@notes.md read"), [" @notes.md read"]);
+        assert_eq!(as_word("claude", "@notes.md read"), ["@notes.md read"]);
     }
 
     #[test]
@@ -1646,6 +1653,16 @@ mod tests {
             ]
         );
         assert!(launch_line("aider", &[]).is_err());
+        // Agents that take a first message but have no qass skill are not qass, by name or by
+        // an `[agents]` line.
+        for program in ["pi", "grok", "agy", "kiro-cli"] {
+            assert!(launch_line(program, &[]).is_err(), "{program}");
+            let line = config::Launcher {
+                name: "mine".into(),
+                command: format!("{program} --x"),
+            };
+            assert!(launch_line("mine", &[line]).is_err(), "{program}");
+        }
         // A line that already says `--standalone` is not told twice.
         let own = config::Launcher {
             name: "opencode".into(),

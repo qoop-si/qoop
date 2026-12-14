@@ -646,14 +646,54 @@ fn plain(command: &str) -> bool {
             .all(|w| !w.is_empty() && w.chars().all(safe))
 }
 
-/// How an agent takes its first prompt on its command line.
-fn prompted(program: &str, prompt: &str) -> Option<Vec<String>> {
-    match program {
-        "claude" | "codex" => Some(vec![prompt.to_string()]),
-        "gemini" => Some(vec!["-i".into(), prompt.to_string()]),
-        "opencode" => Some(vec!["--prompt".into(), prompt.to_string()]),
-        _ => None,
+/// The programs [`first_message_args`] knows and the words before the message for each.
+const FIRST_MESSAGE: [(&str, &[&str]); 8] = [
+    ("claude", &[]),
+    ("codex", &[]),
+    ("gemini", &["-i"]),
+    ("opencode", &["--prompt"]),
+    ("agy", &["-i"]),
+    ("pi", &[]),
+    ("grok", &[]),
+    ("kiro-cli", &["chat"]),
+];
+
+/// Every program that takes a first message, in [`first_message_args`]' order.
+pub fn first_message_programs() -> impl Iterator<Item = &'static str> {
+    FIRST_MESSAGE.iter().map(|(p, _)| *p)
+}
+
+/// [`first_message_args`] for a launcher line as it is typed: a word the line already says
+/// (`kiro-cli chat --trust-all-tools`) is not said again before the message.
+pub fn first_message_after(line: &str, text: &str) -> Option<Vec<String>> {
+    let mut words = first_message_args(program_of(line), text)?;
+    let typed: Vec<&str> = line.split_whitespace().collect();
+    while words.len() > 1 && typed.contains(&words[0].as_str()) {
+        words.remove(0);
     }
+    Some(words)
+}
+
+/// How each agent takes its first message on its command line, as each was seen to: Claude,
+/// Codex, Pi and Grok Build as the argument itself, Gemini and Antigravity (`agy`) after `-i`
+/// (which stays interactive), opencode after `--prompt` and Kiro after `kiro-cli chat`. Crush
+/// takes none. The one table for every place qoop starts an agent with words to say (a
+/// worktree here; qass, a scheduled run and a race in the CLI); `None` for a program qoop does
+/// not know.
+///
+/// A message that starts with a dash would be read as the agent's own flag (`--yolo` as a
+/// prompt would change how it runs), and Pi reads a leading `@` as a file to attach. A leading
+/// space makes either a plain word for every agent, and none of them minds the space.
+pub fn first_message_args(program: &str, text: &str) -> Option<Vec<String>> {
+    let (_, flag) = FIRST_MESSAGE.iter().find(|(p, _)| *p == program)?;
+    let read_as_more = text.starts_with('-') || program == "pi" && text.starts_with('@');
+    let text = if read_as_more {
+        format!(" {text}")
+    } else {
+        text.to_string()
+    };
+    let said = flag.iter().map(|w| w.to_string());
+    Some(said.chain([text]).collect())
 }
 
 /// The launchers that can start in a worktree, by name and command: every one typed as plain
@@ -669,7 +709,7 @@ pub fn worktree_agents(offers: &[(String, String)]) -> Vec<(String, String)> {
 /// Whether the agent takes the task as its first prompt; one qoop does not know starts
 /// without it, and the task only names the branch.
 pub fn takes_prompt(command: &str) -> bool {
-    prompted(program_of(command), "").is_some()
+    first_message_args(program_of(command), "").is_some()
 }
 
 /// The agent's command with its first prompt on it when it takes one, or why it cannot start.
@@ -685,7 +725,7 @@ pub fn prompted_line(command: &str, prompt: &str) -> Result<String, &'static str
         return Err("That agent cannot start this way.");
     }
     let mut line = vec![command.trim().to_string()];
-    if let Some(words) = prompted(program_of(command), &said) {
+    if let Some(words) = first_message_after(command, &said) {
         line.extend(words.iter().map(|w| shell_quote(w)));
     }
     Ok(line.join(" "))
@@ -904,6 +944,16 @@ mod tests {
             worktree_line("b", None, "gemini", "go").as_deref(),
             Ok("qoop worktree new b -- gemini -i go && exit")
         );
+        assert_eq!(
+            worktree_line("b", None, "kiro-cli", "go").as_deref(),
+            Ok("qoop worktree new b -- kiro-cli chat go && exit")
+        );
+        assert_eq!(
+            worktree_line("b", None, "kiro-cli chat --trust-all-tools", "go").as_deref(),
+            Ok("qoop worktree new b -- kiro-cli chat --trust-all-tools go && exit"),
+            "a line that says `chat` is not told it twice"
+        );
+        assert!(takes_prompt("agy") && takes_prompt("pi") && !takes_prompt("crush"));
         assert!(takes_prompt("/opt/homebrew/bin/codex") && !takes_prompt("aider"));
         assert!(
             takes_prompt("CLAUDE_CONFIG_DIR=/tmp/c claude"),

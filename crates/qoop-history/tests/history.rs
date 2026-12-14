@@ -10,6 +10,7 @@ fn dirs(root: &Path) -> BaseDirs {
         codex: root.join("codex"),
         opencode: None,
         gemini: root.join("gemini"),
+        roots: Default::default(),
     }
 }
 
@@ -597,6 +598,174 @@ fn a_line_from_another_origin_is_not_his() {
         user_line("2026-10-04T00:55:12.000Z", "go on".into()),
     ]);
     assert_eq!(typed, [("go on".to_string(), Some(1_791_075_312_000))]);
+}
+
+/// The synthetic `agentparse` fixtures of the five agents read through it, in their own
+/// layouts under one scratch home.
+fn five_agents(home: &Path) -> BaseDirs {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures");
+    let project = home.join("demo");
+    std::fs::create_dir_all(project.join(".crush")).unwrap();
+    rusqlite::Connection::open(project.join(".crush/crush.db"))
+        .unwrap()
+        .execute_batch(&std::fs::read_to_string(fixtures.join("crush/crush.sql")).unwrap())
+        .unwrap();
+    let crush = home.join("crush-data");
+    std::fs::create_dir_all(&crush).unwrap();
+    let registry = serde_json::json!({"projects": [
+        {"path": "/nonexistent/gone", "data_dir": "/nonexistent/gone/.crush"},
+        {"path": project, "data_dir": ".crush"},
+    ]});
+    std::fs::write(crush.join("projects.json"), registry.to_string()).unwrap();
+    BaseDirs {
+        roots: agentparse::Roots {
+            antigravity: Some(fixtures.join("antigravity")),
+            pi: Some(fixtures.join("pi/sessions")),
+            grok: Some(fixtures.join("grok")),
+            crush: Some(crush),
+            kiro: Some(fixtures.join("kiro")),
+            ..Default::default()
+        },
+        ..dirs(home)
+    }
+}
+
+/// Each of the five is found by the id its hook reports and read through `agentparse`: what
+/// the person typed and what the model said, nothing else.
+#[test]
+fn the_five_agentparse_products_are_found_by_id_and_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let d = five_agents(dir.path());
+    for (program, id, product) in [
+        (
+            "antigravity",
+            "7a1c0d2e-0000-4000-8000-000000000201",
+            Product::Antigravity,
+        ),
+        ("pi", "0199e0a0-0000-7000-8000-000000000101", Product::Pi),
+        (
+            "grok",
+            "019b2c3d-0000-7000-8000-000000000301",
+            Product::Grok,
+        ),
+        (
+            "kiro",
+            "sess_0b1c2d3e-0000-4000-8000-000000000401",
+            Product::Kiro,
+        ),
+        // Kiro's bare uuid finds the same `sess_` folder.
+        (
+            "kiro",
+            "0b1c2d3e-0000-4000-8000-000000000401",
+            Product::Kiro,
+        ),
+        (
+            "crush",
+            "c0ffee00-0000-4000-8000-000000000501",
+            Product::Crush,
+        ),
+    ] {
+        let w = history(program, Some(id), &d, 50, None).unwrap_or_else(|e| panic!("{id}: {e}"));
+        assert_eq!(w.session.product, product, "{id}");
+        assert!(!w.truncated, "{id}");
+        let has = |role| w.messages.iter().any(|m| m.role == role);
+        assert!(has(Role::User) && has(Role::Assistant), "{id}: {w:?}");
+        assert!(w.messages.iter().all(|m| !m.text.trim().is_empty()), "{id}");
+        let absent = history(program, Some("0000-absent"), &d, 50, None).unwrap_err();
+        assert!(
+            matches!(absent, qoop_history::Error::NotFound { .. }),
+            "{absent:?}"
+        );
+    }
+    let crush = history(
+        "crush",
+        Some("c0ffee00-0000-4000-8000-000000000501"),
+        &d,
+        50,
+        None,
+    );
+    assert_eq!(crush.unwrap().messages[0].text, "Run the demo checks");
+    let db = dir
+        .path()
+        .join("demo/.crush/crush.db")
+        .canonicalize()
+        .unwrap();
+    let found = locate::locate(Product::Crush, "c0ffee00-0000-4000-8000-000000000501", &d).unwrap();
+    assert!(matches!(found, Located::CrushDb(p) if p.canonicalize().unwrap() == db));
+}
+
+/// Grok Build 2.x: the hook's id names `agent-host/sessions/<id>/session.sqlite`, read whole
+/// through `agentparse`.
+#[test]
+fn a_grok_2_store_is_found_by_id_and_read() {
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/grok/agent-host");
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("grok");
+    let id = "0b5e0000-0000-4000-8000-000000000601";
+    let session = home.join("agent-host/sessions").join(id);
+    std::fs::create_dir_all(&session).unwrap();
+    std::fs::copy(fixture.join("meta.json"), session.join("meta.json")).unwrap();
+    rusqlite::Connection::open(session.join("session.sqlite"))
+        .unwrap()
+        .execute_batch(&std::fs::read_to_string(fixture.join("session.sql")).unwrap())
+        .unwrap();
+    let d = BaseDirs {
+        roots: agentparse::Roots {
+            grok: Some(home),
+            ..Default::default()
+        },
+        ..dirs(dir.path())
+    };
+    let found = locate::locate(Product::Grok, id, &d).unwrap();
+    assert!(
+        matches!(&found, Located::File(p) if p.ends_with("session.sqlite")),
+        "{found:?}"
+    );
+    let w = history("grok", Some(id), &d, 50, None).unwrap();
+    assert!(!w.truncated);
+    let has = |role| w.messages.iter().any(|m| m.role == role);
+    assert!(has(Role::User) && has(Role::Assistant), "{w:?}");
+}
+
+/// A Pi session past the tail window keeps its header, which holds the session id, and reads
+/// its newest turns.
+#[test]
+fn a_pi_session_past_the_window_keeps_its_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let sessions = dir.path().join("pi");
+    std::fs::create_dir_all(sessions.join("--w--")).unwrap();
+    let id = "0199e0a0-0000-7000-8000-00000000beef";
+    let file = sessions.join(format!("--w--/2026-12-13T10-00-00-000Z_{id}.jsonl"));
+    let mut out = std::io::BufWriter::new(std::fs::File::create(&file).unwrap());
+    use std::io::Write;
+    let header = serde_json::json!({"type":"session","version":3,"id":id,
+        "timestamp":"2026-12-13T10:00:00.000Z","cwd":"/w"});
+    writeln!(out, "{header}").unwrap();
+    let pad = "x".repeat(4096);
+    let mut parent = serde_json::Value::Null;
+    let mut i = 0;
+    let mut written = 0;
+    while written < 9 * 1024 * 1024 {
+        let line = serde_json::json!({"type":"message","id":format!("m{i}"),"parentId":parent,
+            "timestamp":"2026-12-13T10:00:01.000Z",
+            "message":{"role":"user","content":format!("turn {i} {pad}")}});
+        let line = line.to_string();
+        written += line.len() + 1;
+        writeln!(out, "{line}").unwrap();
+        parent = serde_json::json!(format!("m{i}"));
+        i += 1;
+    }
+    drop(out);
+    let d = BaseDirs {
+        roots: agentparse::Roots {
+            pi: Some(sessions),
+            ..Default::default()
+        },
+        ..dirs(dir.path())
+    };
+    let w = history("pi", Some(id), &d, 1, None).unwrap();
+    assert!(w.truncated);
+    assert!(w.messages[0].text.starts_with(&format!("turn {} ", i - 1)));
 }
 
 /// A message folded into the running turn keeps the time it was queued, not the time it was

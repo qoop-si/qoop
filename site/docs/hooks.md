@@ -21,6 +21,8 @@ and on every ssh computer. Removing one with `qoop hooks uninstall <agent>` keep
 | Agent | What the hook reports |
 |---|---|
 | Claude Code, Codex, Gemini CLI, OpenCode | state and conversation id |
+| Pi, Grok Build, Crush, Kiro CLI | state and conversation id |
+| Antigravity CLI | state and conversation id; no event for a permission prompt, which the screen reads |
 | Cursor | partial state |
 | Copilot CLI, Droid, Qwen Code, Qoder CLI | conversation id at session start |
 | Amp, Goose | `qoop hooks install` does not set up a hook for them; qoop reads them with its generic rules, see [Supported agents](#agents) |
@@ -35,8 +37,10 @@ What the installer promises about your configuration files:
 - Uninstalling right after installing gives the file back byte for byte in the common cases,
   and removes a file the install created.
 
-`COPILOT_HOME`, `QWEN_HOME` and `QODER_CONFIG_DIR` are honoured. An agent that is already
-running reads its configuration only at start, so start it afresh after installing.
+`COPILOT_HOME`, `QWEN_HOME`, `QODER_CONFIG_DIR`, `GROK_HOME`, `KIRO_HOME`,
+`CRUSH_GLOBAL_CONFIG` and `PI_CODING_AGENT_DIR` are honoured, and `XDG_CONFIG_HOME` for Crush.
+An agent that is already running reads its configuration only at start, so start it afresh
+after installing.
 
 ## Claude Code
 

@@ -16,6 +16,7 @@ mod claude;
 mod cline;
 mod codex;
 mod copilot;
+mod crush;
 mod cursor;
 mod devin;
 mod droid;

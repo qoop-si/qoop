@@ -216,8 +216,9 @@ fn program_of(command: &str) -> &str {
 }
 
 /// The agents a form offers: the four a scheduled run can start by name, then the owner's own
-/// `[agents]` lines that run one of them (a run is started with a message, which only those
-/// take), qass's own pick first.
+/// `[agents]` lines whose program takes a first message (a run is started with one: the table in
+/// [`crate::answers::first_message_args`], the one a run is checked against), qass's own pick
+/// first.
 pub fn agents(launchers: &[crate::config::Launcher], qass: &str) -> Vec<String> {
     let mut all: Vec<String> = crate::config::QASS_AGENTS
         .iter()
@@ -225,7 +226,9 @@ pub fn agents(launchers: &[crate::config::Launcher], qass: &str) -> Vec<String> 
         .chain(
             launchers
                 .iter()
-                .filter(|l| crate::config::QASS_AGENTS.contains(&program_of(&l.command)))
+                .filter(|l| {
+                    crate::answers::first_message_args(program_of(&l.command), "x").is_some()
+                })
                 .map(|l| l.name.clone()),
         )
         .collect();
@@ -1899,9 +1902,22 @@ mod tests {
                 name: "shell".into(),
                 command: "bash".into(),
             },
+            crate::config::Launcher {
+                name: "kiro".into(),
+                command: "kiro-cli chat --trust-all-tools".into(),
+            },
+            crate::config::Launcher {
+                name: "charm".into(),
+                command: "crush".into(),
+            },
         ];
+        // A line that runs any agent a run can start is offered (kiro); one that takes no first
+        // message (crush, a shell) is not.
         let all = agents(&launchers, "claude");
-        assert_eq!(all, ["claude", "codex", "gemini", "opencode", "fast"]);
+        assert_eq!(
+            all,
+            ["claude", "codex", "gemini", "opencode", "fast", "kiro"]
+        );
         assert_eq!(agents(&launchers, "fast")[0], "fast");
         assert_eq!(agents(&launchers, "codex")[0], "codex");
     }

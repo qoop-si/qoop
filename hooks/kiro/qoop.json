@@ -1,0 +1,11 @@
+{
+  "version": "v1",
+  "hooks": [
+    { "name": "qoop session start", "trigger": "SessionStart", "action": { "type": "command", "command": "QOOP_HOOK_SCRIPT starting" } },
+    { "name": "qoop prompt", "trigger": "UserPromptSubmit", "action": { "type": "command", "command": "QOOP_HOOK_SCRIPT working" } },
+    { "name": "qoop tool", "trigger": "PreToolUse", "action": { "type": "command", "command": "QOOP_HOOK_SCRIPT working" } },
+    { "name": "qoop tool done", "trigger": "PostToolUse", "action": { "type": "command", "command": "QOOP_HOOK_SCRIPT working" } },
+    { "name": "qoop turn end", "trigger": "Stop", "action": { "type": "command", "command": "QOOP_HOOK_SCRIPT idle" } },
+    { "name": "qoop session end", "trigger": "SessionEnd", "action": { "type": "command", "command": "QOOP_HOOK_SCRIPT idle" } }
+  ]
+}

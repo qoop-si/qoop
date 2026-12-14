@@ -19,7 +19,7 @@ const HEAD_FIRST_LINE_MAX: u64 = 1024 * 1024;
 /// How much of an oversize Gemini chat is read to confirm its session id.
 const GEMINI_HEAD_BYTES: u64 = 64 * 1024;
 
-/// Where the four products keep their history. All fields are product base
+/// Where the products keep their history. All fields are product base
 /// directories except `opencode`, which is the database file itself (`None`
 /// when opencode is not installed). Claude has a list: its `projects` directories in the
 /// order they are tried.
@@ -29,18 +29,25 @@ pub struct BaseDirs {
     pub codex: PathBuf,
     pub opencode: Option<PathBuf>,
     pub gemini: PathBuf,
+    /// Antigravity, Pi, Grok Build, Crush and Kiro, as `agentparse` names their homes. Only
+    /// those five fields are read here; `None` skips that product.
+    pub roots: agentparse::Roots,
 }
 
 impl BaseDirs {
     /// Standard locations under `$HOME`. Missing `HOME` is an error;
-    /// missing product paths are not (that product is simply absent).
+    /// missing product paths are not (that product is simply absent). The five products read
+    /// through `agentparse` follow the overrides each of them reads (`Roots::from_env`).
     pub fn from_home() -> Result<Self, Error> {
         let home = std::env::var("HOME").map_err(|_| Error::NoHome)?;
-        Ok(Self::under(
-            Path::new(&home),
-            std::env::var_os("CLAUDE_CONFIG_DIR"),
-            std::env::var_os("XDG_DATA_HOME"),
-        ))
+        Ok(Self {
+            roots: agentparse::Roots::from_env(),
+            ..Self::under(
+                Path::new(&home),
+                std::env::var_os("CLAUDE_CONFIG_DIR"),
+                std::env::var_os("XDG_DATA_HOME"),
+            )
+        })
     }
 
     /// [`BaseDirs::from_home`] with the environment passed in.
@@ -48,7 +55,8 @@ impl BaseDirs {
     /// Claude: `$CLAUDE_CONFIG_DIR/projects` first, as Claude reads it, then
     /// `~/.claude/projects`, the order the daemon's `claude_transcript` uses. A relative or
     /// empty value is not a directory anyone meant and is ignored. opencode: the database
-    /// under `$XDG_DATA_HOME` (same rule), else under `~/.local/share`.
+    /// under `$XDG_DATA_HOME` (same rule), else under `~/.local/share`. Crush: its data dir
+    /// under the same. The other products: their default homes.
     pub fn under(
         home: &Path,
         claude_config_dir: Option<std::ffi::OsString>,
@@ -57,16 +65,26 @@ impl BaseDirs {
         let absolute =
             |v: Option<std::ffi::OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
         let claude = claude_roots(Some(home), claude_config_dir);
-        let opencode = absolute(xdg_data_home)
-            .map(|d| d.join("opencode/opencode.db"))
-            .into_iter()
-            .chain([home.join(".local/share/opencode/opencode.db")])
-            .find(|db| db.is_file());
+        let data = absolute(xdg_data_home).unwrap_or_else(|| home.join(".local/share"));
+        let opencode = [
+            data.join("opencode/opencode.db"),
+            home.join(".local/share/opencode/opencode.db"),
+        ]
+        .into_iter()
+        .find(|db| db.is_file());
         BaseDirs {
             claude,
             codex: home.join(".codex/sessions"),
             opencode,
             gemini: home.join(".gemini/tmp"),
+            roots: agentparse::Roots {
+                antigravity: Some(home.join(".gemini/antigravity-cli")),
+                pi: Some(home.join(".pi/agent/sessions")),
+                grok: Some(home.join(".grok")),
+                crush: Some(data.join("crush")),
+                kiro: Some(home.join(".kiro")),
+                ..Default::default()
+            },
         }
     }
 }
@@ -96,11 +114,13 @@ pub fn claude_roots_from_env() -> Vec<PathBuf> {
     )
 }
 
-/// A located transcript: either a file to tail or the opencode database.
+/// A located transcript: a file to tail, the opencode database, or the Crush project
+/// database that holds the session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Located {
     File(PathBuf),
     OpencodeDb(PathBuf),
+    CrushDb(PathBuf),
 }
 
 /// Session ids are matched against file names and DB keys. Only an
@@ -115,8 +135,8 @@ pub fn valid_id(id: &str) -> bool {
 }
 
 /// Detect the product from the program name in an agents row, via
-/// `qoop-detect` (never ad-hoc matching). Returns the product for the four
-/// readers, or a refusal naming what was seen.
+/// `qoop-detect` (never ad-hoc matching). Returns the product of a program with a
+/// reader, or a refusal naming what was seen.
 pub fn detect_product(program: &str) -> Result<Product, Error> {
     let base = program.rsplit('/').next().unwrap_or(program);
     let manifest = qoop_detect::for_program(base).ok_or_else(|| Error::UnknownProgram {
@@ -127,6 +147,11 @@ pub fn detect_product(program: &str) -> Result<Product, Error> {
         "codex" => Ok(Product::Codex),
         "opencode" => Ok(Product::Opencode),
         "gemini" => Ok(Product::Gemini),
+        "antigravity" => Ok(Product::Antigravity),
+        "pi" => Ok(Product::Pi),
+        "grok" => Ok(Product::Grok),
+        "crush" => Ok(Product::Crush),
+        "kiro" => Ok(Product::Kiro),
         _ => Err(Error::NoReader {
             product: manifest.id.clone(),
         }),
@@ -145,6 +170,11 @@ pub fn locate(product: Product, id: &str, dirs: &BaseDirs) -> Result<Located, Er
         Product::Codex => locate_codex(id, dirs),
         Product::Opencode => locate_opencode(id, dirs),
         Product::Gemini => locate_gemini(id, dirs),
+        Product::Antigravity => locate_antigravity(id, dirs),
+        Product::Pi => locate_pi(id, dirs),
+        Product::Grok => locate_grok(id, dirs),
+        Product::Kiro => in_session_dirs(id, dirs.roots.kiro.as_ref(), "messages.jsonl"),
+        Product::Crush => locate_crush(id, dirs),
     }
     .map_err(|e| match e {
         Error::NotFound { .. } => Error::NotFound {
@@ -255,6 +285,103 @@ fn locate_gemini(id: &str, dirs: &BaseDirs) -> Result<Located, Error> {
         }
     }
     Err(not_found())
+}
+
+/// `brain/<conversation id>/.system_generated/logs/transcript_full.jsonl`, else
+/// `transcript.jsonl` beside it: the order `agentparse` discovers them in.
+fn locate_antigravity(id: &str, dirs: &BaseDirs) -> Result<Located, Error> {
+    let base = dirs.roots.antigravity.as_ref().ok_or_else(not_found)?;
+    let logs = base.join("brain").join(id).join(".system_generated/logs");
+    ["transcript_full.jsonl", "transcript.jsonl"]
+        .into_iter()
+        .map(|name| logs.join(name))
+        .find(|p| p.is_file())
+        .map(|p| Ok(Located::File(checked(&p, base)?)))
+        .unwrap_or_else(|| Err(not_found()))
+}
+
+/// `<sessions>/--<cwd>--/<timestamp>_<id>.jsonl`, or the file directly in the session dir Pi
+/// was given. The id is the file name after its first `_`, so nothing is opened to find it.
+fn locate_pi(id: &str, dirs: &BaseDirs) -> Result<Located, Error> {
+    let base = dirs.roots.pi.as_ref().ok_or_else(not_found)?;
+    // The timestamp has no `_`, so the id is everything after the first one.
+    let named = |p: &Path| {
+        p.file_name()
+            .and_then(|n| n.to_str()?.strip_suffix(".jsonl")?.split_once('_'))
+            .is_some_and(|(_, named)| named == id)
+            && p.is_file()
+    };
+    let entries = |dir: &Path| -> Vec<PathBuf> {
+        std::fs::read_dir(dir)
+            .map(|rd| rd.flatten().map(|e| e.path()).collect())
+            .unwrap_or_default()
+    };
+    for p in entries(base) {
+        let found = if is_plain_dir(&p) {
+            entries(&p).into_iter().find(|f| named(f))
+        } else {
+            named(&p).then_some(p)
+        };
+        if let Some(f) = found {
+            return Ok(Located::File(checked(&f, base)?));
+        }
+    }
+    Err(not_found())
+}
+
+/// Grok Build 2.x keeps one store per session, `agent-host/sessions/<id>/session.sqlite`; 1.x
+/// wrote `sessions/<url-encoded cwd>/<id>/updates.jsonl`, looked for when no store has the id.
+fn locate_grok(id: &str, dirs: &BaseDirs) -> Result<Located, Error> {
+    let home = dirs.roots.grok.as_ref().ok_or_else(not_found)?;
+    let store = home
+        .join("agent-host/sessions")
+        .join(id)
+        .join("session.sqlite");
+    if store.is_file() {
+        return Ok(Located::File(checked(&store, home)?));
+    }
+    in_session_dirs(id, Some(home), "updates.jsonl")
+}
+
+/// `<home>/sessions/<bucket>/<id>/<file>`: Grok Build (`<url-encoded cwd>/<id>/updates.jsonl`)
+/// and Kiro (`<hash>/sess_<id>/messages.jsonl`; a bare uuid is tried with the prefix too).
+fn in_session_dirs(id: &str, home: Option<&PathBuf>, file: &str) -> Result<Located, Error> {
+    let base = home.ok_or_else(not_found)?.join("sessions");
+    let names = [id.to_string(), format!("sess_{id}")];
+    for bucket in std::fs::read_dir(&base).into_iter().flatten().flatten() {
+        let bucket = bucket.path();
+        if !is_plain_dir(&bucket) {
+            continue;
+        }
+        if let Some(p) = names
+            .iter()
+            .map(|n| bucket.join(n).join(file))
+            .find(|p| p.is_file())
+        {
+            return Ok(Located::File(checked(&p, &base)?));
+        }
+    }
+    Err(not_found())
+}
+
+/// The Crush project database that holds this session. Crush keeps one database per project
+/// and lists every project it opened in `projects.json` of its data dir; `agentparse` reads
+/// that list, and the session id picks the database.
+// ponytail: lists every project's sessions to find one id; one indexed query per database if a
+// user ever has hundreds of Crush projects.
+fn locate_crush(id: &str, dirs: &BaseDirs) -> Result<Located, Error> {
+    let roots = agentparse::Roots {
+        crush: Some(dirs.roots.crush.clone().ok_or_else(not_found)?),
+        ..Default::default()
+    };
+    let (refs, _) = agentparse::discover(&roots);
+    refs.into_iter()
+        .find_map(|r| match r.source {
+            agentparse::Source::Sqlite { path, session_id } if session_id == id => Some(path),
+            _ => None,
+        })
+        .map(Located::CrushDb)
+        .ok_or_else(not_found)
 }
 
 fn not_found() -> Error {
@@ -397,6 +524,7 @@ mod tests {
             codex: dir.path().join("codex"),
             opencode: None,
             gemini: dir.path().join("gemini"),
+            roots: Default::default(),
         };
         let found = locate(Product::Claude, "abc-123", &dirs).unwrap();
         assert!(matches!(found, Located::File(_)));
@@ -410,6 +538,7 @@ mod tests {
             codex: "/nonexistent".into(),
             opencode: None,
             gemini: "/nonexistent".into(),
+            roots: Default::default(),
         };
         assert!(matches!(
             locate(Product::Claude, "../x", &dirs),
@@ -423,6 +552,7 @@ mod tests {
             codex: root.join("codex"),
             opencode: None,
             gemini: root.join("gemini"),
+            roots: Default::default(),
         }
     }
 
@@ -595,5 +725,28 @@ mod tests {
             .set_len(crate::read::TAIL_WINDOW_BYTES + 1)
             .unwrap();
         assert!(locate(Product::Gemini, id, &dirs).is_ok());
+    }
+
+    /// A Pi file is found by the whole id after its first `_`, never by an id that only ends
+    /// another file's name.
+    #[test]
+    fn a_pi_id_matches_the_whole_name_after_the_timestamp() {
+        let dir = tempfile::tempdir().unwrap();
+        let sessions = dir.path().join("sessions");
+        let cwd = sessions.join("--work--");
+        std::fs::create_dir_all(&cwd).unwrap();
+        std::fs::write(cwd.join("2026-12-13T10-00-00-000Z_x_abc.jsonl"), "{}\n").unwrap();
+        let dirs = BaseDirs {
+            roots: agentparse::Roots {
+                pi: Some(sessions),
+                ..Default::default()
+            },
+            ..empty_dirs(dir.path())
+        };
+        assert!(locate(Product::Pi, "abc", &dirs).is_err());
+        let found = locate(Product::Pi, "x_abc", &dirs).unwrap();
+        assert!(
+            matches!(found, Located::File(p) if p.ends_with("2026-12-13T10-00-00-000Z_x_abc.jsonl"))
+        );
     }
 }

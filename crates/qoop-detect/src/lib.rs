@@ -822,6 +822,7 @@ const SOURCES: &[&str] = &[
     include_str!("../manifests/pi.toml"),
     include_str!("../manifests/maki.toml"),
     include_str!("../manifests/qodercli.toml"),
+    include_str!("../manifests/crush.toml"),
     include_str!("../manifests/generic.toml"),
 ];
 
@@ -1332,6 +1333,7 @@ contains = "esc to interrupt"
                 "pi",
                 "maki",
                 "qodercli",
+                "crush",
                 "generic"
             ]
         );
@@ -2259,9 +2261,9 @@ contains = "esc to interrupt"
             );
         }
         // And a program with no manifest at all still falls back.
-        assert!(for_program("crush").is_none());
+        assert!(for_program("htop").is_none());
         assert_eq!(
-            rules_for("crush").map(|m| m.id.clone()),
+            rules_for("htop").map(|m| m.id.clone()),
             Some("generic".to_string())
         );
     }

@@ -58,15 +58,24 @@ pub(crate) struct Spawn {
     run: bool,
 }
 
+/// A child session id: a plain id ([`valid_id`]), or Crush's `<message id>$$<tool call id>`, the
+/// spawning message and call, each a plain id. Either names a row or a file and nothing more.
+pub(crate) fn valid_child(id: &str) -> bool {
+    valid_id(id)
+        || id
+            .split_once("$$")
+            .is_some_and(|(message, call)| valid_id(message) && valid_id(call))
+}
+
 impl Spawn {
     /// The child session's id, or the workflow's run id.
     pub(crate) fn child(&self) -> &str {
         &self.child
     }
 
-    /// The spawn of a call that starts a subagent whose child id is a plain id.
+    /// The spawn of a call that starts a subagent whose child id is a plain id (or Crush's).
     pub(crate) fn of(call: &ToolCall, agent: Agent) -> Option<Spawn> {
-        let child = call.child_session.as_deref().filter(|c| valid_id(c))?;
+        let child = call.child_session.as_deref().filter(|c| valid_child(c))?;
         project::is_spawn(call, agent).then(|| Spawn {
             child: child.to_string(),
             // Claude writes the child's tool count into the result of a call that waited.
@@ -166,7 +175,7 @@ pub(crate) fn annotate(
             remember(&mut memo().watched, MAX_WATCHED, parent.clone(), files);
             revision
         }
-        crate::locate::Source::Opencode { .. } => base,
+        crate::locate::Source::Opencode { .. } | crate::locate::Source::Crush { .. } => base,
     };
     let mut left = MAX_SPAWNS;
     for item in page.iter_mut().rev() {
@@ -394,8 +403,9 @@ fn claude_dir(parent: &Path) -> PathBuf {
 /// wrote (whose own id is `parent_id`). The id is untrusted: it must be a plain id, and the session it names must be a
 /// child of this one: a Claude or Gemini file in the parent's own directory for children (a link
 /// out of it is not followed), a Codex rollout whose first record names `parent_id` as its parent
-/// thread, an OpenCode session whose `parent_id` is `parent_id`. `None` for anything else, and for
-/// a child not written yet.
+/// thread, an OpenCode session whose `parent_id` is `parent_id`, a Crush session (id
+/// `<message id>$$<call id>`) whose `parent_session_id` is `parent_id`. `None` for anything else,
+/// and for a child not written yet.
 pub fn child_source(
     program: &str,
     parent: &crate::locate::Source,
@@ -404,19 +414,29 @@ pub fn child_source(
     codex_dir: Option<&Path>,
 ) -> Option<crate::locate::Source> {
     use crate::locate::Source as S;
-    if !valid_id(child) || child == parent_id {
+    if !valid_child(child) || child == parent_id {
         return None;
     }
     let path = match parent {
         S::Opencode { db, .. } => {
-            return opencode_parent(db, child)
+            return db_parent(db, child, OPENCODE_PARENT)
                 .filter(|p| p == parent_id)
                 .map(|_| S::Opencode {
                     db: db.clone(),
                     id: child.to_string(),
                 });
         }
-        S::File(path) => path,
+        S::Crush { db, .. } => {
+            return db_parent(db, child, CRUSH_PARENT)
+                .filter(|p| p == parent_id)
+                .map(|_| S::Crush {
+                    db: db.clone(),
+                    id: child.to_string(),
+                });
+        }
+        // Files are named by the child: only a plain id may name one.
+        S::File(path) if valid_id(child) => path,
+        S::File(_) => return None,
     };
     let file = match qoop_history::detect_product(program).ok()? {
         Product::Claude => inside(path, claude_file(path, child))?,
@@ -425,7 +445,12 @@ pub fn child_source(
             let file = find_codex(&codex_root(path, codex_dir)?, child)?;
             codex_child_of(&file, child, parent_id).then_some(file)?
         }
-        Product::Opencode => return None,
+        Product::Opencode
+        | Product::Antigravity
+        | Product::Pi
+        | Product::Grok
+        | Product::Crush
+        | Product::Kiro => return None,
     };
     Some(S::File(file))
 }
@@ -457,8 +482,15 @@ fn codex_child_of(file: &Path, child: &str, parent_id: &str) -> bool {
         .any(|ptr| at(ptr) == Some(parent_id))
 }
 
-/// The `parent_id` of OpenCode session `id`.
-fn opencode_parent(db: &Path, id: &str) -> Option<String> {
+/// Where OpenCode (either layout) and Crush keep a session's parent.
+const OPENCODE_PARENT: &[&str] = &[
+    "SELECT parent_id FROM session_v2 WHERE id = ?1",
+    "SELECT parent_id FROM session WHERE id = ?1",
+];
+const CRUSH_PARENT: &[&str] = &["SELECT parent_session_id FROM sessions WHERE id = ?1"];
+
+/// The parent of session `id` in a database, by the first of `selects` that finds one.
+fn db_parent(db: &Path, id: &str, selects: &[&str]) -> Option<String> {
     use rusqlite::{Connection, OpenFlags};
     let conn = Connection::open_with_flags(
         db,
@@ -466,15 +498,11 @@ fn opencode_parent(db: &Path, id: &str) -> Option<String> {
     )
     .ok()?;
     conn.busy_timeout(Duration::from_millis(200)).ok()?;
-    // Either layout may hold the session; a table or column that is not there finds nothing.
-    ["session_v2", "session"].iter().find_map(|table| {
-        conn.query_row(
-            &format!("SELECT parent_id FROM {table} WHERE id = ?1"),
-            [id],
-            |r| r.get::<_, Option<String>>(0),
-        )
-        .ok()
-        .flatten()
+    // A table or column that is not there finds nothing.
+    selects.iter().find_map(|select| {
+        conn.query_row(select, [id], |r| r.get::<_, Option<String>>(0))
+            .ok()
+            .flatten()
     })
 }
 
@@ -533,6 +561,7 @@ fn find_codex(root: &Path, child: &str) -> Option<PathBuf> {
         codex: root.to_path_buf(),
         opencode: None,
         gemini: PathBuf::new(),
+        roots: Default::default(),
     };
     let found = match locate_codex(child, &dirs) {
         Ok(Located::File(path)) => Some(path),
@@ -1255,5 +1284,53 @@ mod tests {
             before,
             "only the journal changed: the lane went from running to done"
         );
+    }
+
+    /// A Crush spawn row names its child `<message id>$$<call id>`, and that child opens from
+    /// the parent: the same database, its `parent_session_id` the parent. Any other parent, a
+    /// shape that is not two plain ids, or a file parent finds nothing.
+    #[test]
+    fn a_crush_spawn_opens_its_child_in_the_same_database() {
+        use crate::locate::Source as S;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("crush.db");
+        let sql = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../qoop-history/tests/fixtures/crush/crush.sql");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(&std::fs::read_to_string(sql).unwrap())
+            .unwrap();
+        let (parent, child) = ("c0ffee00-0000-4000-8000-000000000501", "msg-a1$$call-5");
+        let source = S::Crush {
+            db: db.clone(),
+            id: parent.into(),
+        };
+        let digest = crate::load(&source, &crate::Options::default()).unwrap();
+        let named: Vec<&str> = digest
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                Item::Subagent { child: Some(c), .. } => Some(c.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(named, [child]);
+        assert_eq!(
+            child_source("crush", &source, parent, child, None),
+            Some(S::Crush {
+                db: db.clone(),
+                id: child.into()
+            })
+        );
+        assert_eq!(child_source("crush", &source, "other", child, None), None);
+        for bad in ["msg-a1$$", "$$call-5", "a$$b$$c", "../x$$y"] {
+            assert_eq!(
+                child_source("crush", &source, parent, bad, None),
+                None,
+                "{bad}"
+            );
+        }
+        let file = S::File(dir.path().join("p.jsonl"));
+        assert_eq!(child_source("claude", &file, parent, child, None), None);
     }
 }

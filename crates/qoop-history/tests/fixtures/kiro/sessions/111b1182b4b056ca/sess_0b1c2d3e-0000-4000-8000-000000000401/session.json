@@ -1,0 +1,14 @@
+{
+  "schemaVersion": "1.0.0",
+  "dataModelVersion": 1,
+  "id": "sess_0b1c2d3e-0000-4000-8000-000000000401",
+  "title": "Demo checks",
+  "agentMode": "vibe",
+  "workspacePaths": ["/work/demo"],
+  "createdAt": "2026-12-13T10:00:00.000Z",
+  "lastModifiedAt": "2026-12-13T10:00:20.000Z",
+  "status": "idle",
+  "createdReason": "human",
+  "modelId": "kiro-demo",
+  "executionTarget": { "kind": "local" }
+}

@@ -12,7 +12,6 @@ use std::path::Path;
 use crate::item::{Chip, Item, Status};
 use crate::subagent::Spawn;
 use crate::text;
-use qoop_history::valid_id;
 
 /// Records the agents write for their own bookkeeping, not for the reader (seen in real
 /// Claude and Codex sessions), and the `attachment.*` records Claude injects. They get no row.
@@ -870,7 +869,9 @@ fn agent_of(
         ),
         None => (
             named.map(String::from),
-            call.child_session.clone().filter(|c| valid_id(c)),
+            call.child_session
+                .clone()
+                .filter(|c| crate::subagent::valid_child(c)),
         ),
     }
 }

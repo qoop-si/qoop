@@ -12,8 +12,8 @@ use crate::project;
 use crate::subagent;
 
 /// A session of a format that is parsed whole (Gemini) and is bigger than this is not read:
-/// the view says to use the terminal. Claude and Codex files are read by their tail, so their
-/// size does not matter, and real ones run to 200 MB.
+/// the view says to use the terminal. Line streams (Claude, Codex, Antigravity, Grok Build, Kiro,
+/// Pi) are read by their tail, so their size does not matter, and real ones run to 200 MB.
 pub const MAX_SOURCE_BYTES: u64 = 32 * 1024 * 1024;
 
 /// The widest tail window a page may read.
@@ -23,9 +23,6 @@ pub const MAX_TAIL_BYTES: u64 = 64 * 1024 * 1024;
 /// back as it will show; asking for more is clamped, so a hostile `u32::MAX` cannot widen the
 /// parse to the whole file.
 pub const MAX_SKIP: usize = 5000;
-
-/// How far into a file to look for its first record.
-const HEAD_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -154,14 +151,17 @@ pub fn load(source: &Source, opts: &Options) -> Result<Digest, Error> {
 pub(crate) fn read(source: &Source, len: u64, window: u64) -> Result<(Session, bool), Error> {
     match source {
         Source::Opencode { db, id } => Ok((agentparse::opencode::parse_db(db, id)?, false)),
+        // ponytail: a Crush session is read whole, as an OpenCode one is: `crush::parse_db` takes no
+        // limit, so the ceiling is one session's rows in memory. A newest-N query in agentparse
+        // when a real session grows past what a page can afford.
+        Source::Crush { db, id } => Ok((agentparse::crush::parse_db(db, id)?, false)),
         Source::File(path) => read_file(path, len, window),
     }
 }
 
 fn read_file(path: &Path, len: u64, window: u64) -> Result<(Session, bool), Error> {
     use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
-    let format = format_of(path);
-    let (Format::Claude | Format::Codex, true) = (format, len > window.saturating_add(1)) else {
+    let (Format::Lines(agent), true) = (format_of(path), len > window.saturating_add(1)) else {
         return Ok((agentparse::parse_file(path)?, false));
     };
     let mut file = std::fs::File::open(path).map_err(io_error)?;
@@ -171,10 +171,15 @@ fn read_file(path: &Path, len: u64, window: u64) -> Result<(Session, bool), Erro
     // whole record. `take` keeps what the file gained since the stat out of the window.
     let mut reader = BufReader::new(file.take(window + 1));
     reader.skip_until(b'\n').map_err(io_error)?;
-    let agent = match format {
-        Format::Codex => Agent::Codex,
-        _ => Agent::Claude,
+    // Pi's session id is in its header, the first line: a window that starts past it keeps it.
+    let head = match agent {
+        Agent::Pi => qoop_history::locate::first_line_json(path)
+            .ok()
+            .flatten()
+            .map_or_else(Vec::new, |h| format!("{h}\n").into_bytes()),
+        _ => Vec::new(),
     };
+    let reader = std::io::Cursor::new(head).chain(reader);
     let source = agentparse::Source::File {
         path: path.to_path_buf(),
     };
@@ -206,72 +211,69 @@ pub(crate) fn stamp(source: &Source) -> Result<Stamp, Error> {
             if len > MAX_SOURCE_BYTES && format_of(path) == Format::Whole {
                 return Err(Error::TooLarge);
             }
+            if is_store(path) {
+                return Ok(db_stamp(path, len, mtime));
+            }
             Ok(Stamp {
                 revision: fnv(&[len, mtime]),
                 len,
             })
         }
-        Source::Opencode { db, .. } => {
+        Source::Opencode { db, .. } | Source::Crush { db, .. } => {
             let (len, mtime) = len_and_mtime(db)?;
-            let mut wal = db.as_os_str().to_owned();
-            wal.push("-wal");
-            let (wal_len, wal_mtime) = len_and_mtime(Path::new(&wal)).unwrap_or((0, 0));
-            Ok(Stamp {
-                revision: fnv(&[len, mtime, wal_len, wal_mtime]),
-                len,
-            })
+            Ok(db_stamp(db, len, mtime))
         }
     }
 }
 
-/// How a file is read: Claude and Codex transcripts are line streams that can be cut at a
-/// line, everything else (Gemini, a JSON document, a compressed rollout, a file that is none
-/// of them) is parsed whole.
-#[derive(Clone, Copy, PartialEq, Eq)]
+/// A database in WAL mode takes its writes in `<db>-wal` until a checkpoint, with the main
+/// file untouched: the log's stat is part of the revision.
+fn db_stamp(db: &Path, len: u64, mtime: u64) -> Stamp {
+    let mut wal = db.as_os_str().to_owned();
+    wal.push("-wal");
+    let (wal_len, wal_mtime) = len_and_mtime(Path::new(&wal)).unwrap_or((0, 0));
+    Stamp {
+        revision: fnv(&[len, mtime, wal_len, wal_mtime]),
+        len,
+    }
+}
+
+/// A session that is one SQLite store (Grok Build 2.x `session.sqlite`): read whole, never cut.
+// ponytail: whole up to [`MAX_SOURCE_BYTES`] of main file, the WAL not counted; a newest-N read in
+// agentparse when a real store outgrows it.
+fn is_store(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "sqlite")
+}
+
+/// How a file is read: a line stream whose parser copes with a window cut at a line (Claude,
+/// Codex, Antigravity, Grok Build, Kiro, and Pi with its header line put back in front) is read
+/// by its tail; everything else (Gemini, a JSON document, a compressed rollout, a file that is
+/// none of them, a Grok Build 2.x store) is parsed whole by the reader its product has, up to
+/// [`MAX_SOURCE_BYTES`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Format {
-    Claude,
-    Codex,
+    Lines(Agent),
     Whole,
 }
 
-/// The format by the first JSON object of the file, the way `agentparse` tells its products
-/// apart (its sniff is private). Only the head is read.
+/// The format `agentparse::detect` names: the path's layout first, then a bounded head's first
+/// record. So a Pi session (whose header looks like a Codex record) or a Grok Build or Kiro one
+/// (which look like Claude) is never cut and read by the wrong reader. A JSON document, a
+/// compressed rollout or a SQLite store is whole without a read.
 fn format_of(path: &Path) -> Format {
-    use std::io::{BufRead, BufReader, Read};
-    if path.extension().is_some_and(|e| e == "json" || e == "zst") {
+    if is_store(path) || path.extension().is_some_and(|e| e == "json" || e == "zst") {
         return Format::Whole;
     }
-    let Ok(file) = std::fs::File::open(path) else {
-        return Format::Whole;
-    };
-    let mut reader = BufReader::new(file.take(HEAD_BYTES));
-    let mut line = Vec::new();
-    for _ in 0..32 {
-        line.clear();
-        if reader.read_until(b'\n', &mut line).unwrap_or(0) == 0 {
-            break;
-        }
-        if let Ok(serde_json::Value::Object(first)) = serde_json::from_slice(line.trim_ascii()) {
-            return format_of_record(&first);
-        }
-    }
-    Format::Whole
-}
-
-fn format_of_record(v: &serde_json::Map<String, serde_json::Value>) -> Format {
-    let has = |k: &str| v.contains_key(k);
-    let typed = v.get("type").is_some_and(|t| t.is_string());
-    if has("sessionId") && has("projectHash") {
-        Format::Whole
-    } else if has("payload") && typed
-        || has("record_type")
-        || has("id") && has("timestamp") && !has("uuid") && !has("sessionId")
-    {
-        Format::Codex
-    } else if typed || has("sessionId") {
-        Format::Claude
-    } else {
-        Format::Whole
+    match agentparse::detect(path) {
+        Some(
+            agent @ (Agent::Claude
+            | Agent::Codex
+            | Agent::Antigravity
+            | Agent::Pi
+            | Agent::Grok
+            | Agent::Kiro),
+        ) => Format::Lines(agent),
+        _ => Format::Whole,
     }
 }
 
@@ -486,13 +488,102 @@ mod tests {
     #[test]
     fn the_format_comes_from_the_first_record() {
         for (name, want) in [
-            ("claude.jsonl", Format::Claude),
-            ("codex/real-exit3.jsonl", Format::Codex),
+            ("claude.jsonl", Format::Lines(Agent::Claude)),
+            ("codex/real-exit3.jsonl", Format::Lines(Agent::Codex)),
             ("gemini/gemini-new-session.jsonl", Format::Whole),
             ("gemini/gemini-old-session.json", Format::Whole),
         ] {
             assert!(format_of(&fixture(name)) == want, "{name}");
         }
+    }
+
+    /// The line streams `agentparse` tells by their layout are read by their own reader, never
+    /// by a guess from the first record (a Pi header has the keys a Codex record has, Grok Build
+    /// and Kiro records look like Claude ones), and by their tail like Claude's: a cut window is
+    /// still the same session, Pi's with its header put back.
+    #[test]
+    fn the_new_line_streams_are_read_by_their_tail_with_their_own_reader() {
+        let five = Path::new(env!("CARGO_MANIFEST_DIR")).join("../qoop-history/tests/fixtures");
+        for (name, agent) in [
+            (
+                "pi/sessions/--work-demo--/2026-12-13T10-00-00-000Z_0199e0a0-0000-7000-8000-000000000101.jsonl",
+                Agent::Pi,
+            ),
+            (
+                "grok/sessions/%2Fwork%2Fdemo/019b2c3d-0000-7000-8000-000000000301/updates.jsonl",
+                Agent::Grok,
+            ),
+            (
+                "kiro/sessions/111b1182b4b056ca/sess_0b1c2d3e-0000-4000-8000-000000000401/messages.jsonl",
+                Agent::Kiro,
+            ),
+            (
+                "antigravity/brain/7a1c0d2e-0000-4000-8000-000000000201/.system_generated/logs/transcript_full.jsonl",
+                Agent::Antigravity,
+            ),
+        ] {
+            let path = five.join(name);
+            assert_eq!(format_of(&path), Format::Lines(agent), "{name}");
+            let source = Source::File(path.clone());
+            let len = std::fs::metadata(&path).unwrap().len();
+            let (whole, cut) = read(&source, len, len).unwrap();
+            assert!(!cut, "{name}");
+            assert_eq!(whole.agent, agent, "{name}");
+            assert!(whole.messages().next().is_some(), "{name}");
+            let (tail, cut) = read(&source, len, 1024).unwrap();
+            assert!(cut, "{name}");
+            assert_eq!((tail.agent, &tail.id), (agent, &whole.id), "{name}");
+        }
+    }
+
+    /// A Grok Build 2.x store is read whole whatever the window, and a write that so far sits
+    /// in its WAL, the main file untouched, is a new revision.
+    #[test]
+    fn a_grok_store_is_read_whole_and_its_wal_moves_the_revision() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../qoop-history/tests/fixtures/grok/agent-host");
+        let home = tempfile::tempdir().unwrap();
+        let dir = home
+            .path()
+            .join("agent-host/sessions/0b5e0000-0000-4000-8000-000000000601");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::copy(fixture.join("meta.json"), dir.join("meta.json")).unwrap();
+        let store = dir.join("session.sqlite");
+        rusqlite::Connection::open(&store)
+            .unwrap()
+            .execute_batch(&std::fs::read_to_string(fixture.join("session.sql")).unwrap())
+            .unwrap();
+        assert_eq!(format_of(&store), Format::Whole);
+        let source = Source::File(store.clone());
+        let before = stamp(&source).unwrap();
+        let (session, cut) = read(&source, before.len, 64).unwrap();
+        assert!(!cut);
+        assert_eq!(session.agent, Agent::Grok);
+        assert!(session.messages().next().is_some());
+        std::fs::write(dir.join("session.sqlite-wal"), [0u8; 64]).unwrap();
+        assert_ne!(stamp(&source).unwrap().revision, before.revision);
+    }
+
+    #[test]
+    fn a_crush_session_is_read_from_its_database_whole() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("crush.db");
+        let sql = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../qoop-history/tests/fixtures/crush/crush.sql");
+        rusqlite::Connection::open(&db)
+            .unwrap()
+            .execute_batch(&std::fs::read_to_string(sql).unwrap())
+            .unwrap();
+        let source = Source::Crush {
+            db,
+            id: "c0ffee00-0000-4000-8000-000000000501".into(),
+        };
+        assert!(stamp(&source).is_ok());
+        let (session, cut) = read(&source, 1 << 30, 1).unwrap();
+        assert!(!cut);
+        assert_eq!(session.agent, Agent::Crush);
+        let digest = load(&source, &Options::default()).unwrap();
+        assert!(!digest.items.is_empty());
     }
 
     #[test]

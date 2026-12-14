@@ -2,9 +2,9 @@
 #
 # Every string below is from badlogic/pi-mono at 26912161 (2026-10-06,
 # @earendil-works/pi-coding-agent 1.0.4), mostly `packages/coding-agent` and
-# `packages/tui`. pi asks no approval before a tool call (`docs/security.md`): the only
-# dialogs that wait on a person are the project trust selector and the confirm dialog an
-# extension raises.
+# `packages/tui`, and each was checked again at 15ba979 (2026-12-13, 1.10.0). pi asks no
+# approval before a tool call (`docs/security.md`): the only dialogs that wait on a person
+# are the project trust selector and the confirm dialog an extension raises.
 #
 # Selectors and dialogs are drawn in the editor's place: a full-width `─` border, the
 # block, its hint row (`↑↓ navigate  enter select  escape cancel`, key names as configured),

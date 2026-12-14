@@ -11,15 +11,16 @@ rebuilding.
 `crates/qoop-detect/manifests/`: `claude`, `codex`, `opencode`, `cursor`,
 `gemini`, `amp`, `copilot`, `droid`, `grok`, `qwen`, `devin`, `kiro`, `kimi`,
 `kilo`, `hermes`, `cline`, `antigravity` (run as `agy`), `muse`, `pi`, `maki`,
-`qodercli`, plus `generic` for everything without its own manifest (a bare
+`qodercli`, `crush`, plus `generic` for everything without its own manifest (a bare
 shell prompt reads as idle; anything else reads as nothing).
 
 Every rule is written from the agent's own sources: its open repository where it has
 one, otherwise the strings in its published package or binary, otherwise its
 documentation. Each file's header names the source and version it was read from, and
 each rule says which screen it reads. Where a source gives the words but not where they
-are drawn, there is no rule for that screen: `amp` and `antigravity` carry only their
-`[resume]` tables, `muse` reads only its startup gates, and `devin` reads no dialog.
+are drawn, there is no rule for that screen: `amp` carries only its `[resume]` table, `muse`
+reads only its startup gates, and `devin` reads no dialog. `antigravity` is read from its
+binary's words alone, so each of its rules asks for more than one of them at once.
 Every blocker rule, startup gates included, is tested against the same words quoted in
 an answer above the agent's idle prompt: a blocker reads the live bottom of the screen
 or refuses while the agent's composer is showing, so a quoted question cannot pin an
@@ -111,15 +112,11 @@ Checked when the file is read, not when it is used. A `session` line that never 
 was having, and a `latest` line that does mention it would pass the placeholder through as
 an argument. Both are parse errors naming the manifest.
 
-Only `claude`, `codex`, `opencode`, `gemini`, `cursor`, `amp`, `droid`, `qwen`, `grok` and
-`copilot` carry a `latest` line. Every other agent is resumed only into a conversation whose
-id was reported, never into whichever one is newest. Each line comes from the agent's own
-flag definitions or documentation, named in the file's header. `aider` has no `session`
-line, because it has no session ids at all: its conversation is a file in the project.
-
-Charm Crush has no table and no manifest. Its own complete flag reference has nothing that
-resumes a conversation from the command line: switching is done in its own interface. There
-is nothing to write down, so nothing is written down.
+Only `claude`, `codex`, `opencode`, `gemini`, `cursor`, `amp`, `droid`, `qwen`, `grok`,
+`copilot` and `crush` carry a `latest` line. Every other agent is resumed only into a
+conversation whose id was reported, never into whichever one is newest. Each line comes from
+the agent's own flag definitions or documentation, named in the file's header. `aider` has
+no `session` line, because it has no session ids at all: its conversation is a file in the project.
 
 Nothing else about the tab is re-run. The command a tab was running is recorded and
 deliberately not repeated on restore: a tab that was halfway through a deploy, a migration

@@ -939,7 +939,7 @@ fn child_label(source: &Source, child: &str) -> String {
             .filter(|bytes| bytes.len() <= 64 * 1024)
             .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
             .and_then(|meta| meta["name"].as_str().map(qoop_store::task::one_line)),
-        Source::Opencode { .. } => None,
+        Source::Opencode { .. } | Source::Crush { .. } => None,
     };
     named
         .map(|name| name.chars().take(NAME_MAX).collect::<String>())

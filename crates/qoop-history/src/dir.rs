@@ -774,6 +774,7 @@ mod tests {
             codex,
             opencode: Some(db),
             gemini: home.join(".gemini/tmp"),
+            roots: Default::default(),
         };
         let got: Vec<String> = typed_in(&repo, &dirs, 50)
             .messages

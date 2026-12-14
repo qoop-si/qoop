@@ -1,16 +1,36 @@
 # Kiro CLI (Amazon Web Services), installed as `kiro-cli`.
 #
-# Kiro CLI is closed source. Every string below is from its shipped 2.28.0 package
+# Kiro CLI is closed source. The strings below were first read from its 2.28.0 package
 # (kirocli-x86_64-linux.zip, build 877b466e): the terminal interface script bundled inside
-# `bin/kiro-cli-chat`, read as text, and the docs at kiro.dev. That interface is the
-# default; the older `--classic` one is not read here.
+# `bin/kiro-cli-chat`, read as text, and the docs at kiro.dev. Each was checked again in the
+# 3.10.2 macOS build, where the same script sits compressed inside `kiro-cli`; where 3.10.2
+# words a line differently, both forms are read. That interface is the default; the older
+# `--classic` one is not read here.
 
 id = "kiro"
 version = "1"
 
+# A tool approval as a real 3.10.2 session drew it (2026-12-13): the title
+# `<what it does> requires approval`, the options `❯ Allow once` and `Deny once`, and the key
+# row `esc to close · ↑↓ to navigate · ↵ to select` as the screen's last line, which the
+# same words quoted in an answer never have under them.
+[[rules]]
+id = "approval_menu"
+state = "blocked"
+priority = 300
+region = "bottom_non_empty_lines(20)"
+visible_blocker = true
+all = [
+  { line_regex = '^\W*\S.* requires approval\s*$' },
+  { line_regex = '^\W*Allow once\s*$' },
+  { line_regex = '^\W*Deny once\s*$' },
+  { regex = '(?m)^\s*esc to close · ↑↓ to navigate[^\n]*\z' },
+]
+
 # A tool approval: the title `<Tool> requires approval`, the options, and the hint row
-# `y approve · n deny · t trust` (`.` instead of `·` in ASCII mode). The composer stays
-# under it with a working placeholder, so the idle placeholder rules it out: the same
+# `y approve · n deny · t trust` (`.` instead of `·` in ASCII mode), which 3.10.2 words
+# `y allow once · n deny once · t create allow rule · d create deny rule`. The composer
+# stays under it with a working placeholder, so the idle placeholder rules it out: the same
 # words quoted in an answer have the idle composer under them.
 [[rules]]
 id = "approval_dialog"
@@ -20,9 +40,25 @@ region = "bottom_non_empty_lines(20)"
 visible_blocker = true
 all = [
   { line_regex = '^\W*\S+ requires approval\b' },
-  { line_regex = '^\W*y approve [·.] n deny [·.] t trust' },
+  { line_regex = '^\W*y (approve|allow once) [·.] n deny\b' },
 ]
-not = [{ contains = "ask a question or describe a task" }]
+not = [{ line_regex = 'ask a question,? or describe a task' }]
+
+# The workspace trust question of 3.10.2 at startup: `Trust this workspace?` over the
+# buttons `Trust, continue` and `Don't trust`. The idle composer under the same words means
+# they were quoted.
+[[rules]]
+id = "trust_workspace"
+state = "blocked"
+priority = 300
+region = "whole_screen"
+visible_blocker = true
+setup_gate = true
+all = [
+  { line_regex = '^\W*Trust this workspace\?' },
+  { line_regex = '''(Trust, continue|Don't trust)''' },
+]
+not = [{ regex = '(?s)Trust this workspace\?.*\n\W*(> |! )?ask a question,? or describe a task' }]
 
 # The banner in the crew and shell monitors while chat waits on the person:
 # `The agent needs permission to run a tool` or `The agent is asking a question`, then
@@ -50,10 +86,10 @@ all = [
   { line_regex = '^\W*Warning: Kiro is running in trust all tools mode' },
   { line_regex = '^\W*(\S\s+)?No, exit\s*$' },
 ]
-not = [{ regex = '(?s)Warning: Kiro is running in trust all tools mode.*\n\W*(> |! )?(ask a question or describe a task|Kiro is working)' }]
+not = [{ regex = '(?s)Warning: Kiro is running in trust all tools mode.*\n\W*(> |! )?(ask a question,? or describe a task|Kiro is working)' }]
 
 # Sign-in from the host: `Press enter to continue to the browser or esc to cancel`, the
-# screen's last line while it waits (`bin/kiro-cli`).
+# screen's last line while it waits (`bin/kiro-cli` 2.28.0; 3.10.2 no longer draws it).
 [[rules]]
 id = "sign_in"
 state = "blocked"
@@ -94,14 +130,15 @@ visible_working = true
 line_regex = '^[◐◓◑◒/|\\-] kiro: '
 
 # The empty composer: `> ` then `ask a question or describe a task ↵` (`enter` in ASCII
-# mode), with variants in plan and tangent mode that start the same way.
+# mode), with variants in plan and tangent mode that start the same way; 3.10.2 puts a
+# comma in the main one (`ask a question, or describe a task ↵`).
 [[rules]]
 id = "composer_placeholder"
 state = "idle"
 priority = 100
 region = "bottom_non_empty_lines(6)"
 visible_idle = true
-line_regex = '^\W*(> |! )?ask a question or describe a task( ↵| enter| ·|\s*$)'
+line_regex = '^\W*(> |! )?ask a question,? or describe a task( ↵| enter| ·|\s*$)'
 
 # The window title at rest, when enabled: `kiro: <title>`.
 [[rules]]

@@ -86,6 +86,11 @@ const KINDS: &[(&str, &str)] = &[
     ("droid", "agents_by_kind_max.droid"),
     ("copilot", "agents_by_kind_max.copilot"),
     ("qwen", "agents_by_kind_max.qwen"),
+    ("antigravity", "agents_by_kind_max.antigravity"),
+    ("pi", "agents_by_kind_max.pi"),
+    ("grok", "agents_by_kind_max.grok"),
+    ("crush", "agents_by_kind_max.crush"),
+    ("kiro", "agents_by_kind_max.kiro"),
     ("other", "agents_by_kind_max.other"),
 ];
 
@@ -970,6 +975,7 @@ mod tests {
         assert_eq!(mux_name("tmux"), Some("tmux"));
         assert_eq!(mux_name("byobu"), None);
         assert_eq!(kind_key("claude"), "agents_by_kind_max.claude");
+        assert_eq!(kind_key("kiro"), "agents_by_kind_max.kiro");
         assert_eq!(kind_key("muse"), "agents_by_kind_max.other");
     }
 
