@@ -41,7 +41,8 @@ pub struct Tab {
 /// tab row, empty and `None` without one. `top`: the first row of the question block, tab row
 /// included (`at` when there is none). `submit`: a multiple choice question's Submit row sits
 /// under the option with this number. `confirm`: a pick is the number then Enter (the preview
-/// layout, where the number only moves the cursor).
+/// layout, where the number only moves the cursor). `arrows`: a pick is the cursor moved onto
+/// the option and Enter, for an agent whose menu takes no number key (Kiro's, Antigravity's).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Menu {
     pub question: String,
@@ -54,6 +55,7 @@ pub struct Menu {
     pub top: usize,
     pub submit: Option<usize>,
     pub confirm: bool,
+    pub arrows: bool,
 }
 
 /// What to type for an answer, and whether it answers the menu (a box ticked does not).
@@ -173,6 +175,15 @@ fn wrapped(row: &str) -> bool {
 fn rule(row: &str) -> bool {
     starts_with_run(row.trim_start(), &['─', '━'], 4)
 }
+
+/// A row of key hints that names both arrows and what they do ("↑/↓ Navigate · tab Amend",
+/// "↑/↓ to navigate"): never the rest of an option's words.
+fn key_hint(row: &str) -> bool {
+    row.contains('↑') && row.contains('↓') && row.to_lowercase().contains("navigate")
+}
+
+/// Antigravity CLI's hint under its menu (1.5.30), which names no number key.
+const AGY_HINT: &str = "↑/↓ Navigate · tab Amend";
 
 /// A row drawn only of rule and box characters, eight or more.
 fn is_rule(line: &str) -> bool {
@@ -523,6 +534,8 @@ fn run_at(raw: &[String], rows: &[String], i: usize, last: usize) -> Option<Run>
             if end + 1 == j {
                 options[prev].input = true;
             }
+        } else if key_hint(row) {
+            break;
         } else if wrapped(row) {
             let t = row.trim();
             let o = &mut options[prev];
@@ -545,8 +558,18 @@ fn run_at(raw: &[String], rows: &[String], i: usize, last: usize) -> Option<Run>
 }
 
 /// The agent's menu at the bottom of `screen`, if it is waiting on one. `styles` are the rows'
-/// spans, which say which tab of a dialog is the current one.
+/// spans, which say which tab of a dialog is the current one. A numbered menu first, then the
+/// menus of agents that number theirs otherwise or not at all: Grok Build's radio rows, Crush's
+/// buttons, Kiro's cursor list.
 pub fn menu_of(screen: &[String], styles: Option<&[Vec<Span>]>) -> Option<Menu> {
+    numbered_menu(screen, styles)
+        .or_else(|| radio_menu(screen))
+        .or_else(|| button_menu(screen))
+        .or_else(|| cursor_menu(screen))
+}
+
+/// A menu numbered 1, 2, 3 at the bottom of `screen` (Claude Code, Codex, Antigravity).
+fn numbered_menu(screen: &[String], styles: Option<&[Vec<Span>]>) -> Option<Menu> {
     let raw: Vec<String> = screen.iter().map(|r| unbox(r)).collect();
     // Only the bottom of the screen: a numbered list in the middle of an answer is prose.
     let last = raw.iter().rposition(|r| !r.trim().is_empty())?;
@@ -588,6 +611,17 @@ pub fn menu_of(screen: &[String], styles: Option<&[Vec<Span>]>) -> Option<Menu> 
         .filter(|r| !r.is_empty() && !is_rule(r))
         .collect::<Vec<_>>()
         .join("\n");
+    // Antigravity names its keys right under its menu, and no number among them: a plain
+    // choice there is the cursor and Enter.
+    let arrows = !confirm
+        && found.submit.is_none()
+        && found
+            .options
+            .iter()
+            .all(|o| o.checked.is_none() && !o.input)
+        && rows
+            .get(found.end + 1)
+            .is_some_and(|r| r.trim_start().starts_with(AGY_HINT));
     let mut menu = Menu {
         question: String::new(),
         options: found.options,
@@ -599,6 +633,7 @@ pub fn menu_of(screen: &[String], styles: Option<&[Vec<Span>]>) -> Option<Menu> 
         top: found.at,
         submit: found.submit,
         confirm,
+        arrows,
     };
     // A tabbed dialog: its question is whatever stands between the tab row and the options.
     if let Some((row, tabs)) = tab_row(&rows, found.at) {
@@ -621,6 +656,249 @@ pub fn menu_of(screen: &[String], styles: Option<&[Vec<Span>]>) -> Option<Menu> 
         }
         break;
     }
+    Some(menu)
+}
+
+/// A menu of no number key or cursor of its own, with the rows that state it.
+fn plain(options: Vec<MenuOption>, at: usize, question: String, prompt: String) -> Menu {
+    Menu {
+        question,
+        options,
+        at,
+        context: prompt.clone(),
+        prompt,
+        tabs: Vec::new(),
+        current: None,
+        top: at,
+        submit: None,
+        confirm: false,
+        arrows: false,
+    }
+}
+
+/// The trimmed rows that say something, one per line.
+fn said(rows: &[String]) -> String {
+    rows.iter()
+        .map(|r| r.trim().trim_start_matches(BORDERS).trim())
+        .filter(|r| !r.is_empty() && !is_rule(r))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// `2 (●) Yes, proceed`: Grok Build's radio row, its number key when it has one, whether it is
+/// the chosen one, and its words.
+fn radio_row(row: &str) -> Option<(Option<&str>, bool, &str)> {
+    let t = row.trim_start();
+    let digits = t.len() - t.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+    let (number, t) = match digits {
+        0 => (None, t),
+        1 => (
+            Some(&t[..1]),
+            t[1..].strip_prefix(char::is_whitespace)?.trim_start(),
+        ),
+        _ => return None,
+    };
+    let (chosen, t) = match (t.strip_prefix("(●)"), t.strip_prefix("(○)")) {
+        (Some(rest), _) => (true, rest),
+        (_, Some(rest)) => (false, rest),
+        _ => return None,
+    };
+    let text = t.trim();
+    (t.starts_with(char::is_whitespace) && !text.is_empty()).then_some((number, chosen, text))
+}
+
+/// Grok Build's permission prompt: radio rows over its `2/3:select` hint, each picked by its
+/// number. The row with no number (always-approve mode) takes the arrows and Enter, and turns
+/// off every later prompt: it is left for the person at the agent.
+fn radio_menu(screen: &[String]) -> Option<Menu> {
+    let rows: Vec<String> = screen.iter().map(|r| unbox(r)).collect();
+    let last = rows.iter().rposition(|r| !r.trim().is_empty())?;
+    if !rows[last].contains(":select") {
+        return None;
+    }
+    let end = (last.saturating_sub(BELOW)..last)
+        .rev()
+        .find(|&i| radio_row(&rows[i]).is_some())?;
+    let at = (0..=end)
+        .rev()
+        .take_while(|&i| radio_row(&rows[i]).is_some())
+        .last()?;
+    let options: Vec<MenuOption> = (at..=end)
+        .filter_map(|i| radio_row(&rows[i]))
+        .filter_map(|(number, chosen, text)| Some(option_of(number?.to_string(), text, chosen)))
+        .collect();
+    if options.len() < 2 {
+        return None;
+    }
+    // Its title (`›  Run test.sh`) and the command under it, a few rows up.
+    let title = (at.saturating_sub(6)..at)
+        .rev()
+        .find(|&i| rows[i].trim_start().starts_with('›'));
+    let from = title.unwrap_or(at.saturating_sub(4));
+    let question = title.map_or_else(String::new, |i| {
+        rows[i]
+            .trim_start()
+            .trim_start_matches('›')
+            .trim()
+            .to_string()
+    });
+    Some(plain(options, at, question, said(&rows[from..at])))
+}
+
+/// Crush's buttons, in the order it draws them, with the letter that presses each
+/// (`internal/ui/dialog/permissions.go`, 1.0.0).
+const CRUSH_BUTTONS: [(&str, &str); 3] =
+    [("Allow", "a"), ("Allow for Session", "s"), ("Deny", "d")];
+
+/// Each character of `row` with the display column it starts at.
+fn columns(row: &str) -> Vec<(usize, char)> {
+    let mut col = 0;
+    row.chars()
+        .map(|c| {
+            let at = col;
+            col += c.width().unwrap_or(0);
+            (at, c)
+        })
+        .collect()
+}
+
+/// The text of a row of a box whose borders stand at columns `left` and `right`, when both
+/// borders are there: what the screen shows beside the box is no part of it.
+fn boxed(row: &str, left: usize, right: usize) -> Option<String> {
+    let cells = columns(row);
+    let at = |col: usize| cells.iter().find(|(at, _)| *at == col).map(|(_, c)| *c);
+    (at(left) == Some('│') && at(right) == Some('│')).then(|| {
+        cells
+            .iter()
+            .filter(|(at, _)| *at > left && *at < right)
+            .map(|(_, c)| c)
+            .collect()
+    })
+}
+
+/// Crush's permission dialog, a box drawn over the chat: its buttons in a row over its
+/// `←/→ choose` hint, each pressed by its letter. Only the rows between the box's own borders
+/// count, so a sidebar beside it, or the words quoted in an answer, read as nothing.
+fn button_menu(screen: &[String]) -> Option<Menu> {
+    let labels: Vec<&str> = CRUSH_BUTTONS.iter().map(|(label, _)| *label).collect();
+    for top in (0..screen.len()).rev() {
+        let edge = columns(&screen[top]);
+        let Some(&(left, _)) = edge.iter().find(|(_, c)| *c == '╭') else {
+            continue;
+        };
+        let Some(&(right, _)) = edge.iter().find(|(at, c)| *c == '╮' && *at > left) else {
+            continue;
+        };
+        let inner: Vec<String> = screen[top + 1..]
+            .iter()
+            .map_while(|row| boxed(row, left, right))
+            .collect();
+        let closed = screen
+            .get(top + 1 + inner.len())
+            .is_some_and(|row| columns(row).iter().any(|(at, c)| *at == left && *c == '╰'));
+        let buttons = |row: &String| {
+            row.split("  ")
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .collect::<Vec<_>>()
+                == labels
+        };
+        let Some(at) = inner.iter().position(buttons) else {
+            continue;
+        };
+        if !closed
+            || !inner[at + 1..]
+                .iter()
+                .any(|row| row.trim_start().starts_with("←/→ choose"))
+        {
+            continue;
+        }
+        let question = inner[0].trim().trim_end_matches(['╱', ' ']).to_string();
+        let options = CRUSH_BUTTONS
+            .iter()
+            .map(|(label, key)| {
+                let mut option = option_of(key.to_string(), label, false);
+                // Crush remembers this grant for the rest of the session: it covers more than
+                // the request on the screen.
+                if *key == "s" {
+                    option.detail = Some(
+                        "Also allows the same request again, without asking, for the rest of \
+                         this Crush session"
+                            .to_string(),
+                    );
+                }
+                option
+            })
+            .collect();
+        return Some(plain(options, top + 1 + at, question, said(&inner[1..at])));
+    }
+    None
+}
+
+/// The end of the title of Kiro's approval dialog and the start of its hint, as Kiro CLI 3.10.2
+/// writes them (`${tool} requires approval`, `esc to close · ↑↓ to navigate`).
+const KIRO_ASKS: &str = " requires approval";
+const KIRO_HINT: &str = "esc to close · ↑↓ to navigate";
+
+/// The words of a row the cursor is on (`❯ Allow once`).
+fn on_cursor(row: &str) -> Option<&str> {
+    let rest = row.trim_start().strip_prefix(CURSORS)?;
+    let text = rest.trim();
+    (rest.starts_with(char::is_whitespace) && !text.is_empty()).then_some(text)
+}
+
+/// Kiro's approval: a list with a cursor and no numbers under its `requires approval` title and
+/// over its own hint, picked by moving the cursor and Enter. Each option starts with a capital
+/// at the cursor's column; a row there in lower case is the rest of the one above, wrapped. The
+/// list ends at the first rule: what a rule sets apart under it (Kiro's "Allow once and enable
+/// Approve for me", which turns on its own approvals from then on) is left for the person at
+/// the agent, and with the cursor there no menu is read.
+/// ponytail: a title or hint a narrow pane wraps reads as no menu, and the card says to open
+/// the agent.
+fn cursor_menu(screen: &[String]) -> Option<Menu> {
+    let rows: Vec<String> = screen.iter().map(|r| unbox(r)).collect();
+    let last = rows.iter().rposition(|r| !r.trim().is_empty())?;
+    if !rows[last].trim_start().starts_with(KIRO_HINT) {
+        return None;
+    }
+    let title = (last.saturating_sub(BOTTOM)..last)
+        .rev()
+        .find(|&i| rows[i].trim_end().ends_with(KIRO_ASKS))?;
+    let stop = (title + 1..last)
+        .find(|&i| is_rule(rows[i].trim()))
+        .unwrap_or(last);
+    let column = |row: &str| row.chars().take_while(|c| c.is_whitespace()).count();
+    let cursor = (title + 1..stop).find(|&i| on_cursor(&rows[i]).is_some())?;
+    let row = rows[cursor].trim_start();
+    let col = column(&rows[cursor]) + 1 + column(&row[row.chars().next()?.len_utf8()..]);
+    let mut options: Vec<MenuOption> = Vec::new();
+    let mut at = cursor;
+    for (i, row) in rows.iter().enumerate().take(stop).skip(title + 1) {
+        let text = row.trim();
+        let lined_up = column(row) == col && !text.is_empty();
+        if i == cursor || lined_up && text.starts_with(char::is_uppercase) {
+            if options.is_empty() {
+                at = i;
+            }
+            let words = on_cursor(row).unwrap_or(text);
+            options.push(option_of(
+                (options.len() + 1).to_string(),
+                words,
+                i == cursor,
+            ));
+        } else if let Some(option) = options.last_mut().filter(|_| lined_up) {
+            option.label.push(' ');
+            option.label.push_str(text);
+        } else if !options.is_empty() {
+            break;
+        }
+    }
+    if options.len() < 2 || !options.iter().any(|o| o.selected) {
+        return None;
+    }
+    let question = rows[title].trim().to_string();
+    let mut menu = plain(options, at, question, said(&rows[title..at]));
+    menu.arrows = true;
     Some(menu)
 }
 
@@ -658,6 +936,17 @@ pub fn menu_keys(menu: &Menu, key: &str, app_cursor: bool) -> Option<MenuKeys> {
         .options
         .iter()
         .find(|o| o.key == key && o.key.len() == 1)?;
+    let answers = option.checked.is_none() && !option.input;
+    // No number key (a plain choice only): the cursor walks from its row to the option's, and
+    // Enter picks it.
+    if menu.arrows {
+        let from = cursor?;
+        let to = menu.options.iter().position(|o| o.key == key)?;
+        return Some(MenuKeys {
+            keys: format!("{}\r", arrow(to < from, from.abs_diff(to))),
+            answers,
+        });
+    }
     // The cursor's stops top down: each option, and Submit (`None`) under option `submit`.
     let stops: Vec<Option<usize>> = (0..menu.options.len())
         .flat_map(|i| {
@@ -676,7 +965,7 @@ pub fn menu_keys(menu: &Menu, key: &str, app_cursor: bool) -> Option<MenuKeys> {
     let enter = if menu.confirm { "\r" } else { "" };
     Some(MenuKeys {
         keys: format!("{}{key}{enter}", arrow(true, up)),
-        answers: option.checked.is_none() && !option.input,
+        answers,
     })
 }
 
@@ -2320,5 +2609,336 @@ mod tests {
         assert!(at_input(&rows(&["  Done.", "", "› ", "  ? for shortcuts"])));
         assert!(!at_input(&rows(&PERMISSION)), "a menu is no input row");
         assert!(!at_input(&rows(&["Working...", "esc to interrupt"])));
+    }
+
+    // The permission prompts of the agents added beside Claude Code and Codex, as their real
+    // sessions drew them (Antigravity CLI 1.5.30, Grok Build 2.0.21, Crush 1.0.0, Kiro CLI
+    // 3.10.2), paths shortened.
+
+    const AGY: [&str; 11] = [
+        "Command",
+        "────────────────────────────────────────────────────────────",
+        "Requesting permission for:",
+        "   sh test.sh",
+        "Run this command?",
+        "> 1. Yes, run command",
+        "  2. Yes, and always allow in this conversation for commands that start with 'sh test.sh'",
+        "  3. Yes, and always allow for commands that start with 'sh test.sh' (Persist to settings.json)",
+        "  4. No, cancel",
+        "  ↑/↓ Navigate · tab Amend · ctrl+g edit/expand command",
+        "esc to cancel",
+    ];
+
+    #[test]
+    fn antigravitys_menu_is_answered_with_the_cursor_and_enter() {
+        let m = menu(&AGY);
+        assert_eq!(m.question, "Run this command?");
+        assert_eq!(labels(&m)[3], "No, cancel");
+        // Its key hint is no part of the last option.
+        assert_eq!(m.options[3].detail, None);
+        assert!(m.arrows);
+        assert_eq!(keys(&m, "4", false), sent("\x1b[B\x1b[B\x1b[B\r", true));
+        assert_eq!(keys(&m, "1", true), sent("\r", true));
+        // Claude Code's own hint names no keys like it: its number keys stay.
+        let mut claude = AGY[..9].to_vec();
+        claude.push("Enter to select · ↑/↓ to navigate · Esc to cancel");
+        assert!(!menu(&claude).arrows);
+        assert_eq!(keys(&menu(&claude), "4", false), sent("4", true));
+        // The words anywhere else under the menu are not its hint.
+        let mut elsewhere = AGY[..9].to_vec();
+        elsewhere.extend(["", "esc · ↑/↓ Navigate · tab Amend"]);
+        assert!(!menu(&elsewhere).arrows);
+    }
+
+    #[test]
+    fn a_multiple_choice_under_antigravitys_hint_keeps_its_number_keys() {
+        let m = menu(&[
+            "Which checks?",
+            "> 1. [ ] fmt",
+            "  2. [ ] clippy",
+            "  ↑/↓ Navigate · tab Amend",
+        ]);
+        assert!(!m.arrows);
+        // A box's number only ticks it: no answer.
+        assert_eq!(keys(&m, "2", false), sent("2", false));
+    }
+
+    #[test]
+    fn a_row_naming_both_arrows_but_no_navigation_is_still_an_options_words() {
+        let m = menu(&[
+            "Sort the table?",
+            "> 1. Yes",
+            "  2. Yes, by size",
+            "       largest ↑ first, smallest ↓ last",
+            "  3. No",
+        ]);
+        assert_eq!(
+            m.options[1].detail.as_deref(),
+            Some("largest ↑ first, smallest ↓ last")
+        );
+        assert_eq!(labels(&m), ["Yes", "Yes, by size", "No"]);
+    }
+
+    const GROK: [&str; 12] = [
+        "     ◆ Running test.sh and print exit code",
+        "   ◆ Run test.sh and print exit code… 0.7s                12s ⇣13.9k [↓][stop]",
+        "  ┃",
+        "  ┃  ›  Run test.sh and print exit code",
+        "  ┃  │ sh test.sh; echo \"EXIT_CODE:$?\"",
+        "  ┃",
+        "  ┃  2 (●) Yes, proceed",
+        "  ┃  3 (○) No, reject (type to add feedback)",
+        "  ┃    (○) Yes, and don't ask again for anything (always-approve mode)",
+        "  ┃",
+        "  2/3:select  │  Tab:next option  │  Ctrl+c:cancel                   [unified]",
+        "",
+    ];
+
+    #[test]
+    fn grok_builds_prompt_is_answered_by_its_number_keys() {
+        let m = menu(&GROK);
+        let pairs: Vec<(&str, &str, bool)> = m
+            .options
+            .iter()
+            .map(|o| (o.key.as_str(), o.label.as_str(), o.selected))
+            .collect();
+        // The always-approve row has no number and is left out.
+        assert_eq!(
+            pairs,
+            [
+                ("2", "Yes, proceed", true),
+                ("3", "No, reject (type to add feedback)", false)
+            ]
+        );
+        assert_eq!(m.question, "Run test.sh and print exit code");
+        assert!(m.prompt.contains("sh test.sh; echo"), "{}", m.prompt);
+        assert_eq!(keys(&m, "3", false), sent("3", true));
+        // The cursor on the other row: a number picks its own row wherever the cursor is.
+        let mut lower = GROK.to_vec();
+        lower[6] = "  ┃  2 (○) Yes, proceed";
+        lower[7] = "  ┃  3 (●) No, reject (type to add feedback)";
+        let m = menu(&lower);
+        assert!(m.options[1].selected && !m.options[0].selected);
+        assert_eq!(keys(&m, "2", false), sent("2", true));
+        // The same rows without the prompt's own hint under them are no menu.
+        assert!(read(&GROK[..10]).is_none());
+    }
+
+    #[test]
+    fn an_answer_quoting_grok_or_crush_choices_is_no_menu() {
+        assert!(
+            read(&[
+                "╭──────────────╮",
+                "│ > earlier    │",
+                "╰──────────────╯",
+                "  It showed these choices:",
+                "  2 (●) Yes, proceed",
+                "  3 (○) No, reject (type to add feedback)",
+                "  and Crush drew:",
+                "  Allow      Allow for Session      Deny",
+                "  ←/→ choose • enter confirm • esc deny",
+                "",
+                "❯ ",
+                "  ? for shortcuts",
+            ])
+            .is_none()
+        );
+    }
+
+    const CRUSH: [&str; 16] = [
+        "  ● Bash Run requested test script (took=2s)",
+        "   Requesting permission... 4s",
+        "                ╭──────────────────────────────────────────────────────────────╮qoop/1f10",
+        "                │ Permission Required ╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱╱ │a04cfb4af",
+        "                │                                                              │rush",
+        "                │ Tool bash                                                    │",
+        "                │ Path /tmp/cap/crush                                          │◇ GPT-6.1",
+        "                │ Desc Run requested test script                               │  Reasoni",
+        "                │                                                              │",
+        "                │   sh test.sh                                                 │None",
+        "                │                                                              │",
+        "                │                     Allow      Allow for Session      Deny   │LSPs ────",
+        "                │                                                              │",
+        "                │ ←/→ choose • enter confirm • esc deny                        │None",
+        "                ╰──────────────────────────────────────────────────────────────╯",
+        "  ▼ NORMAL   esc cancel • tab focus chat • shift+tab mode",
+    ];
+
+    #[test]
+    fn crushs_buttons_are_pressed_by_their_letters() {
+        let m = menu(&CRUSH);
+        let pairs: Vec<(&str, &str)> = m
+            .options
+            .iter()
+            .map(|o| (o.key.as_str(), o.label.as_str()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [("a", "Allow"), ("s", "Allow for Session"), ("d", "Deny")]
+        );
+        // The session grant says it covers more than this request.
+        assert!(
+            m.options[1]
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("rest of"))
+        );
+        assert!(m.options[0].detail.is_none() && m.options[2].detail.is_none());
+        assert_eq!(m.question, "Permission Required");
+        assert!(m.prompt.contains("sh test.sh"), "{}", m.prompt);
+        // What the screen shows right of the box is no part of the prompt.
+        assert!(
+            !m.prompt.contains("LSPs") && !m.prompt.contains("GPT"),
+            "{}",
+            m.prompt
+        );
+        assert_eq!(keys(&m, "s", false), sent("s", true));
+        assert_eq!(keys(&m, "x", false), None);
+        // Buttons with no hint under them are some other box.
+        let mut quoted = CRUSH.to_vec();
+        quoted[13] =
+            "                │                                                              │";
+        assert!(read(&quoted).is_none());
+    }
+
+    #[test]
+    fn crushs_dialog_is_read_between_its_own_borders() {
+        // A pane left of the dialog draws its own border: the dialog's rows still start at the
+        // dialog's.
+        let panes: Vec<String> = CRUSH
+            .iter()
+            .map(|r| match r.strip_prefix("                ") {
+                Some(rest) => format!("  files │       {rest}"),
+                None => r.to_string(),
+            })
+            .collect();
+        let m = menu_of(&panes, None).expect("a menu");
+        assert_eq!(m.question, "Permission Required");
+        assert!(!m.prompt.contains("files"), "{}", m.prompt);
+        assert_eq!(m.options.len(), 3);
+        // A box that does not close is no dialog.
+        let open: Vec<String> = CRUSH[..14].iter().map(|r| r.to_string()).collect();
+        assert!(menu_of(&open, None).is_none());
+    }
+
+    const KIRO: [&str; 15] = [
+        "     └ waiting for your approval",
+        "────────────────────────────────────────────────────────────────────────────────",
+        "  Run test.sh and capture exit code requires approval",
+        "  shell → sh test.sh; echo \"Exit code: $?\"",
+        "  ❯ Allow once",
+        "    Deny once",
+        "    Create allow rule to approve future similar actions",
+        "    Create deny rule to block future similar actions",
+        "  ─────────────────────────────────────────────────────────────────────────────",
+        "    Allow once and enable Approve for me",
+        "    Approve for me lets Kiro approve routine actions, block risky ones, and ask",
+        "    when unsure.",
+        " ───────────────────────────────────────────────────────────────────────────────",
+        "  esc to close · ↑↓ to navigate · ↵ to select · Tab to edit",
+        "",
+    ];
+
+    #[test]
+    fn kiros_approval_is_answered_with_the_cursor_and_enter() {
+        let m = menu(&KIRO);
+        assert_eq!(
+            labels(&m),
+            [
+                "Allow once",
+                "Deny once",
+                "Create allow rule to approve future similar actions",
+                "Create deny rule to block future similar actions",
+            ]
+        );
+        assert!(m.options[0].selected);
+        assert_eq!(
+            m.question,
+            "Run test.sh and capture exit code requires approval"
+        );
+        assert!(m.prompt.contains("shell → sh test.sh"), "{}", m.prompt);
+        assert_eq!(keys(&m, "1", false), sent("\r", true));
+        assert_eq!(keys(&m, "2", false), sent("\x1b[B\r", true));
+        assert_eq!(keys(&m, "2", true), sent("\x1bOB\r", true));
+        assert_eq!(keys(&m, "5", false), None);
+        // The cursor further down walks back up.
+        let mut lower = KIRO.to_vec();
+        lower[4] = "    Allow once";
+        lower[6] = "  ❯ Create allow rule to approve future similar actions";
+        let m = menu(&lower);
+        assert!(m.options[2].selected);
+        assert_eq!(keys(&m, "1", false), sent("\x1b[A\x1b[A\r", true));
+        // Without its own hint under it: no menu.
+        assert!(read(&KIRO[..13]).is_none());
+    }
+
+    #[test]
+    fn kiros_wrapped_options_are_one_option_each_and_nothing_under_the_rule_is_offered() {
+        // The same dialog in a narrow pane: two options and the note under the rule wrap.
+        let narrow = [
+            "  Run test.sh and capture exit code requires approval",
+            "  shell → sh test.sh; echo \"Exit code: $?\"",
+            "  ❯ Allow once",
+            "    Deny once",
+            "    Create allow rule to approve future",
+            "    similar actions",
+            "    Create deny rule to block future",
+            "    similar actions",
+            "  ──────────────────────────────────────",
+            "    Allow once and enable Approve for me",
+            "    Approve for me lets Kiro approve",
+            "    routine actions, block risky ones,",
+            "    and ask",
+            "    when unsure.",
+            " ───────────────────────────────────────",
+            "  esc to close · ↑↓ to navigate · ↵ to select · Tab to edit",
+        ];
+        let m = menu(&narrow);
+        assert_eq!(
+            labels(&m),
+            [
+                "Allow once",
+                "Deny once",
+                "Create allow rule to approve future similar actions",
+                "Create deny rule to block future similar actions",
+            ]
+        );
+        // Three stops down, not four: the wrapped row is no stop.
+        assert_eq!(keys(&m, "4", false), sent("\x1b[B\x1b[B\x1b[B\r", true));
+        // The cursor on the row under the rule: nothing is offered.
+        let mut below = narrow.to_vec();
+        below[2] = "    Allow once";
+        below[9] = "  ❯ Allow once and enable Approve for me";
+        assert!(read(&below).is_none());
+    }
+
+    #[test]
+    fn a_list_with_a_cursor_and_a_navigate_hint_is_no_approval() {
+        // Claude Code's resume picker.
+        assert!(
+            read(&[
+                "Resume Session",
+                "",
+                "❯ Fix the build                          2 hours ago",
+                "  Add the hook tests                     yesterday",
+                "  Rename the crate                       3 days ago",
+                "",
+                "↑/↓ to navigate · Enter to select · Esc to exit",
+            ])
+            .is_none()
+        );
+        // Kiro's hint under a list with no approval title over it.
+        assert!(
+            read(&[
+                "  Pick a model",
+                "  ❯ Claude Sonnet",
+                "    Claude Opus",
+                " ──────────────────────────────",
+                "  esc to close · ↑↓ to navigate · ↵ to select",
+            ])
+            .is_none()
+        );
+        // A shell.
+        assert!(read(&["$ ls", "Cargo.toml  crates  docs", "> echo hi", "hi", "$ ",]).is_none());
     }
 }

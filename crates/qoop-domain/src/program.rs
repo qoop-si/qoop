@@ -114,6 +114,15 @@ pub fn identify(executable: &str, argv: &[String]) -> Program {
         // it is not evidence for a generic name.
         return from_path(script, !is_shell(base));
     }
+    // Grok Build's host, the versioned file its installer's links end in: Grok Build whatever
+    // name it was started under, since the installer also links `cursor-agent`, `agent` and
+    // `gork` to it.
+    if grok_host(base) {
+        return Program {
+            name: "grok".to_string(),
+            agent: true,
+        };
+    }
     let program = from_path(executable, false);
     if program.agent {
         return program;
@@ -133,6 +142,12 @@ pub fn identify(executable: &str, argv: &[String]) -> Program {
         }
         _ => program,
     }
+}
+
+/// `agent-host-2.0.21-macos-aarch64`: Grok Build's host binary, named with its version.
+fn grok_host(base: &str) -> bool {
+    base.strip_prefix("agent-host-")
+        .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
 }
 
 /// Runtimes whose first non flag argument is the program a person means.
@@ -749,5 +764,43 @@ mod tests {
             &argv(&["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"]),
         );
         assert_eq!(codex.name, "codex");
+    }
+
+    /// Grok Build's installer also links `cursor-agent`, `agent` and `gork` to its host: its
+    /// host is Grok Build whatever argv[0] says.
+    #[test]
+    fn grok_builds_host_is_grok_under_any_name() {
+        let host = "/Users/pat/.grok/downloads/agent-host-2.0.21-macos-aarch64";
+        for argv0 in [
+            "cursor-agent",
+            "agent",
+            "gork",
+            "grok",
+            "/Users/pat/.local/bin/cursor-agent",
+        ] {
+            let grok = identify(host, &argv(&[argv0]));
+            assert_eq!(grok.name, "grok", "{argv0}");
+            assert!(grok.agent, "{argv0}");
+        }
+        // The legacy Cursor CLI, its own binary or a node script, stays Cursor.
+        assert_eq!(
+            identify(
+                "/Users/pat/.local/bin/cursor-agent",
+                &argv(&["cursor-agent"])
+            )
+            .name,
+            "cursor"
+        );
+        assert_eq!(
+            identify(
+                "/usr/local/bin/node",
+                &argv(&["node", "/Users/pat/.local/share/cursor-agent/cursor-agent"])
+            )
+            .name,
+            "cursor"
+        );
+        // A program called `agent-host` without the version is someone else's.
+        assert!(!identify("/opt/x/agent-host", &argv(&["agent-host"])).agent);
+        assert!(!identify("/opt/x/agent-host-daemon", &argv(&["agent-host-daemon"])).agent);
     }
 }

@@ -41,6 +41,13 @@ runtime is running. A bare executable called `pi` is somebody else's tool, and t
 idle reaper and a restore leave it alone. Muse installs a launcher named `muse` and
 nothing else of its own name, so it is not recognised yet.
 
+A program whose executable names no agent is named by the name it was started
+under (its argv[0]) when that names one: Grok Build's installer links `grok`
+to `~/.grok/downloads/agent-host-<version>-<platform>`. That versioned host is
+always Grok Build, whatever it was started as, since the installer links
+`cursor-agent`, `agent` and `gork` to it too; the Cursor CLI's own
+`cursor-agent` stays Cursor.
+
 ## The rule schema
 
 ```toml
