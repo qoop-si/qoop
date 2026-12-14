@@ -5,8 +5,9 @@
 //! of the last edit.
 //!
 //! Enter and Escape are left to the field's owner, which listens for them around it. A field
-//! that is told it is `multiline` takes Shift+Enter, Option+Enter and Ctrl+J as a new line, and
-//! paragraphs stack, each wrapped to the width.
+//! that is told it is `multiline` takes Enter, Shift+Enter, Option+Enter and Ctrl+J as a new
+//! line (its owner sends on Cmd+Enter, `keys::send`), and paragraphs stack, each wrapped to the
+//! width.
 
 use std::ops::Range;
 
@@ -55,8 +56,9 @@ pub struct Field {
     /// [`MAX_LINES`].
     pub rows: usize,
     pub top: usize,
-    /// Whether a new line can be typed: the box is for words sent on Enter, which a person
-    /// composes over several lines. Off, a line end can neither be typed nor pasted.
+    /// Whether a new line can be typed: the box is for words sent on Cmd+Enter, which a person
+    /// composes over several lines, so Enter is a new line. Off, a line end can neither be
+    /// typed nor pasted.
     pub multiline: bool,
 }
 
@@ -246,7 +248,10 @@ impl Field {
         let m = &k.modifiers;
         let sel = self.selection();
         let handled = match (k.key.as_str(), m.platform, m.shift) {
-            _ if self.multiline && crate::keys::newline(k) => {
+            // A plain Enter here too: the owner's send is Cmd-Enter (`keys::send`).
+            _ if self.multiline
+                && (crate::keys::newline(k) || (k.key == "enter" && !m.platform && !m.control)) =>
+            {
                 self.replace(sel, "\n");
                 true
             }

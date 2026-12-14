@@ -136,6 +136,9 @@ pub struct Desk {
     pub(crate) inbox_filter: crate::inbox::Filter,
     pub(crate) inbox_cursor: Option<state::Slot>,
     pub(crate) cursor_at: usize,
+    /// An Undo on the Inbox gave this card back: the keys return to it at the next frame, as
+    /// they had moved on when it left.
+    pub(crate) keys_back: Option<state::Slot>,
     /// The Inbox list beside the reader: its width as dragged, its focus (Up and Down move
     /// the pick while it has the keys), the pointer over it, its rows held still meanwhile,
     /// and the item the reader showed last (when it leaves, the next takes the keys).
@@ -266,6 +269,11 @@ pub struct Desk {
     /// An agent whose answer went: when, and the state it took after (once it left Needs
     /// you). Its column row says "Sent 15:30" until that state moves again.
     pub(crate) sent_rows: HashMap<u32, (i64, Option<state::Kind>)>,
+    /// An agent whose answer went (unix seconds), until its state moves: what it still asks
+    /// under another key (its row, after its card closed) is the answered item, so the Inbox
+    /// keeps it out of the list meanwhile (`Desk::inbox`). With the slot that was answered: a
+    /// second card of the same agent is another item and stays listed.
+    pub(crate) settling: HashMap<u32, (i64, state::Slot)>,
     /// The pick just held: where it is drawn, the list or room around it scrolls it into view,
     /// once (`Desk::reveal_once`).
     pub(crate) reveal: std::cell::RefCell<Option<state::Slot>>,
@@ -462,6 +470,7 @@ impl Desk {
             inbox_filter: Default::default(),
             inbox_cursor: None,
             cursor_at: 0,
+            keys_back: None,
             inbox_list_w: shell::LIST_DEFAULT,
             inbox_list_focus: cx.focus_handle().tab_stop(true),
             inbox_hovered: false,
@@ -535,6 +544,7 @@ impl Desk {
             holds: state::Holds::default(),
             said: HashMap::new(),
             sent_rows: HashMap::new(),
+            settling: HashMap::new(),
             reveal: Default::default(),
             too_old: BTreeSet::new(),
             own: None,
@@ -723,8 +733,10 @@ impl Desk {
                         self.said.remove(&slot);
                     }
                     self.sent_rows.remove(&terminal);
+                    self.settling.remove(&terminal);
                 }
                 self.sent_moved();
+                self.settle_moved();
                 self.note_hand();
                 self.listed = true;
                 self.answered_elsewhere(&before);
@@ -1097,12 +1109,13 @@ impl Desk {
         if self.schedule_sheet_key(event, window, cx) {
             return;
         }
-        // Enter and Escape in the Board's fields, which are theirs.
+        // Enter and Escape in the Board's fields, which are theirs; Cmd-Enter is the tell
+        // field's send.
         if !k.modifiers.control
-            && !k.modifiers.platform
+            && (!k.modifiers.platform || keys::send(k))
             && !k.modifiers.alt
             && !keys::newline(k)
-            && self.board_key(&k.key, window, cx)
+            && self.board_key(k, window, cx)
         {
             cx.stop_propagation();
             return;
@@ -1265,6 +1278,23 @@ impl Desk {
         });
     }
 
+    /// After a new agent list, and once a second: an answered agent stops being held out of the
+    /// Inbox when it has moved (no longer waits), is gone, or `SETTLE` has passed. True when one
+    /// was let go.
+    pub(crate) fn settle_moved(&mut self) -> bool {
+        let now = unix_now();
+        let rows = &self.model.rows;
+        let before = self.settling.len();
+        self.settling.retain(|terminal, (at, _)| {
+            now - *at < crate::inbox::SETTLE
+                && rows
+                    .iter()
+                    .find(|r| r.terminal == *terminal)
+                    .is_some_and(|r| state::Kind::of(r).needs_you())
+        });
+        self.settling.len() != before
+    }
+
     /// On an agent's page, the newest pick held for that agent while the menu it was made on is
     /// still up (a card's: while the card is open): what `u` undoes and Enter sends there.
     fn held_here(&self) -> Option<state::Slot> {
@@ -1326,16 +1356,20 @@ impl Desk {
 
     /// While a question card is on screen, the Inbox is: a digit picks its answer, `q`,
     /// `e`, `w` and `x` are the card's own offers and Not now there, `u` undoes the pick, Enter in
-    /// the own-answer field holds those words. On an agent's page that waits, its Answer panel
+    /// the own-answer field holds those words with Cmd-Enter (Enter there is a new line). On an agent's page that waits, its Answer panel
     /// takes the same keys for that agent (digits while the terminal has the keys, `q`, `e` and
     /// `w` while it does not) and Enter sends a held pick now. Other keys go on as before.
     fn answer_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &event.keystroke;
-        if k.modifiers.control || k.modifiers.platform || k.modifiers.alt {
+        let send = keys::send(k);
+        if (k.modifiers.control || k.modifiers.platform || k.modifiers.alt) && !send {
             return;
         }
-        if k.key == "enter" && !keys::newline(k) && self.own_enter(window, cx) {
-            cx.stop_propagation();
+        // Cmd-Enter is the own-answer field's send, and only that; its Enter is a new line.
+        if send {
+            if self.own_enter(window, cx) {
+                cx.stop_propagation();
+            }
             return;
         }
         // A text field keeps every key it is given.
@@ -1769,7 +1803,10 @@ impl Desk {
             .map(|(m, _, _)| self.machine_state(m))
             .collect();
         let spaces_moved = self.space_writes_lost(Some(now), cx);
-        let redraw = redraw || board_moved || spaces_moved || states != self.drawn_states;
+        // An answered agent that has not moved comes back to the list once its time is up.
+        let settled = self.settle_moved();
+        let redraw =
+            redraw || board_moved || spaces_moved || settled || states != self.drawn_states;
         self.drawn_states = states;
         qoop_tui::inbox_pane::day_start(&mut self.day_start, now);
         let redraw = self.follow_config() || redraw;
@@ -2009,7 +2046,9 @@ impl Render for Desk {
         self.update_hold(&inbox, window, cx);
         self.update_inbox_hold(&inbox, window, cx);
         self.follow_reader(&inbox, window, cx);
-        self.update_others(&inbox, window, cx);
+        // The panel's blocks are drawn from the list with the answered items in it.
+        let panel_list = matches!(self.page, Page::Session(_)).then(|| self.inbox_all());
+        self.update_others(panel_list.as_ref().unwrap_or(&inbox), window, cx);
         let side = self.side_px();
         let mut root = div()
             .id("desk")

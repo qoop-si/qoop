@@ -114,7 +114,7 @@ impl BoardPage {
             f
         });
         let tell = cx.new(|cx| {
-            let mut f = Field::new("Tell qass what to work on next", cx);
+            let mut f = Field::new("Tell qass what to work on next, \u{2318}\u{21b5} sends", cx);
             f.multiline = true;
             f.label = Some("Tell qass".into());
             f
@@ -468,16 +468,18 @@ impl Desk {
         cx.notify();
     }
 
-    /// Enter and Escape on the Board's fields, before the page's own keys.
+    /// Enter and Escape on the Board's fields, before the page's own keys: Enter adds in the
+    /// one-line add field, Cmd-Enter tells qass from the multi-line tell field.
     pub(crate) fn board_key(
         &mut self,
-        key: &str,
+        k: &gpui::Keystroke,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         if self.page != Page::Board {
             return false;
         }
+        let plain = !k.modifiers.platform;
         let on = |f: &Entity<Field>, window: &Window, cx: &Context<Self>| {
             f.read(cx).focus.is_focused(window)
         };
@@ -486,14 +488,16 @@ impl Desk {
             .add
             .as_ref()
             .is_some_and(|a| on(&a.field, window, cx));
-        match key {
-            "enter" if adding => self.submit_add(cx),
-            "escape" if adding => {
+        match k.key.as_str() {
+            "enter" if adding && plain => self.submit_add(cx),
+            "escape" if adding && plain => {
                 self.board.add = None;
                 window.focus(&self.focus, cx);
                 cx.notify();
             }
-            "enter" if on(&self.board.tell.clone(), window, cx) => self.send_tell(window, cx),
+            "enter" if crate::keys::send(k) && on(&self.board.tell.clone(), window, cx) => {
+                self.send_tell(window, cx)
+            }
             _ => return false,
         }
         true

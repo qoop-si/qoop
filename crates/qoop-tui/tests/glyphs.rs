@@ -89,6 +89,9 @@ const MAC_ONLY: &[(&str, &str)] = &[
     ("qoop-desktop/src/inbox.rs", "\u{2318}"),
     ("qoop-desktop/src/session.rs", "\u{2318}"),
     ("qoop-desktop/src/palette.rs", "\u{2318}"),
+    ("qoop-desktop/src/newwork.rs", "\u{2318}"),
+    ("qoop-desktop/src/question.rs", "\u{2318}"),
+    ("qoop-desktop/src/board.rs", "\u{2318}"),
 ];
 
 /// Files that make a character from a number, and why what they make is safe.

@@ -41,12 +41,20 @@ pub fn typed(k: &gpui::Keystroke) -> &str {
 }
 
 /// Whether the press asks for a new line rather than to send: Shift+Enter, Option+Enter or
-/// Ctrl+J. Text fields that send on Enter and the terminal agree on it.
+/// Ctrl+J. Single-line fields that act on Enter and the terminal agree on it; a `multiline`
+/// field takes a plain Enter as a new line too (see [`send`]).
 pub fn newline(k: &gpui::Keystroke) -> bool {
     let m = &k.modifiers;
     let enter = k.key == "enter" && (m.shift || m.alt);
     let line_feed = k.key == "j" && m.control;
     !m.platform && (enter || line_feed)
+}
+
+/// Whether the press sends what a multi-line field holds: Cmd+Enter. In those fields (the own
+/// answer, Tell qass, New work's task) a plain Enter is a new line.
+pub fn send(k: &gpui::Keystroke) -> bool {
+    let m = &k.modifiers;
+    k.key == "enter" && m.platform && !m.shift && !m.alt && !m.control
 }
 
 /// The bytes for one press, or `None` for a press the terminal does not get (Cmd chords
@@ -384,6 +392,24 @@ mod tests {
         }
         for no in ["enter", "cmd-enter", "j", "ctrl-k", "shift-j", "tab"] {
             assert!(!newline(&stroke(no)), "{no}");
+        }
+    }
+
+    /// Cmd+Enter sends a multi-line field; Enter and the other chords do not.
+    #[test]
+    fn send_is_cmd_enter_alone() {
+        let stroke = |text: &'static str| gpui::Keystroke::parse(text).expect("a keystroke");
+        assert!(send(&stroke("cmd-enter")));
+        for no in [
+            "enter",
+            "shift-enter",
+            "alt-enter",
+            "ctrl-enter",
+            "cmd-shift-enter",
+            "cmd-j",
+            "ctrl-j",
+        ] {
+            assert!(!send(&stroke(no)), "{no}");
         }
     }
 

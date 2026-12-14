@@ -12,7 +12,8 @@
 //! agent's resume line, with no task, branch or name asked.
 //!
 //! The sheet holds the keyboard: Tab and Shift-Tab go round its own controls, Escape closes
-//! it, Enter in the task or the branch field starts.
+//! it, Cmd-Enter in the task field or Enter in the branch field starts (Enter in the task is a
+//! new line).
 
 use std::collections::BTreeSet;
 
@@ -525,7 +526,10 @@ impl Desk {
                 };
                 window.focus(&sheet.stops[next], cx);
             }
-            "enter" if matches!(at, Some(0 | 4)) && !crate::keys::newline(k) => self.start(cx),
+            // The task is multi-line: Enter is a new line there and Cmd-Enter starts. The
+            // branch is one line: its Enter starts.
+            "enter" if at == Some(0) && crate::keys::send(k) => self.start(cx),
+            "enter" if at == Some(4) && !crate::keys::newline(k) => self.start(cx),
             "enter" if at == Some(SEARCH) => {
                 let row = self.sheet.as_ref().and_then(|sheet| {
                     let shown = self.earlier_shown(sheet, cx);
@@ -1029,7 +1033,10 @@ impl Desk {
                 "Start"
             })
             .when(!started, |d| {
-                d.child(ui::kbd_in("enter", if ok { t.key_on() } else { t.key() }))
+                d.child(ui::kbd_in(
+                    "\u{2318}\u{21b5}",
+                    if ok { t.key_on() } else { t.key() },
+                ))
             })
             .on_click(cx.listener(|this, _, _, cx| this.start(cx)));
         // The way out by mouse, as the schedule sheet's: Cancel drops the task, Close keeps it.
