@@ -8100,11 +8100,15 @@ async fn record_stream(
         note_background(&books.store, agents, stream, (background, idle_since)).await;
         // The row stops saying jobs were lost once the agent knows. A hooked agent is told at
         // its session start, which takes the count from the store: the marker follows that. One
-        // with no such hook (cursor, goose, amp, opencode) is told by whoever prompts it, and
-        // its turn ends the wait. The store is never taken here for a hooked agent: a spinner
-        // drawn while it loads is no turn, and its session start has not asked yet.
+        // with no such hook (cursor, goose, amp, opencode, grok, crush) is told by whoever
+        // prompts it, and its turn ends the wait. The store is never taken here for a hooked
+        // agent: a spinner drawn while it loads is no turn, and its session start has not asked
+        // yet.
         if agents.lost_background_of(stream) > 0 {
-            let hooked = matches!(now.as_deref(), Some("claude" | "codex" | "gemini"));
+            let hooked = matches!(
+                now.as_deref(),
+                Some("claude" | "codex" | "gemini" | "antigravity" | "kiro" | "pi")
+            );
             if hooked {
                 if books
                     .store

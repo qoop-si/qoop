@@ -1804,11 +1804,16 @@ pub fn space_slot(space: &WorkspaceRow) -> usize {
 
 /// The fixed pet seed of each agent kind (`AgentRow::program`), dealt by
 /// `qoop_runtime::avatar::Deal`. A program not listed has no pet.
-pub const KIND_SEEDS: [(&str, u64); 4] = [
+pub const KIND_SEEDS: [(&str, u64); 9] = [
     ("claude", 10),
     ("codex", 15),
     ("opencode", 3),
     ("gemini", 6),
+    ("antigravity", 1),
+    ("pi", 2),
+    ("grok", 4),
+    ("crush", 5),
+    ("kiro", 7),
 ];
 
 pub fn kind_pet(program: Option<&str>) -> Option<qoop_runtime::avatar::Avatar> {

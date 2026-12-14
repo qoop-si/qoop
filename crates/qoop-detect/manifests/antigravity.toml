@@ -1,18 +1,74 @@
 # Antigravity CLI (Google), installed as `agy`.
 #
-# No detection rules. Antigravity CLI is closed source: its 1.3.0 release
-# (google-antigravity/antigravity-cli) yields the words of its approval prompts, its working
-# line and its workspace trust dialog (`Do you trust the contents of this project?`,
-# `Yes, I trust this folder`) only as separate strings, with no layout, and its composer is
-# known only from a docs illustration. Nothing sourced tells a live dialog from the same
-# words quoted in an answer, so it is read by the generic rules. What is here is how to
-# carry its conversation across a restart.
+# Antigravity CLI is closed source. Every string below is from the shipped 1.5.30 binary
+# (`strings` on `agy`), where the interface's words sit as separate strings with no layout,
+# and from its own changelog, which names the status line hints `? for shortcuts` and
+# `Esc to cancel`. Where a string says nothing about where it is drawn, the rule asks for
+# more than one of them at once, and a blocker refuses while the idle hint is the screen's
+# last line: the same words quoted in an answer have the idle status line under them. Every
+# rule was then checked against screens of a real 1.5.30 session (2026-12-13): the status line
+# is the last row, its hint at the left and the mode and model at the right
+# (`? for shortcuts      auto · <model> · high`, `esc to cancel      <model> · high`).
 
 id = "antigravity"
 version = "1"
 
-# From the resume docs and the hint printed on exit (`agy --conversation=<id>`):
-# `--conversation <id>` resumes that conversation. No latest line: a restore resumes only a
-# conversation whose id was reported.
+# A tool approval: its question (`Run this command?`, `Allow access to this URL?`,
+# `Allow calling this tool?`, `Accept this file edit?`, `Do you want to proceed?`), then
+# options, a `Yes, ...` one and a `No, ...` one. Seen for a command:
+# `Requesting permission for:`, `Run this command?`, `> 1. Yes, run command`, ...,
+# `4. No, cancel`, over the status line `esc to cancel`.
+[[rules]]
+id = "approval"
+state = "blocked"
+priority = 300
+region = "bottom_non_empty_lines(25)"
+visible_blocker = true
+all = [
+  { line_regex = '^\W*(Run this command|Allow access to this URL|Allow calling this tool|Accept this file edit|Do you want to proceed)\?\s*\W*$' },
+  { line_regex = '^\W*(\d+\.\s*)?Yes, \S' },
+  { line_regex = '^\W*(\d+\.\s*)?No, \S' },
+]
+not = [{ regex = '\? for shortcuts[^\n]*(\n[^\n]*){0,2}\z' }]
+
+# The workspace trust question at startup: `Do you trust the contents of this project?` and
+# its option `Yes, I trust this folder`. The idle status line under them means they were
+# quoted.
+[[rules]]
+id = "trust_project"
+state = "blocked"
+priority = 300
+region = "whole_screen"
+visible_blocker = true
+setup_gate = true
+all = [
+  { line_regex = '^\W*Do you trust the contents of this project\?' },
+  { line_regex = '^\W*(\d+\.\s*)?Yes, I trust this folder' },
+]
+not = [{ regex = '(?s)Do you trust the contents of this project\?.*\? for shortcuts' }]
+
+# While a turn runs: the status line starts `esc to cancel` (under `⣟  Generating...` or
+# `⣾  Running command...`); the binary also has `Thinking... (Enter/Esc to cancel)`. The status line at rest under it means it was quoted.
+[[rules]]
+id = "esc_to_cancel"
+state = "working"
+priority = 200
+region = "bottom_non_empty_lines(6)"
+visible_working = true
+line_regex = '(?i)(^\s*esc to cancel(\s{2,}\S.*)?\s*$|\(enter/esc to cancel\)\s*$)'
+not = [{ regex = '\? for shortcuts[^\n]*(\n[^\n]*){0,2}\z' }]
+
+# The status line at rest: `? for shortcuts`.
+[[rules]]
+id = "shortcuts_hint"
+state = "idle"
+priority = 100
+region = "bottom_non_empty_lines(3)"
+visible_idle = true
+line_regex = '^\s*\? for shortcuts(\s{2,}\S.*)?\s*$'
+
+# From `agy --help` (1.5.30) and the hint printed on exit (`agy --conversation=<id>`):
+# `--conversation <id>` (also `-r`, `--resume`) resumes that conversation. `--continue`
+# exists too; no latest line: a restore resumes only a conversation whose id was reported.
 [resume]
 session = ["agy", "--conversation", "{session}"]

@@ -1408,6 +1408,11 @@ fn program_word(program: Option<&str>) -> String {
         Some("codex") => "Codex".into(),
         Some("opencode") => "OpenCode".into(),
         Some("gemini") => "Gemini".into(),
+        Some("antigravity") => "Antigravity".into(),
+        Some("pi") => "Pi".into(),
+        Some("grok") => "Grok Build".into(),
+        Some("crush") => "Crush".into(),
+        Some("kiro") => "Kiro".into(),
         Some(other) => other.into(),
     }
 }

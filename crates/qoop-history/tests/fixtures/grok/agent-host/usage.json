@@ -1,0 +1,9 @@
+{
+  "sessionId": "0b5e0000-0000-4000-8000-000000000601",
+  "updatedAt": "2026-12-13T10:01:10+00:00",
+  "session": { "inputTokens": 1800, "outputTokens": 65, "cachedReadTokens": 1000, "cacheCreationTokens": 100, "reasoningTokens": 10, "modelCalls": 3, "turnCount": 2 },
+  "turns": [
+    { "turnNumber": 1, "turnId": "req-1", "inputTokens": 1500, "outputTokens": 60, "cachedReadTokens": 1000, "cacheCreationTokens": 100, "reasoningTokens": 10, "modelCalls": 2 },
+    { "turnNumber": 2, "turnId": "req-2", "inputTokens": 300, "outputTokens": 5, "cachedReadTokens": 0, "cacheCreationTokens": 0, "reasoningTokens": 0, "modelCalls": 1 }
+  ]
+}

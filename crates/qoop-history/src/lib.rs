@@ -1,8 +1,9 @@
 //! Agent transcript history: read another agent's recent transcript window.
 //!
 //! Pure readers over the agent products' own stores (Claude Code, Codex CLI,
-//! opencode, Gemini CLI). No daemon, no socket, no stdout, no network: the
-//! caller resolves `(program, session id)` (in the CLI via one `ListAgents`
+//! opencode, Gemini CLI; Antigravity, Pi, Grok Build, Crush and Kiro through
+//! `agentparse`). No daemon, no socket, no stdout, no network: the caller
+//! resolves `(program, session id)` (in the CLI via one `ListAgents`
 //! roundtrip) and this crate maps it to messages. Reads are bounded (see
 //! `read`), ids are allowlisted (see `locate`), and a missing id is always
 //! an error, never a "newest file" guess.
@@ -18,6 +19,7 @@ mod claude;
 mod codex;
 mod gemini;
 mod opencode;
+mod parsed;
 mod read;
 mod ts;
 
@@ -122,7 +124,11 @@ fn load(
             })?;
             Ok((msgs, skipped, false))
         }
+        Located::CrushDb(db) => parsed::read_crush(db, id),
         Located::File(path) => {
+            if let Some(agent) = product.agentparse() {
+                return parsed::read_file(agent, path);
+            }
             if product == Product::Gemini {
                 return load_gemini(path);
             }
@@ -130,8 +136,7 @@ fn load(
             let (msgs, skipped) = match product {
                 Product::Claude => claude::parse_lines(&lines),
                 Product::Codex => codex::parse_lines(&lines),
-                Product::Gemini => unreachable!("handled above"),
-                Product::Opencode => unreachable!("opencode reads its database"),
+                _ => unreachable!("gemini, opencode and the agentparse products are read above"),
             };
             Ok((msgs, skipped, clipped))
         }

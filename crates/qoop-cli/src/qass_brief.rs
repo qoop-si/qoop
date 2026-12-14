@@ -797,6 +797,7 @@ mod tests {
             codex: root.path().join("codex"),
             opencode: None,
             gemini: root.path().join("gemini"),
+            roots: Default::default(),
         };
         let row = serde_json::json!({"program":"claude","agent_session":"sid-1"});
         typed(&row, Some(&dirs))

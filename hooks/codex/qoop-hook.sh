@@ -49,6 +49,10 @@
 
 set -eu
 
+# Grok Build runs other agents' hooks with GROK_HOOK_EVENT set (Codex's once its reserved
+# `[compat.codex]` switch works): a grok tab is reported once, by its own hook, never as Codex.
+[ -z "${GROK_HOOK_EVENT:-}" ] || exit 0
+
 # A terminal started before the rename carries the old names.
 export QOOP_TERMINAL="${QOOP_TERMINAL:-${QORO_TERMINAL:-}}" QOOP_TOKEN="${QOOP_TOKEN:-${QORO_TOKEN:-}}"
 [ -n "${QOOP_TERMINAL:-}" ] || exit 0

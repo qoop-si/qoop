@@ -59,6 +59,8 @@ const AGENT_ALIASES: &[&[&str]] = &[
     &["antigravity", "agy"],
     // `qoderclicn` is the binary of Qoder CLI's China build (Qoder CLI CN).
     &["qodercli", "qoderclicn"],
+    // Charm Crush, a Go binary installed as `crush` (Homebrew, npm, go install).
+    &["crush"],
     // Agents whose own name is an ordinary word, so it is never enough on its own: see
     // `GENERIC_NAMES`. The other spellings are their packages and install directories,
     // which name nothing else.
@@ -112,7 +114,25 @@ pub fn identify(executable: &str, argv: &[String]) -> Program {
         // it is not evidence for a generic name.
         return from_path(script, !is_shell(base));
     }
-    from_path(executable, false)
+    let program = from_path(executable, false);
+    if program.agent {
+        return program;
+    }
+    // The executable names no agent, and the name it was started under may: Grok Build's
+    // installer links `~/.local/bin/grok` to `agent-host-2.0.21-macos-aarch64`, run as `grok`.
+    // Only a plain name or path: never a login shell's `-zsh`, a runtime, or a process title
+    // a program wrote over its argv[0]. A generic name never counts, as for the executable.
+    match argv.first().map(String::as_str) {
+        Some(argv0)
+            if !argv0.starts_with('-')
+                && !argv0.contains(|c: char| c.is_whitespace() || c == ':')
+                && !is_runtime(basename(argv0)) =>
+        {
+            let named = from_path(argv0, false);
+            if named.agent { named } else { program }
+        }
+        _ => program,
+    }
 }
 
 /// Runtimes whose first non flag argument is the program a person means.
@@ -669,6 +689,7 @@ mod tests {
             ("agy", "antigravity"),
             ("qodercli", "qodercli"),
             ("qoderclicn", "qodercli"),
+            ("crush", "crush"),
         ] {
             let program = identify(&format!("/usr/local/bin/{launched}"), &[]);
             assert_eq!(program.name, shown, "{launched}");
@@ -690,5 +711,43 @@ mod tests {
         assert_eq!(identify("/opt/app/2.1.267", &[]).name, "2.1.267");
         assert_eq!(identify("/opt/versions/current", &[]).name, "current");
         assert_eq!(identify("/versions/1.2", &[]).name, "1.2");
+    }
+
+    /// Grok Build's installer links `~/.local/bin/grok` through `~/.grok/bin/grok` and
+    /// `agent-host` to `~/.grok/downloads/agent-host-2.0.21-macos-aarch64`: the executable
+    /// names no agent, and the name it was started under, its argv[0], does.
+    #[test]
+    fn an_agent_started_through_a_link_is_named_by_its_argv0() {
+        let host = "/Users/pat/.grok/downloads/agent-host-2.0.21-macos-aarch64";
+        for argv0 in ["grok", "/Users/pat/.local/bin/grok"] {
+            let grok = identify(host, &argv(&[argv0]));
+            assert_eq!(grok.name, "grok", "{argv0}");
+            assert!(grok.agent);
+        }
+        assert_eq!(
+            identify(host, &argv(&["grok", "--resume", "abc"])).name,
+            "grok"
+        );
+        // The executable wins when it names an agent itself.
+        assert_eq!(
+            identify("/usr/local/bin/codex", &argv(&["claude"])).name,
+            "codex"
+        );
+        // A renamed binary keeps its own name, and so does a program whose argv[0] is its own.
+        let mine = identify("/opt/tools/mytool", &argv(&["mytool"]));
+        assert_eq!(mine.name, "mytool");
+        assert!(!mine.agent);
+        // Never a login shell's `-zsh`, a runtime's name, a generic name or a process title.
+        assert!(!identify("/bin/zsh", &argv(&["-zsh"])).agent);
+        assert!(!identify("/opt/x/host", &argv(&["-claude"])).agent);
+        assert!(!identify("/opt/x/host", &argv(&["node", "claude"])).agent);
+        assert!(!identify("/opt/x/host", &argv(&["pi"])).agent);
+        assert!(!identify("/opt/x/host", &argv(&["claude: worker"])).agent);
+        // A wrapped agent is still found through its runtime.
+        let codex = identify(
+            "/usr/local/bin/node",
+            &argv(&["node", "/usr/lib/node_modules/@openai/codex/bin/codex.js"]),
+        );
+        assert_eq!(codex.name, "codex");
     }
 }

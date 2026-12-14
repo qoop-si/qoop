@@ -48,7 +48,7 @@ sent wait, 30 at most.
 | `terms_per_space_max` | the most terminals open in one space at once |
 | `terms_opened` | terminals you opened |
 | `agents_max`, `agents_avg`, `agents_working_max` | agents open at once, on average, and working at the same moment |
-| `agents_by_kind_max` | the most of each agent at once: claude, codex, opencode, gemini, cursor, aider, amp, goose, droid, copilot, qwen, other |
+| `agents_by_kind_max` | the most of each agent at once: claude, codex, opencode, gemini, cursor, aider, amp, goose, droid, copilot, qwen, antigravity, pi, grok, crush, kiro, other |
 | `q_created` | questions created: by an agent waiting on you (`draft`), a question dialog (`dialog`), or qass |
 | `q_answered`, `q_dismissed`, `q_closed_qass` | answers that reached the agent, cards you put away, cards qass closed |
 | `q_wait_sum_s`, `q_wait_n` | seconds agents waited for your answers, and how many answers |

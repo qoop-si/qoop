@@ -2,26 +2,32 @@
 # process table tells them apart, so this file reads both where their screens differ.
 #
 # Grok Build (xAI): xai-org/grok-build at 2bdd1d6a, the full-screen Rust interface in
-# `xai-grok-pager`. Its composer placeholder is `Build anything`.
+# `xai-grok-pager`. Its composer placeholder is `Build anything`. Each Grok Build string was
+# checked again in the 2.0.21 binary.
 #
 # grok-cli (superagent-ai, npm grok-dev 1.1.7): superagent-ai/grok-cli at fb97af83,
 # `src/ui/app.tsx`. Its composer placeholder is `Message Grok...`.
 #
-# Grok Build's permission view is docked above its composer, so on screen it cannot be told
-# from the same rows quoted in an answer; it is read from the window title instead.
+# Grok Build's permission view is docked above its composer. A real 2.0.21 session
+# (2026-12-13) showed it framed by `┃` rows, with the key row `2/3:select  │  Tab:next option`
+# in place of the footer as the screen's last line: that last line is what tells it from the
+# same rows quoted in an answer. The window title says so too.
 
 id = "grok"
 version = "1"
 
 # Grok Build: the window title starts `⚠ Action Required` only while a permission is
-# pending (`notifications/title.rs`).
+# pending: the item comes first by default and the sign is pushed before the words
+# (`notifications/title.rs`, `config.rs` TitleConfig). The 2.0.21 binary spells the words
+# ` Action required`, so either case is read. The sign is required: a session named
+# "Action required" shows those words in its title with no sign before them.
 [[rules]]
 id = "title_action_required"
 state = "blocked"
 priority = 300
 region = "osc_title"
 visible_blocker = true
-line_regex = '^⚠ Action Required'
+line_regex = '^\s*⚠\x{FE0F}?\s*Action [Rr]equired(\s+-\s|\s*$)'
 
 # Grok Build: the folder trust question on the welcome screen,
 # `Do you trust the contents of this directory?`, over
@@ -53,6 +59,54 @@ all = [
   { line_regex = '^\s*┃\s*Payment required' },
   { line_regex = '^\s*┃\s*↑↓ select\s+enter confirm\s+esc reject' },
 ]
+
+# Grok Build: the permission view, `┃  2 (●) Yes, proceed` and `┃  3 (○) No, reject (type to add
+# feedback)`, over the key row `2/3:select  │  Tab:next option  │  Ctrl+c:cancel` as the last
+# line (seen in 2.0.21).
+[[rules]]
+id = "permission_view"
+state = "blocked"
+priority = 300
+region = "bottom_non_empty_lines(16)"
+visible_blocker = true
+all = [
+  { line_regex = '^\s*┃\s*\d*\s*\([●○]\)\s+Yes\b' },
+  { line_regex = '^\s*┃\s*\d*\s*\([●○]\)\s+No\b' },
+  { regex = '(?m)^\s*\d+/\d+:select\s+│[^\n]*\z' },
+]
+
+# Grok Build: the footer while a turn runs, `Shift+Tab:mode  │  Ctrl+c:cancel  │
+# Ctrl+x:shortcuts`, the screen's last line (seen in 2.0.21).
+[[rules]]
+id = "footer_cancel"
+state = "working"
+priority = 200
+region = "bottom_non_empty_lines(1)"
+visible_working = true
+line_regex = '^\s*Shift\+Tab:mode\s+│\s+Ctrl\+c:cancel\s+│'
+
+# Grok Build: the welcome card a new session opens with, which has no footer under the
+# composer; its menu rows `Resume session  ctrl+r` and `New worktree  ctrl+w` go with the
+# first prompt (seen in 2.0.21).
+[[rules]]
+id = "welcome_card"
+state = "idle"
+priority = 100
+region = "whole_screen"
+visible_idle = true
+all = [
+  { line_regex = '│.*\bResume session\s+ctrl\+r\s*│' },
+  { line_regex = '│.*\bNew worktree\s+ctrl\+w\s*│' },
+]
+
+# Grok Build: the footer at rest, `Shift+Tab:mode  │  Ctrl+x:shortcuts` (seen in 2.0.21).
+[[rules]]
+id = "footer_idle"
+state = "idle"
+priority = 100
+region = "bottom_non_empty_lines(1)"
+visible_idle = true
+line_regex = '^\s*Shift\+Tab:mode\s+│\s+Ctrl\+x:shortcuts\b'
 
 # Grok Build: the turn status row, `⠧ Run command 0.2s   1m20s ⇣12k [stop]`: a braille
 # frame, the activity, timers, and the cancel button `[stop]` (`views/turn_status.rs`).

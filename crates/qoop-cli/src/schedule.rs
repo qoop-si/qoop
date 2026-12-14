@@ -112,8 +112,8 @@ fn write(action: ScheduleOp) -> std::io::Result<i64> {
     }
 }
 
-/// The agent names a schedule or a race may use: qass's four and the person's own `[agents]`
-/// lines.
+/// The agent names a schedule or a race may use: every program that takes a first message, and
+/// the person's own `[agents]` lines that run one.
 pub(crate) fn agent_ok(agent: &str, launchers: &[config::Launcher]) -> Result<(), String> {
     let program = launchers
         .iter()
@@ -125,7 +125,9 @@ pub(crate) fn agent_ok(agent: &str, launchers: &[config::Launcher]) -> Result<()
     Err(format!(
         "{agent} cannot be started with a message; use {} or a name from [agents] that runs \
          one of them",
-        config::QASS_AGENTS.join(", ")
+        qoop_tui::answers::first_message_programs()
+            .collect::<Vec<_>>()
+            .join(", ")
     ))
 }
 
@@ -609,17 +611,13 @@ pub(crate) fn launch(
         .find(|l| l.name == agent)
         .map(|l| l.command.clone());
     let program = line.as_deref().map_or(agent, program_of).to_string();
-    // A prompt that starts with a dash (a list of steps) would be read as the agent's own flag,
-    // and `--dangerously-skip-permissions` as a prompt would change how it runs. A leading
-    // space makes it a word for every agent, and none of them minds the space.
-    let spaced;
-    let prompt = if prompt.starts_with('-') {
-        spaced = format!(" {prompt}");
-        spaced.as_str()
-    } else {
-        prompt
+    // A prompt read as a flag or a file gets its leading space in the table; a word the line
+    // already says (`kiro-cli chat ...`) is not said twice.
+    let said = match line.as_deref() {
+        Some(line) => qoop_tui::answers::first_message_after(line, prompt),
+        None => first_message_args(&program, prompt),
     };
-    let Some(said) = first_message_args(&program, prompt) else {
+    let Some(said) = said else {
         return Err(format!(
             "{agent} runs {program}, which cannot be started with a message"
         ));
@@ -831,6 +829,20 @@ mod tests {
         assert!(agent_ok("opencode", &[]).is_ok());
         assert!(agent_ok("sonnet", &launchers()).is_ok());
         assert!(agent_ok("aider", &launchers()).is_err());
+        // The refusal names every program a run can start, the new ones too.
+        let why = agent_ok("aider", &[]).unwrap_err();
+        assert!(why.contains("agy, pi, grok, kiro-cli"), "{why}");
+        assert!(agent_ok("kiro-cli", &[]).is_ok());
+        // A line that already says `chat` is not told it twice; by name it is told once.
+        let kiro = [config::Launcher {
+            name: "k".into(),
+            command: "kiro-cli chat --trust-all-tools".into(),
+        }];
+        assert_eq!(launch("k", "go", &kiro).unwrap().1, ["go"]);
+        assert_eq!(
+            launch("kiro-cli", "go", &[]).unwrap().1,
+            ["kiro-cli", "chat", "go"]
+        );
     }
 
     #[test]

@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "SessionStart": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT starting" }] }],
+    "UserPromptSubmit": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT working" }] }],
+    "PreToolUse": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT working" }] }],
+    "PostToolUse": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT working" }] }],
+    "Notification": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT blocked" }] }],
+    "SubagentStart": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT subagent" }] }],
+    "SubagentStop": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT subagent" }] }],
+    "Stop": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT idle" }] }],
+    "StopCancelled": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT idle" }] }],
+    "StopFailure": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT failed" }] }],
+    "SessionEnd": [{ "hooks": [{ "type": "command", "command": "QOOP_HOOK_SCRIPT idle" }] }]
+  }
+}

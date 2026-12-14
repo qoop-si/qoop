@@ -25,6 +25,10 @@
 
 set -eu
 
+# Grok Build runs the hooks of Claude Code and Cursor too, with GROK_HOOK_EVENT set: a grok
+# tab is reported once, by its own hook in ~/.grok/hooks, never as this agent.
+[ -z "${GROK_HOOK_EVENT:-}" ] || exit 0
+
 # A terminal started before the rename carries the old names.
 export QOOP_TERMINAL="${QOOP_TERMINAL:-${QORO_TERMINAL:-}}" QOOP_TOKEN="${QOOP_TOKEN:-${QORO_TOKEN:-}}"
 [ -n "${QOOP_TERMINAL:-}" ] || exit 0

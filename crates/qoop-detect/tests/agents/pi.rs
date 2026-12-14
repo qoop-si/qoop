@@ -156,3 +156,28 @@ fn the_editor_at_rest_is_idle() {
     working.extend(FOOTER);
     assert_not_rule("pi", &working, "editor_idle");
 }
+
+/// The bottom of a real 1.10.0 screen (2026-12-13): the editor's two borders, the folder and
+/// the usage row.
+#[test]
+fn real_screens_read_working_and_idle() {
+    let foot = ["~/project", "$0.000 (sub) 1.8%/500k (auto)"];
+    let mut working = vec![
+        " Run the script and tell me the exit code.",
+        "── ⠹ Working ───────────────────────────────────────────────────",
+        "───────────────────────────────────────────────────────────────",
+    ];
+    working.extend(foot);
+    assert_rule("pi", &working, "editor_border_working", Working);
+    let mut idle = vec![
+        " Command exited with code 3",
+        " Took 0.0s",
+        "───────────────────────────────────────────────────────────────",
+        "───────────────────────────────────────────────────────────────",
+    ];
+    idle.extend([
+        "~/project",
+        "↑9.1k ↓63 R8.7k CH97.4% $0.020 (sub) 1.8%/500k (auto)",
+    ]);
+    assert_rule("pi", &idle, "editor_idle", Idle);
+}

@@ -1,0 +1,86 @@
+# Crush (Charm), installed as `crush`.
+#
+# Every string below is from charmbracelet/crush at 4699531 (2026-12-12), the terminal
+# interface in `internal/ui`, and each is also in the shipped 1.0.0 binary. The screen is
+# full: the chat, the editor under it, and one help row at the very bottom. Dialogs are
+# drawn over the chat inside a rounded border (`internal/ui/styles/quickstyle.go`,
+# `Dialog.View`), and that border is what tells a live dialog from the same words quoted in
+# an answer, which the chat draws without one. Every rule was checked against screens of a
+# real 1.0.0 session (2026-12-13): the help row starts with the editor mode (`▼ NORMAL`), and
+# with the sidebar open every row of the editor carries the sidebar's text at its right.
+
+id = "crush"
+version = "1"
+
+# The permission dialog: its title `Permission Required` followed by a fill of `╱`
+# (`dialog/permissions_layout.go` renderHeader, `common.DialogTitle`), and its buttons
+# `Allow`, `Allow for Session` (`Allow <program> for Session` for a shell command) and
+# `Deny` on one row (`dialog/permissions.go` permissionOptions), both inside the dialog's
+# border.
+[[rules]]
+id = "permission_dialog"
+state = "blocked"
+priority = 300
+region = "whole_screen"
+visible_blocker = true
+all = [
+  { line_regex = '│\s*Permission Required ╱' },
+  { line_regex = '│.*\bAllow\s+Allow (\S+ )?for Session\s+Deny\s*│' },
+]
+
+# The help row while a turn runs: `esc cancel`, then `esc press again to cancel` after one
+# press (`model/ui.go`, the cancel binding shown while the agent is busy). It is the screen's
+# last row and leads it after the mode, so a dialog's own `esc cancel` (inside its border) is not it.
+[[rules]]
+id = "esc_cancel"
+state = "working"
+priority = 200
+region = "bottom_non_empty_lines(1)"
+visible_working = true
+line_regex = '^\s*(▼\s+[A-Z]+\s+)?esc (press again to )?cancel\b'
+
+# The empty editor while a turn runs shows one of the busy placeholders `Working!`,
+# `Working...`, `Brrrrr...`, `Prrrrrrrr...`, `Processing...`, `Thinking...` after the
+# prompt (`  > `, or `::: ` when the editor is not focused) (`model/ui.go`,
+# workingPlaceholders).
+[[rules]]
+id = "working_placeholder"
+state = "working"
+priority = 200
+region = "bottom_non_empty_lines(8)"
+visible_working = true
+line_regex = '^\s*(>|:::)\s+(Working!|Working\.\.\.|Brrrrr\.\.\.|Prrrrrrrr\.\.\.|Processing\.\.\.|Thinking\.\.\.)(\s{2,}\S.*)?\s*$'
+
+# The empty editor at rest: `Ready!`, `Ready...`, `Ready?` or `Ready for instructions`, or
+# `Let's plan` in plan mode (`model/ui.go`, readyPlaceholders). In yolo and sysadmin mode
+# the placeholder is `Go crazy` or `Sysadmin mode!` busy or not, so those say nothing.
+[[rules]]
+id = "ready_placeholder"
+state = "idle"
+priority = 100
+region = "bottom_non_empty_lines(8)"
+visible_idle = true
+line_regex = '''^\s*(>|:::)\s+(Ready!|Ready\.\.\.|Ready\?|Ready for instructions|Let's plan)(\s{2,}\S.*)?\s*$'''
+
+# The first start in a project asks `Would you like to initialize this project?` and
+# `Would you like to initialize now?` over the buttons `Yep!` and `Nope` (seen in 1.0.0); it
+# waits on the person before the editor is drawn.
+[[rules]]
+id = "initialize_project"
+state = "blocked"
+priority = 300
+region = "whole_screen"
+visible_blocker = true
+setup_gate = true
+all = [
+  { line_regex = '^\s*Would you like to initialize (this project|now)\?\s*$' },
+  { line_regex = '^\s*Yep!\s+Nope\s*$' },
+]
+not = [{ regex = '(?s)Would you like to initialize now\?.*\n\s*(>|:::)\s+\S' }]
+
+# From `crush --help` (1.0.0): `-s, --session` continues a previous session by id,
+# `-C, --continue` the most recent one. Sessions live in the project's own `.crush`
+# directory, so both run in the tab's directory.
+[resume]
+session = ["crush", "--session", "{session}"]
+latest = ["crush", "--continue"]

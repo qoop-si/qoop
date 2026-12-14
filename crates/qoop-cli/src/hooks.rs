@@ -34,10 +34,11 @@ struct Target {
     file: &'static str,
     /// That agent's configuration, under the person's home directory.
     config: &'static str,
-    /// The variable that moves the agent's configuration directory (the first component
-    /// of `config`) somewhere else, when the agent has one. An install that ignored it
-    /// would write to a file that agent never reads.
-    home_env: Option<&'static str>,
+    /// The variables that move the agent's configuration directory somewhere else, the first
+    /// one set winning, each with how many leading components of `config` it stands for: one
+    /// for `COPILOT_HOME` (`.copilot`), two for `PI_CODING_AGENT_DIR` (`.pi/agent`). An install
+    /// that ignored them would write to a file that agent never reads.
+    home_env: &'static [(&'static str, usize)],
     /// A file beside `config` that the agent reads instead of it whenever it exists, with
     /// the event map at its root rather than under `hooks`. Factory Droid's: it reads
     /// `~/.factory/hooks.json` when there is one and only falls back to the `hooks` key of
@@ -56,20 +57,32 @@ enum Shape {
         events: &'static [Event],
         matcher: Option<&'static str>,
     },
-    /// `hooks.<event>[] = { command }`, with no wrapper object. Cursor's, whose file also
-    /// carries a `version` of its own schema (`versioned`), and Copilot's inline settings
-    /// block, which has none because it lives inside a settings file.
+    /// `<key>.<event>[] = { command }`, with no wrapper object. Cursor's, whose file also
+    /// carries a `version` of its own schema (`versioned`), Copilot's inline settings block
+    /// and Crush's, which have none because they live inside a settings file, all under
+    /// `hooks`. Antigravity's file holds named hooks at its root, so its map sits under a
+    /// name of qoop's own.
     Flat {
         events: &'static [Event],
         versioned: bool,
+        key: &'static str,
     },
     /// A directory the agent loads everything out of. Dropping the file in is the whole
     /// installation, and there is no configuration to edit: opencode reads every plugin in
     /// `~/.config/opencode/plugin`, which is also how anything else a person has put there
     /// is loaded. Writing a `plugin` array into a config instead would have created a
     /// second config file beside the one they already keep, and opencode reads one of them.
-    Dropped,
+    ///
+    /// A dropped file that runs a script (Grok Build's and Kiro's hook files, which name a
+    /// command) has it here, as its file name and body: the script goes to qoop's hooks
+    /// directory and its path takes the place of [`SCRIPT`] in the dropped file.
+    Dropped {
+        script: Option<(&'static str, &'static str)>,
+    },
 }
+
+/// What a dropped file says where the path of its script goes, filled in at install.
+const SCRIPT: &str = "QOOP_HOOK_SCRIPT";
 
 /// One lifecycle event, and the state to report when it fires.
 ///
@@ -90,7 +103,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-hook.sh",
             config: ".claude/settings.json",
             instead: None,
-            home_env: None,
+            home_env: &[],
             shape: Shape::Nested {
                 // Claude's hook reads the event name from its payload, so every entry is
                 // the same command and the mapping lives in the script.
@@ -116,7 +129,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-codex-hook.sh",
             config: ".codex/hooks.json",
             instead: None,
-            home_env: None,
+            home_env: &[],
             shape: Shape::Nested {
                 // Codex runs a hook per event, so which state each event means is an
                 // argument here; the script reads the event name only to label the
@@ -141,7 +154,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-gemini-hook.sh",
             config: ".gemini/settings.json",
             instead: None,
-            home_env: None,
+            home_env: &[],
             shape: Shape::Nested {
                 events: &[
                     Event("SessionStart", Some("starting")),
@@ -160,7 +173,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-cursor-hook.sh",
             config: ".cursor/hooks.json",
             instead: None,
-            home_env: None,
+            home_env: &[],
             shape: Shape::Flat {
                 events: &[
                     Event("sessionStart", Some("starting")),
@@ -168,6 +181,7 @@ fn targets() -> Vec<Target> {
                     Event("stop", Some("idle")),
                 ],
                 versioned: true,
+                key: "hooks",
             },
         },
         Target {
@@ -176,8 +190,8 @@ fn targets() -> Vec<Target> {
             file: "qoop-plugin.js",
             config: ".config/opencode/plugin",
             instead: None,
-            home_env: None,
-            shape: Shape::Dropped,
+            home_env: &[],
+            shape: Shape::Dropped { script: None },
         },
         // Session-only hooks: one shared script that reports the agent's own id for its
         // conversation on SessionStart and nothing else, so a restored tab resumes that
@@ -192,10 +206,11 @@ fn targets() -> Vec<Target> {
             file: "qoop-copilot-session.sh",
             config: ".copilot/settings.json",
             instead: None,
-            home_env: Some("COPILOT_HOME"),
+            home_env: &[("COPILOT_HOME", 1)],
             shape: Shape::Flat {
                 events: &[Event("SessionStart", None)],
                 versioned: false,
+                key: "hooks",
             },
         },
         Target {
@@ -204,7 +219,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-droid-session.sh",
             config: ".factory/settings.json",
             instead: Some(".factory/hooks.json"),
-            home_env: None,
+            home_env: &[],
             shape: Shape::Nested {
                 events: &[Event("SessionStart", None)],
                 matcher: None,
@@ -216,7 +231,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-qwen-session.sh",
             config: ".qwen/settings.json",
             instead: None,
-            home_env: Some("QWEN_HOME"),
+            home_env: &[("QWEN_HOME", 1)],
             shape: Shape::Nested {
                 events: &[Event("SessionStart", None)],
                 matcher: Some("*"),
@@ -228,14 +243,99 @@ fn targets() -> Vec<Target> {
             file: "qoop-qodercli-session.sh",
             config: ".qoder/settings.json",
             instead: None,
-            home_env: Some("QODER_CONFIG_DIR"),
+            home_env: &[("QODER_CONFIG_DIR", 1)],
             shape: Shape::Nested {
                 events: &[Event("SessionStart", None)],
                 matcher: Some("*"),
             },
         },
+        // State hooks sharing one script: the state is its argument, as for Gemini, and the
+        // agent its file name. Each agent's payload names the event and the conversation.
+        //
+        // Antigravity reads hooks named at the root of its own file, and only these events
+        // take a plain list of commands (its tool events take matcher groups). It has no
+        // prompt event: the first model call of a turn (`invocationNum` 0) stands for it.
+        Target {
+            agent: "antigravity",
+            body: STATE_HOOK,
+            file: "qoop-antigravity-hook.sh",
+            config: ".gemini/config/hooks.json",
+            instead: None,
+            home_env: &[],
+            shape: Shape::Flat {
+                events: &[
+                    Event("SessionStart", Some("starting")),
+                    Event("PreInvocation", Some("working")),
+                    Event("Stop", Some("idle")),
+                ],
+                versioned: false,
+                key: "qoop",
+            },
+        },
+        // Grok Build loads every `*.json` in its hooks directory, in Claude's shape.
+        Target {
+            agent: "grok",
+            body: include_str!("../../../hooks/grok/qoop.json"),
+            file: "qoop.json",
+            config: ".grok/hooks",
+            instead: None,
+            home_env: &[("GROK_HOME", 1)],
+            shape: Shape::Dropped {
+                script: Some(("qoop-grok-hook.sh", STATE_HOOK)),
+            },
+        },
+        // Crush keeps its hooks in its global settings file, one flat list per event.
+        Target {
+            agent: "crush",
+            body: STATE_HOOK,
+            file: "qoop-crush-hook.sh",
+            config: ".config/crush/crush.json",
+            instead: None,
+            home_env: &[("CRUSH_GLOBAL_CONFIG", 2), ("XDG_CONFIG_HOME", 1)],
+            shape: Shape::Flat {
+                events: &[
+                    Event("SessionStart", Some("starting")),
+                    Event("TurnStart", Some("working")),
+                    Event("PreToolUse", Some("working")),
+                    Event("PermissionRequest", Some("blocked")),
+                    Event("PermissionResult", Some("working")),
+                    Event("TurnEnd", Some("idle")),
+                    Event("Interrupt", Some("idle")),
+                    Event("StopFailure", Some("failed")),
+                    Event("SessionEnd", Some("idle")),
+                ],
+                versioned: false,
+                key: "hooks",
+            },
+        },
+        // Kiro loads every `*.json` in its global hooks directory, in every workspace,
+        // whichever agent runs: a list of named hooks, one trigger each.
+        Target {
+            agent: "kiro",
+            body: include_str!("../../../hooks/kiro/qoop.json"),
+            file: "qoop.json",
+            config: ".kiro/hooks",
+            instead: None,
+            home_env: &[("KIRO_HOME", 1)],
+            shape: Shape::Dropped {
+                script: Some(("qoop-kiro-hook.sh", STATE_HOOK)),
+            },
+        },
+        // pi loads every extension in its agent directory; this one calls `qoop` itself.
+        Target {
+            agent: "pi",
+            body: include_str!("../../../hooks/pi/qoop.ts"),
+            file: "qoop.ts",
+            config: ".pi/agent/extensions",
+            instead: None,
+            home_env: &[("PI_CODING_AGENT_DIR", 2)],
+            shape: Shape::Dropped { script: None },
+        },
     ]
 }
+
+/// The state hook, installed once per agent that uses it.
+const STATE_HOOK: &str = include_str!("../../../hooks/state/qoop-state-hook.sh");
 
 /// The session-only hook, installed once per agent that uses it.
 const SESSION_HOOK: &str = include_str!("../../../hooks/session/qoop-session-hook.sh");
@@ -252,6 +352,14 @@ fn config_of(target: &Target, home: &Path) -> (PathBuf, bool) {
     }
 }
 
+/// The key this agent's event map sits under, in a file that does not hold it at its root.
+fn key_of(target: &Target) -> &'static str {
+    match target.shape {
+        Shape::Flat { key, .. } => key,
+        _ => "hooks",
+    }
+}
+
 /// Every file an entry of this agent's could be in, each with where its event map sits.
 fn configs_of(target: &Target, home: &Path) -> Vec<(PathBuf, bool)> {
     let mut files = vec![(config_path(target, home), false)];
@@ -261,29 +369,32 @@ fn configs_of(target: &Target, home: &Path) -> Vec<(PathBuf, bool)> {
 
 /// The agent's own configuration file, under its home variable when the person set one.
 fn config_path(target: &Target, home: &Path) -> PathBuf {
-    let moved = target
-        .home_env
-        .and_then(std::env::var_os)
-        .filter(|dir| !dir.is_empty())
-        .map(PathBuf::from);
-    config_path_in(target, home, moved)
+    config_path_in(target, home, |var| std::env::var_os(var))
 }
 
-/// The same, with the variable's value given, so a test need not set it for the process.
+/// The same, with the variables read through `var`, so a test need not set them for the
+/// process.
 ///
 /// A leading `~` is the home directory, as a shell would have expanded it: a value set in a
 /// file the shell never read arrives with it still in place.
-fn config_path_in(target: &Target, home: &Path, moved: Option<PathBuf>) -> PathBuf {
-    let moved = moved.map(|dir| match dir.strip_prefix("~") {
-        Ok(rest) => home.join(rest),
-        Err(_) => dir,
+fn config_path_in(
+    target: &Target,
+    home: &Path,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    let moved = target.home_env.iter().find_map(|&(name, replaced)| {
+        let dir = PathBuf::from(var(name).filter(|dir| !dir.is_empty())?);
+        Some(match dir.strip_prefix("~") {
+            Ok(rest) => (home.join(rest), replaced),
+            Err(_) => (dir, replaced),
+        })
     });
     match moved {
-        Some(dir) => dir.join(
-            target
-                .config
-                .split_once('/')
-                .map_or(target.config, |(_, rest)| rest),
+        Some((dir, replaced)) => dir.join(
+            Path::new(target.config)
+                .iter()
+                .skip(replaced)
+                .collect::<PathBuf>(),
         ),
         None => home.join(target.config),
     }
@@ -305,13 +416,18 @@ fn present(target: &Target, home: &Path) -> bool {
 
 /// The same, with the search path and the install folders given.
 fn present_in(target: &Target, home: &Path, path: &str, dirs: &[PathBuf]) -> bool {
-    on_path_in(target.agent, path)
-        || dirs
-            .iter()
-            .any(|dir| runnable(&dir.join(binary(target.agent))))
-        || config_path(target, home)
-            .parent()
-            .is_some_and(|dir| dir.is_dir())
+    // `pi` is also other programs' name, so only its own agent directory says it is here.
+    let by_binary = target.agent != "pi"
+        && (on_path_in(target.agent, path)
+            || dirs
+                .iter()
+                .any(|dir| runnable(&dir.join(binary(target.agent)))));
+    // `~/.kiro` is also Kiro IDE's, so only `kiro-cli` says the CLI is here.
+    by_binary
+        || target.agent != "kiro"
+            && config_path(target, home)
+                .parent()
+                .is_some_and(|dir| dir.is_dir())
 }
 
 /// The folders people install agents into, looked at beside `PATH`: a daemon started by
@@ -320,6 +436,15 @@ fn present_in(target: &Target, home: &Path, path: &str, dirs: &[PathBuf]) -> boo
 ///
 /// ponytail: a fixed list; a login shell's `PATH` if a real install folder turns up outside it.
 pub(crate) fn agent_dirs(home: &Path) -> Vec<PathBuf> {
+    agent_dirs_for(
+        home,
+        std::env::var_os(qoop_runtime::legacy::SANDBOX_ENV).is_some(),
+    )
+}
+
+/// [`agent_dirs`], leaving out the machine's shared folders in a test's sandbox: those hold
+/// the agents of whoever runs the suite, not the sandbox's.
+fn agent_dirs_for(home: &Path, sandboxed: bool) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = [
         ".local/bin",
         ".npm-global/bin",
@@ -336,6 +461,9 @@ pub(crate) fn agent_dirs(home: &Path) -> Vec<PathBuf> {
     .collect();
     if let Ok(versions) = std::fs::read_dir(home.join(".nvm/versions/node")) {
         dirs.extend(versions.flatten().map(|v| v.path().join("bin")));
+    }
+    if sandboxed {
+        return dirs;
     }
     dirs.extend(
         [
@@ -490,8 +618,8 @@ fn home() -> Option<PathBuf> {
 
 /// Whether this agent's hook is registered where that agent will read it.
 fn registered(target: &Target, dir: &Path, home: &Path) -> bool {
-    if matches!(target.shape, Shape::Dropped) {
-        return home.join(target.config).join(target.file).exists();
+    if matches!(target.shape, Shape::Dropped { .. }) {
+        return dropped_path(target, home).exists();
     }
     let script = dir.join(target.file).display().to_string();
     configs_of(target, home).iter().any(|(config, _)| {
@@ -527,6 +655,8 @@ fn on_path_in(agent: &str, path: &str) -> bool {
 fn binary(agent: &str) -> &str {
     match agent {
         "cursor" => "cursor-agent",
+        "antigravity" => "agy",
+        "kiro" => "kiro-cli",
         other => other,
     }
 }
@@ -570,13 +700,18 @@ fn status() -> std::io::Result<()> {
         let current = std::fs::read_to_string(&installed)
             .map(|on_disk| on_disk == target.body)
             .unwrap_or(false);
-        let (registered, current) = if matches!(target.shape, Shape::Dropped) {
-            // The file being in the directory is the whole of it.
-            let dropped = home
-                .as_ref()
-                .map(|h| h.join(target.config).join(target.file));
+        let (registered, current) = if let Shape::Dropped { script } = target.shape {
+            // The file being in the directory is the whole of it, with its script beside it.
+            let dropped = home.as_ref().map(|h| dropped_path(&target, h));
             let body = dropped.and_then(|p| std::fs::read_to_string(p).ok());
-            (body.is_some(), body.as_deref() == Some(target.body))
+            let script_current = script.is_none_or(|(file, body)| {
+                std::fs::read_to_string(dir.join(file)).is_ok_and(|on_disk| on_disk == body)
+            });
+            let filled = dropped_body(&target, &dir);
+            (
+                body.is_some(),
+                body.as_deref() == Some(filled.as_str()) && script_current,
+            )
         } else {
             let registered = home.as_ref().is_some_and(|h| registered(&target, &dir, h));
             (registered, current)
@@ -637,11 +772,14 @@ fn install(args: &[String]) -> std::io::Result<()> {
         let edited = install_one(&target, &home, &dir)?;
         // Dropped hooks have no configuration to edit: the file itself goes
         // into the agent's plugin directory.
-        if matches!(target.shape, Shape::Dropped) {
+        if matches!(target.shape, Shape::Dropped { .. }) {
+            let dropped = dropped_path(&target, &home);
+            let parent = dropped.parent().unwrap_or(&dropped);
+            let shown = parent.strip_prefix(&home).unwrap_or(parent).display();
             match edited {
-                Ok(true) => println!("  {:<10} installed into {}", target.agent, target.config),
+                Ok(true) => println!("  {:<10} installed into {shown}", target.agent),
                 Ok(false) => println!("  {:<10} already installed", target.agent),
-                Err(e) => println!("  {:<10} {} not written: {e}", target.agent, target.config),
+                Err(e) => println!("  {:<10} {shown} not written: {e}", target.agent),
             }
             continue;
         }
@@ -724,8 +862,12 @@ fn install(args: &[String]) -> std::io::Result<()> {
 /// directory. The file is qoop's own and the person never edits it, so missing or different
 /// means install.
 fn install_one(target: &Target, home: &Path, dir: &Path) -> std::io::Result<std::io::Result<bool>> {
-    if matches!(target.shape, Shape::Dropped) {
-        return Ok(install_dropped(home, target));
+    if let Shape::Dropped { script } = target.shape {
+        if let Some((file, body)) = script {
+            std::fs::create_dir_all(dir)?;
+            write_script(&dir.join(file), body)?;
+        }
+        return Ok(install_dropped(home, target, dir));
     }
     // Made here rather than up front, so an install that skips every agent leaves
     // nothing behind.
@@ -797,7 +939,10 @@ pub(crate) fn keep(
 /// Whether this agent's hook is registered and its script is there to run.
 fn set_up(target: &Target, dir: &Path, home: &Path) -> bool {
     registered(target, dir, home)
-        && (matches!(target.shape, Shape::Dropped) || dir.join(target.file).exists())
+        && match target.shape {
+            Shape::Dropped { script } => script.is_none_or(|(file, _)| dir.join(file).exists()),
+            _ => dir.join(target.file).exists(),
+        }
 }
 
 /// Drop a Dropped hook's file into the agent's plugin directory.
@@ -807,20 +952,38 @@ fn set_up(target: &Target, dir: &Path, home: &Path) -> bool {
 /// wrote the script to qoop's own hooks directory and then failed editing
 /// the plugin *directory* as a file, so `install opencode` reported the
 /// script written and installed nothing at all.
-fn install_dropped(home: &Path, target: &Target) -> std::io::Result<bool> {
-    let dropped = home.join(target.config).join(target.file);
+fn install_dropped(home: &Path, target: &Target, dir: &Path) -> std::io::Result<bool> {
+    let dropped = dropped_path(target, home);
     // The plugin it replaces: the agent loads every file in the directory, so both would run.
     if qoop_runtime::legacy::migrating() {
-        let _ = std::fs::remove_file(home.join(target.config).join(old_file(target)));
+        let _ = std::fs::remove_file(dropped.with_file_name(old_file(target)));
     }
-    if std::fs::read_to_string(&dropped).ok().as_deref() == Some(target.body) {
+    let body = dropped_body(target, dir);
+    if std::fs::read_to_string(&dropped).ok().as_deref() == Some(body.as_str()) {
         return Ok(false);
     }
     if let Some(parent) = dropped.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(&dropped, target.body)?;
+    std::fs::write(&dropped, body)?;
     Ok(true)
+}
+
+/// Where a dropped file goes: the agent's directory, under its home variable when set.
+fn dropped_path(target: &Target, home: &Path) -> PathBuf {
+    config_path(target, home).join(target.file)
+}
+
+/// What a dropped file holds, with the path of its script filled in where it runs one.
+fn dropped_body(target: &Target, dir: &Path) -> String {
+    match target.shape {
+        Shape::Dropped {
+            script: Some((file, _)),
+        } => target
+            .body
+            .replace(SCRIPT, &dir.join(file).display().to_string()),
+        _ => target.body.to_string(),
+    }
 }
 
 fn uninstall(args: &[String]) -> std::io::Result<()> {
@@ -841,14 +1004,19 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
     set_off(&config_dir, "hooks", &names, true)?;
     for target in wanted {
         let script = dir.join(target.file);
-        if matches!(target.shape, Shape::Dropped) {
-            let dropped = home.join(target.config).join(target.file);
+        if let Shape::Dropped { script } = target.shape {
+            let dropped = dropped_path(&target, &home);
             if qoop_runtime::legacy::migrating() {
-                let _ = std::fs::remove_file(home.join(target.config).join(old_file(&target)));
+                let _ = std::fs::remove_file(dropped.with_file_name(old_file(&target)));
             }
+            let parent = dropped.parent().unwrap_or(&dropped);
+            let shown = parent.strip_prefix(&home).unwrap_or(parent).display();
             match std::fs::remove_file(&dropped) {
-                Ok(()) => println!("  {:<10} removed from {}", target.agent, target.config),
+                Ok(()) => println!("  {:<10} removed from {shown}", target.agent),
                 Err(_) => println!("  {:<10} was not there", target.agent),
+            }
+            if let Some((file, _)) = script {
+                let _ = std::fs::remove_file(dir.join(file));
             }
             continue;
         }
@@ -898,7 +1066,8 @@ fn remove_everywhere(
     configs_of(target, home)
         .into_iter()
         .map(|(config, at_root)| {
-            let outcome = remove(&config, script, at_root, rules);
+            let key = (!at_root).then_some(key_of(target));
+            let outcome = remove_under(&config, script, key, rules);
             (config, outcome)
         })
         .collect()
@@ -1125,12 +1294,16 @@ fn edit(config: &Path, target: &Target, script: &Path, at_root: bool) -> std::io
             }
             changed
         }
-        Shape::Flat { events, versioned } => {
+        Shape::Flat {
+            events,
+            versioned,
+            key,
+        } => {
             // Cursor's file carries a version of its own schema, and refuses one without.
             if *versioned && root.get("version").is_none() {
                 object_root(&mut root).insert("version".into(), serde_json::json!(1));
             }
-            let hooks = object(&mut root, "hooks");
+            let hooks = object(&mut root, key);
             let mut changed = false;
             for Event(event, argument) in events.iter() {
                 let command = match argument {
@@ -1141,13 +1314,19 @@ fn edit(config: &Path, target: &Target, script: &Path, at_root: bool) -> std::io
                 if mentions(list, &path) {
                     continue;
                 }
-                list.push(serde_json::json!({ "command": command }));
+                // Antigravity's documentation writes each handler with its type; the others' a
+                // bare command.
+                list.push(if target.agent == "antigravity" {
+                    serde_json::json!({ "type": "command", "command": command })
+                } else {
+                    serde_json::json!({ "command": command })
+                });
                 changed = true;
             }
             changed
         }
         // Handled before this is ever called: there is no file to edit.
-        Shape::Dropped => false,
+        Shape::Dropped { .. } => false,
     };
     let added = if target.agent == "claude" {
         allow_task(&mut root)
@@ -1274,17 +1453,24 @@ fn strip_allow(root: &mut serde_json::Value, ours: &[String]) -> bool {
 /// because nothing tells it apart from one this created. A file with no kept copy at all
 /// was created by the install; when it holds nothing of the person's afterwards it is
 /// removed rather than left as `{}`.
-fn remove(config: &Path, script: &Path, at_root: bool, rules: bool) -> std::io::Result<bool> {
+///
+/// `key` is what the event map sits under (`hooks`, or Antigravity's hook name), or `None`
+/// for a file whose event map is the whole file.
+fn remove_under(
+    config: &Path,
+    script: &Path,
+    key: Option<&str>,
+    rules: bool,
+) -> std::io::Result<bool> {
     if !config.exists() {
         return Ok(false);
     }
     let mut root = read(config)?;
     let path = script.display().to_string();
     let mut changed = false;
-    let hooks = if at_root {
-        root.as_object_mut()
-    } else {
-        root.get_mut("hooks").and_then(|h| h.as_object_mut())
+    let hooks = match key {
+        None => root.as_object_mut(),
+        Some(key) => root.get_mut(key).and_then(|h| h.as_object_mut()),
     };
     let mut hooks_emptied = false;
     if let Some(hooks) = hooks {
@@ -1325,10 +1511,10 @@ fn remove(config: &Path, script: &Path, at_root: bool, rules: bool) -> std::io::
         hooks_emptied = changed && hooks.is_empty();
     }
     if hooks_emptied
-        && !at_root
+        && let Some(key) = key
         && let Some(root) = root.as_object_mut()
     {
-        root.shift_remove("hooks");
+        root.shift_remove(key);
     }
     // The permissions go only with the install itself, never with an old script's entries.
     let added = if rules {
@@ -1424,6 +1610,16 @@ fn array<'a>(
 mod tests {
     use super::*;
 
+    /// [`remove_under`] for a file whose event map is under `hooks`, or at its root.
+    fn remove(config: &Path, script: &Path, at_root: bool, rules: bool) -> std::io::Result<bool> {
+        remove_under(config, script, (!at_root).then_some("hooks"), rules)
+    }
+
+    /// Every variable reads `value`, for a target with one.
+    fn set(value: &str) -> impl Fn(&str) -> Option<std::ffi::OsString> + '_ {
+        move |_| Some(value.into())
+    }
+
     /// Hand a hook its input. A hook with nothing to do may end before it reads any, and the
     /// pipe closing under the write is that, not a failure.
     fn feed(child: &mut std::process::Child, payload: &[u8]) {
@@ -1468,14 +1664,14 @@ mod tests {
     fn installing_a_dropped_hook_writes_the_plugin_directory() {
         let home = tempfile::tempdir().expect("a home");
         let opencode = target("opencode");
-        assert!(install_dropped(home.path(), &opencode).expect("install"));
+        assert!(install_dropped(home.path(), &opencode, home.path()).expect("install"));
         let dropped = home.path().join(opencode.config).join(opencode.file);
         assert_eq!(
             std::fs::read_to_string(&dropped).expect("read"),
             opencode.body
         );
         assert!(
-            !install_dropped(home.path(), &opencode).expect("reinstall"),
+            !install_dropped(home.path(), &opencode, home.path()).expect("reinstall"),
             "reinstalling says installed"
         );
     }
@@ -1494,7 +1690,7 @@ mod tests {
         )
         .expect("old");
         std::fs::write(dir.join("mine.js"), "// mine").expect("mine");
-        assert!(install_dropped(home.path(), &opencode).expect("install"));
+        assert!(install_dropped(home.path(), &opencode, home.path()).expect("install"));
         assert_eq!(
             std::fs::read_to_string(dir.join(opencode.file)).expect("read"),
             opencode.body
@@ -1682,7 +1878,7 @@ mod tests {
         // person keeps would have left two of them with opencode reading one of them.
         let opencode = target("opencode");
         assert!(
-            matches!(opencode.shape, Shape::Dropped),
+            matches!(opencode.shape, Shape::Dropped { script: None }),
             "opencode is installed by dropping the file in, not by editing a config"
         );
         assert!(
@@ -2406,13 +2602,24 @@ mod tests {
                 "{} has no script",
                 target.agent
             );
+            // A dropped file that runs a script names it, by the placeholder install fills.
+            let runs = match target.shape {
+                Shape::Dropped { script: Some(_) } => target.body.contains(SCRIPT),
+                _ => target.body.contains("qoop"),
+            };
             assert!(
-                target.body.contains("qoop"),
+                runs,
                 "{} ships something that is not the hook",
                 target.agent
             );
+            // What lands in qoop's own hooks directory, where two agents could collide: a
+            // dropped file goes to the agent's own directory instead.
+            let script = match target.shape {
+                Shape::Dropped { script } => script.map(|(file, _)| file),
+                _ => Some(target.file),
+            };
             assert!(
-                seen.insert(target.file),
+                script.is_none_or(|file| seen.insert(file)),
                 "{} would overwrite another agent's script",
                 target.agent
             );
@@ -2570,7 +2777,7 @@ mod tests {
             let t = target(agent);
             let events = match &t.shape {
                 Shape::Nested { events, .. } | Shape::Flat { events, .. } => events,
-                Shape::Dropped => panic!("{agent} edits a configuration"),
+                Shape::Dropped { .. } => panic!("{agent} edits a configuration"),
             };
             assert!(
                 matches!(events, [Event("SessionStart", None)]),
@@ -2698,13 +2905,12 @@ mod tests {
     #[test]
     fn a_moved_configuration_directory_is_followed() {
         let home = Path::new("/home/u");
-        let moved = Some(PathBuf::from("/elsewhere/copilot"));
         assert_eq!(
-            config_path_in(&target("copilot"), home, moved),
+            config_path_in(&target("copilot"), home, set("/elsewhere/copilot")),
             PathBuf::from("/elsewhere/copilot/settings.json")
         );
         assert_eq!(
-            config_path_in(&target("qodercli"), home, None),
+            config_path_in(&target("qodercli"), home, |_| None),
             PathBuf::from("/home/u/.qoder/settings.json")
         );
         for (agent, var) in [
@@ -2712,7 +2918,7 @@ mod tests {
             ("qwen", "QWEN_HOME"),
             ("qodercli", "QODER_CONFIG_DIR"),
         ] {
-            assert_eq!(target(agent).home_env, Some(var), "{agent}");
+            assert_eq!(target(agent).home_env, &[(var, 1)], "{agent}");
         }
     }
 
@@ -2750,6 +2956,21 @@ mod tests {
         let nvm = home.join(".nvm/versions/node/v22.1.0/bin");
         std::fs::create_dir_all(&nvm).expect("nvm");
         assert!(agent_dirs(home).contains(&nvm), "every nvm node version");
+    }
+
+    /// A test's sandbox looks only under its own home: the machine's shared folders hold the
+    /// agents of whoever runs the suite, which would make the sandbox's answer theirs.
+    #[test]
+    fn a_sandbox_looks_only_under_its_own_home() {
+        let home = Path::new("/home/u");
+        let shared = PathBuf::from("/opt/homebrew/bin");
+        assert!(agent_dirs_for(home, false).contains(&shared));
+        let sandboxed = agent_dirs_for(home, true);
+        assert!(
+            sandboxed.iter().all(|dir| dir.starts_with(home)),
+            "{sandboxed:?}"
+        );
+        assert!(sandboxed.contains(&home.join(".local/bin")));
     }
 
     /// Removing on purpose is written before anything goes, naming takes it back, and the
@@ -2946,7 +3167,7 @@ mod tests {
             ("/abs/cp", "/abs/cp/settings.json"),
         ] {
             assert_eq!(
-                config_path_in(&target("copilot"), home, Some(PathBuf::from(value))),
+                config_path_in(&target("copilot"), home, set(value)),
                 PathBuf::from(expected),
                 "{value}"
             );
@@ -3608,5 +3829,846 @@ mod tests {
                 "{agent}: a turn begun outside git leaves no old mark behind"
             );
         }
+    }
+
+    /// Runs the shared state hook as the copy installed for `agent`, with a stand-in `qoop`
+    /// that writes down every report and answers `task rules` with what it was asked.
+    /// Answers the reports and what the hook printed.
+    struct StateHook {
+        dir: tempfile::TempDir,
+    }
+
+    impl StateHook {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("a directory");
+            let log = dir.path().join("reports");
+            qoop_testkit::write_program(
+                &dir.path().join("qoop"),
+                format!(
+                    "#!/bin/sh\n[ \"$1\" = task ] && {{ echo \"RULES $* $(cat)\"; exit 0; }}\necho \"$*\" >> '{}'\n",
+                    log.display()
+                ),
+            );
+            Self { dir }
+        }
+
+        fn run(
+            &self,
+            agent: &str,
+            arg: &str,
+            payload: &str,
+            env: &[(&str, &str)],
+        ) -> (String, String) {
+            let log = self.dir.path().join("reports");
+            let _ = std::fs::remove_file(&log);
+            let script = self.dir.path().join(format!("qoop-{agent}-hook.sh"));
+            std::fs::write(&script, STATE_HOOK).expect("write");
+            let mut cmd = std::process::Command::new("/bin/sh");
+            cmd.arg(&script)
+                .arg(arg)
+                .env(
+                    "PATH",
+                    format!("{}:/usr/bin:/bin", self.dir.path().display()),
+                )
+                .env("QOOP_TERMINAL", "1")
+                .env("QOOP_TOKEN", "t")
+                .env("XDG_RUNTIME_DIR", self.dir.path())
+                .env_remove("GROK_SESSION_ID")
+                .env_remove("KIRO_SESSION_ID")
+                .env_remove("CRUSH_SESSION_ID")
+                .env_remove("CRUSH_CLIENT_SERVER")
+                .current_dir(self.dir.path())
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped());
+            cmd.envs(env.iter().copied());
+            let mut child = cmd.spawn().expect("run the hook");
+            feed(&mut child, payload.as_bytes());
+            let out = child.wait_with_output().expect("wait");
+            assert!(out.status.success(), "a hook must exit 0");
+            let said = std::fs::read_to_string(&log).unwrap_or_default();
+            (said, String::from_utf8_lossy(&out.stdout).into_owned())
+        }
+
+        fn said(&self, agent: &str, arg: &str, payload: &str) -> String {
+            self.run(agent, arg, payload, &[]).0
+        }
+    }
+
+    /// Each agent's payload, spelled its own way, comes out as the same reports: the state
+    /// from the argument, the session id, and the focus event its event names.
+    #[test]
+    fn the_state_hook_reads_each_agents_events() {
+        let hook = StateHook::new();
+        let crush = |event: &str, arg: &str, extra: &str| {
+            hook.said(
+                "crush",
+                arg,
+                &format!(r#"{{"hook_event_name":"{event}","session_id":"c1"{extra}}}"#),
+            )
+        };
+        assert_eq!(
+            crush("SessionStart", "starting", "").trim(),
+            "hook-report --agent crush --state starting --session-id c1"
+        );
+        assert_eq!(
+            crush("TurnStart", "working", "").trim(),
+            "hook-report --agent crush --state working --visible-working --session-id c1 --event user"
+        );
+        assert_eq!(
+            crush(
+                "PreToolUse",
+                "working",
+                r#","tool_name":"bash","tool_input":{"command":"ls -la"}"#
+            )
+            .trim(),
+            "hook-report --agent crush --state working --visible-working --session-id c1 --event tool --label bash ls -la"
+        );
+        assert_eq!(
+            crush("PermissionRequest", "blocked", r#","tool_name":"bash""#).trim(),
+            "hook-report --agent crush --state blocked --visible-blocker --session-id c1 --event blocked"
+        );
+        assert!(
+            crush("TurnEnd", "idle", "")
+                .contains("--state idle --visible-idle --session-id c1 --event done")
+        );
+        assert!(!crush("Interrupt", "idle", "").contains("--event"));
+        assert!(
+            crush("StopFailure", "failed", "")
+                .contains("--state failed --session-id c1 --event failed")
+        );
+
+        // Antigravity: camelCase, the conversation id, and the first model call of a turn as
+        // its prompt (protobuf JSON leaves a zero `invocationNum` out).
+        let agy = |payload: &str, arg: &str| hook.said("antigravity", arg, payload);
+        assert_eq!(
+            agy(r#"{"hookEventName":"PreInvocation","conversationId":"a-1","lastUserInput":"fix it"}"#, "working").trim(),
+            "hook-report --agent antigravity --state working --visible-working --session-id a-1 --event user --label fix it"
+        );
+        assert_eq!(
+            agy(
+                r#"{"hookEventName":"PreInvocation","conversationId":"a-1","invocationNum":2}"#,
+                "working"
+            )
+            .trim(),
+            "hook-report --agent antigravity --state working --visible-working --session-id a-1"
+        );
+        assert!(
+            agy(
+                r#"{"hookEventName":"Stop","conversationId":"a-1","fullyIdle":true}"#,
+                "idle"
+            )
+            .contains("--session-id a-1 --event done")
+        );
+        // A stop that leaves work running is no turn's end, and begins no turn mark; protobuf
+        // JSON leaves a false `fullyIdle` out.
+        // The hook names its mark by the user id: the owner of a file this test made.
+        let uid = std::os::unix::fs::MetadataExt::uid(
+            &std::fs::metadata(hook.dir.path().join("qoop")).expect("the fake"),
+        );
+        let mark = hook.dir.path().join(format!("qoop-turn-{uid}-1-a-1"));
+        for payload in [
+            r#"{"hookEventName":"Stop","conversationId":"a-1","fullyIdle":false}"#,
+            r#"{"hookEventName":"Stop","conversationId":"a-1"}"#,
+        ] {
+            std::fs::write(&mark, "/nowhere\nx").expect("mark");
+            assert_eq!(agy(payload, "idle"), "", "{payload}");
+            assert!(
+                mark.exists(),
+                "a stop that is not idle ended the turn: {payload}"
+            );
+        }
+        let _ = std::fs::remove_file(&mark);
+        // For the others a stop with no such field is the turn's end.
+        assert!(
+            hook.said("kiro", "idle", r#"{"hook_event_name":"Stop"}"#)
+                .contains("--event done")
+        );
+
+        // Kiro: its own session id.
+        assert!(
+            hook.said(
+                "kiro",
+                "working",
+                r#"{"hook_event_name":"UserPromptSubmit","session_id":"sess_9","prompt":"hi"}"#
+            )
+            .contains("--session-id sess_9 --event user --label hi")
+        );
+
+        // Grok: the id from its environment when the payload has none, a notification only
+        // when it waits on the person, nothing from inside a sub-agent, and sub-agents counted.
+        let (said, _) = hook.run(
+            "grok",
+            "blocked",
+            r#"{"hookEventName":"notification","notificationType":"permission_prompt"}"#,
+            &[("GROK_SESSION_ID", "g-1")],
+        );
+        assert_eq!(
+            said.trim(),
+            "hook-report --agent grok --state blocked --visible-blocker --session-id g-1 --event blocked"
+        );
+        assert!(
+            hook.said(
+                "grok",
+                "blocked",
+                r#"{"hook_event_name":"Notification","notification_type":"elicitation_dialog"}"#
+            )
+            .contains("--event blocked --label elicitation_dialog")
+        );
+        for kind in ["idle_prompt", "task_complete"] {
+            let payload =
+                format!(r#"{{"hook_event_name":"Notification","notificationType":"{kind}"}}"#);
+            assert_eq!(hook.said("grok", "blocked", &payload), "", "{kind}");
+        }
+        assert_eq!(
+            hook.said(
+                "grok",
+                "idle",
+                r#"{"hook_event_name":"Stop","subagentType":"explore"}"#
+            ),
+            "",
+            "a sub-agent's stop is not the tab's"
+        );
+        assert_eq!(
+            hook.said(
+                "grok",
+                "subagent",
+                r#"{"hook_event_name":"SubagentStart","subagentId":"sa1"}"#
+            )
+            .trim(),
+            "hook-report --agent grok --subagent-start sa1"
+        );
+        assert_eq!(
+            hook.said(
+                "grok",
+                "subagent",
+                r#"{"hook_event_name":"SubagentStop","subagentId":"sa1"}"#
+            )
+            .trim(),
+            "hook-report --agent grok --subagent-end sa1"
+        );
+        let stop = hook.said(
+            "grok",
+            "idle",
+            r#"{"hook_event_name":"Stop","sessionId":"g-1"}"#,
+        );
+        assert!(
+            stop.contains("--state idle --visible-idle --session-id g-1 --event done"),
+            "{stop}"
+        );
+        assert!(stop.contains("--subagents"), "{stop}");
+
+        // An id that could be read as a flag, or holds more than an id, is left out.
+        for bad in ["-rf", "a b", "x;y", "a.b"] {
+            let payload = format!(r#"{{"hook_event_name":"TurnEnd","session_id":"{bad}"}}"#);
+            assert!(
+                !hook
+                    .said("crush", "idle", &payload)
+                    .contains("--session-id"),
+                "{bad}"
+            );
+        }
+    }
+
+    /// A sub-agent runs its own conversation inside the tab's: its events are not the tab's,
+    /// and its id is not the one a restart resumes.
+    #[test]
+    fn a_sub_agents_conversation_reports_nothing() {
+        let hook = StateHook::new();
+        // Antigravity names the tab's conversation as the root.
+        let agy = |conversation: &str, event: &str, rest: &str| {
+            format!(
+                r#"{{"hookEventName":"{event}","conversationId":"{conversation}","rootConversationId":"root-1"{rest}}}"#
+            )
+        };
+        assert_eq!(
+            hook.said("antigravity", "working", &agy("sub-1", "PreInvocation", "")),
+            ""
+        );
+        assert_eq!(
+            hook.said(
+                "antigravity",
+                "idle",
+                &agy("sub-1", "Stop", r#","fullyIdle":true"#)
+            ),
+            ""
+        );
+        assert!(
+            hook.said(
+                "antigravity",
+                "working",
+                &agy("root-1", "PreInvocation", "")
+            )
+            .contains("--session-id root-1 --event user")
+        );
+        // Crush names a sub-agent's session `<message>$$<call>`.
+        for event in ["TurnStart", "PreToolUse", "TurnEnd"] {
+            let payload = format!(r#"{{"hook_event_name":"{event}","session_id":"m1$$c1"}}"#);
+            assert_eq!(hook.said("crush", "working", &payload), "", "{event}");
+        }
+    }
+
+    /// The event sequences real sessions sent (2026-12-13), each event with the argument our
+    /// installed entry gives it and its payload's own fields (ids and text replaced): what
+    /// each report said, in order. `-` is no report, `id` a report of the session id alone.
+    #[test]
+    fn real_event_sequences_map_to_the_right_states() {
+        let hook = StateHook::new();
+        let replay = |agent: &str, events: &[(&str, &str)]| -> Vec<String> {
+            events
+                .iter()
+                .map(|(arg, payload)| {
+                    let said = hook.run(agent, arg, payload, &[]).0;
+                    let first = said.lines().next().unwrap_or("").to_string();
+                    let words: Vec<&str> = first.split(' ').collect();
+                    match words.iter().position(|w| *w == "--state") {
+                        Some(at) => {
+                            let event = words
+                                .iter()
+                                .position(|w| *w == "--event")
+                                .map(|e| format!(" {}", words[e + 1]))
+                                .unwrap_or_default();
+                            format!("{}{event}", words[at + 1])
+                        }
+                        None if first.contains("--session-id") => "id".into(),
+                        None => "-".into(),
+                    }
+                })
+                .collect()
+        };
+
+        // Antigravity: nothing at launch; the first prompt brings SessionStart, then a model
+        // call per step, and a fully idle Stop at the turn's end. The second turn starts
+        // again at `invocationNum` 0.
+        let agy = |event: &str, rest: &str| {
+            format!(
+                r#"{{"hookEventName":"{event}","conversationId":"c-1","lastUserInput":"run it"{rest}}}"#
+            )
+        };
+        let events = [
+            ("starting", agy("SessionStart", "")),
+            (
+                "working",
+                agy("PreInvocation", r#","invocationNum":0,"initialNumSteps":1"#),
+            ),
+            (
+                "working",
+                agy("PreInvocation", r#","invocationNum":1,"initialNumSteps":3"#),
+            ),
+            (
+                "idle",
+                agy(
+                    "Stop",
+                    r#","executionNum":0,"fullyIdle":true,"terminationReason":"NO_TOOL_CALL","continuationActive":false"#,
+                ),
+            ),
+            (
+                "working",
+                agy("PreInvocation", r#","invocationNum":0,"initialNumSteps":5"#),
+            ),
+            (
+                "idle",
+                agy(
+                    "Stop",
+                    r#","fullyIdle":true,"terminationReason":"NO_TOOL_CALL""#,
+                ),
+            ),
+        ];
+        let events: Vec<(&str, &str)> = events.iter().map(|(a, p)| (*a, p.as_str())).collect();
+        assert_eq!(
+            replay("antigravity", &events),
+            [
+                "starting",
+                "working user",
+                "working",
+                "idle done",
+                "working user",
+                "idle done"
+            ]
+        );
+
+        // Grok: snake_case event names beside the PascalCase ones, the permission as a
+        // notification, and on quit SessionEnd then a `shutdown` Stop; a resume loads. Its
+        // SessionStart comes once its input box is already at rest, at launch and on a resume,
+        // so it names the session only.
+        let grok = |pascal: &str, snake: &str, rest: &str| {
+            format!(
+                r#"{{"hook_event_name":"{pascal}","hookEventName":"{snake}","sessionId":"g-1","session_id":"g-1"{rest}}}"#
+            )
+        };
+        let events = [
+            (
+                "starting",
+                grok("SessionStart", "session_start", r#","source":"new""#),
+            ),
+            (
+                "working",
+                grok(
+                    "UserPromptSubmit",
+                    "user_prompt_submit",
+                    r#","prompt":"run it""#,
+                ),
+            ),
+            (
+                "working",
+                grok(
+                    "PreToolUse",
+                    "pre_tool_use",
+                    r#","toolName":"run_terminal_command","toolInput":{"command":"sh test.sh"}"#,
+                ),
+            ),
+            (
+                "blocked",
+                grok(
+                    "Notification",
+                    "notification",
+                    r#","notificationType":"permission_prompt","notification_type":"permission_prompt""#,
+                ),
+            ),
+            (
+                "working",
+                grok(
+                    "PostToolUse",
+                    "post_tool_use",
+                    r#","toolName":"run_terminal_command""#,
+                ),
+            ),
+            (
+                "idle",
+                grok(
+                    "Stop",
+                    "stop",
+                    r#","reason":"end_turn","backgroundTasks":[]"#,
+                ),
+            ),
+            (
+                "idle",
+                grok("SessionEnd", "session_end", r#","reason":"shutdown""#),
+            ),
+            ("idle", grok("Stop", "stop", r#","reason":"shutdown""#)),
+            (
+                "starting",
+                grok("SessionStart", "session_start", r#","source":"load""#),
+            ),
+        ];
+        let events: Vec<(&str, &str)> = events.iter().map(|(a, p)| (*a, p.as_str())).collect();
+        assert_eq!(
+            replay("grok", &events),
+            [
+                "id",
+                "working user",
+                "working tool",
+                "blocked blocked",
+                "working",
+                "idle done",
+                "idle",
+                "-",
+                "id"
+            ]
+        );
+
+        // Crush: SessionStart only with the first prompt, none on a resume.
+        let crush = |event: &str, rest: &str| {
+            format!(
+                r#"{{"event":"{event}","hook_event_name":"{event}","session_id":"s-1","cwd":"/p"{rest}}}"#
+            )
+        };
+        let events = [
+            ("starting", crush("SessionStart", r#","source":"startup""#)),
+            ("working", crush("TurnStart", "")),
+            (
+                "working",
+                crush(
+                    "PreToolUse",
+                    r#","tool_name":"bash","tool_input":{"command":"sh test.sh"}"#,
+                ),
+            ),
+            (
+                "blocked",
+                crush("PermissionRequest", r#","tool_name":"bash""#),
+            ),
+            (
+                "working",
+                crush("PermissionResult", r#","decision":"granted""#),
+            ),
+            ("idle", crush("TurnEnd", "")),
+            ("working", crush("TurnStart", "")),
+            ("idle", crush("TurnEnd", "")),
+            ("idle", crush("SessionEnd", r#","reason":"exit""#)),
+        ];
+        let events: Vec<(&str, &str)> = events.iter().map(|(a, p)| (*a, p.as_str())).collect();
+        assert_eq!(
+            replay("crush", &events),
+            [
+                "starting",
+                "working user",
+                "working tool",
+                "blocked blocked",
+                "working",
+                "idle done",
+                "working user",
+                "idle done",
+                "idle"
+            ]
+        );
+
+        // Kiro: the first prompt comes before SessionStart, which only names the session.
+        let kiro = |event: &str, rest: &str| {
+            format!(r#"{{"hook_event_name":"{event}","session_id":"sess_1","cwd":"/p"{rest}}}"#)
+        };
+        let events = [
+            ("working", kiro("UserPromptSubmit", r#","prompt":"run it""#)),
+            ("starting", kiro("SessionStart", "")),
+            ("idle", kiro("Stop", r#","running_jobs":[]"#)),
+            (
+                "working",
+                kiro("UserPromptSubmit", r#","prompt":"run it now""#),
+            ),
+            (
+                "working",
+                kiro(
+                    "PreToolUse",
+                    r#","tool_name":"shell","tool_input":{"command":"sh test.sh"}"#,
+                ),
+            ),
+            ("working", kiro("PostToolUse", r#","tool_name":"shell""#)),
+            ("idle", kiro("Stop", r#","running_jobs":[]"#)),
+            ("idle", kiro("SessionEnd", r#","reason":"other""#)),
+        ];
+        let events: Vec<(&str, &str)> = events.iter().map(|(a, p)| (*a, p.as_str())).collect();
+        assert_eq!(
+            replay("kiro", &events),
+            [
+                "working user",
+                "id",
+                "idle done",
+                "working user",
+                "working tool",
+                "working",
+                "idle done",
+                "idle"
+            ]
+        );
+    }
+
+    /// Crush in client-server mode runs its hooks in one server every tab shares, with the
+    /// environment of the tab that started it: nothing is reported from there.
+    #[test]
+    fn crush_in_client_server_mode_reports_nothing() {
+        let hook = StateHook::new();
+        let payload = r#"{"hook_event_name":"TurnStart","session_id":"c1"}"#;
+        for on in ["1", "true", "TRUE", "t"] {
+            let (said, _) = hook.run("crush", "working", payload, &[("CRUSH_CLIENT_SERVER", on)]);
+            assert_eq!(said, "", "{on}");
+        }
+        let (said, _) = hook.run(
+            "crush",
+            "working",
+            payload,
+            &[("CRUSH_CLIENT_SERVER", "false")],
+        );
+        assert!(said.contains("--state working"), "{said}");
+        // A copy under a name no agent has reports nothing.
+        assert_eq!(hook.said("other", "working", payload), "");
+    }
+
+    /// The task rules go where the agent hands a hook's output to the model: Kiro reads plain
+    /// text, Antigravity its injected steps; Grok and Crush drop it, so they get nothing.
+    #[test]
+    fn the_state_hook_hands_the_rules_only_where_they_reach_the_model() {
+        let hook = StateHook::new();
+        let start = |agent: &str| {
+            hook.run(
+                agent,
+                "starting",
+                r#"{"hook_event_name":"SessionStart","session_id":"s1"}"#,
+                &[],
+            )
+            .1
+        };
+        assert_eq!(start("kiro").trim(), "RULES task rules");
+        let (_, prompt) = hook.run(
+            "kiro",
+            "working",
+            r#"{"hook_event_name":"UserPromptSubmit","session_id":"s1","prompt":"hi"}"#,
+            &[],
+        );
+        assert_eq!(prompt.trim(), "RULES task rules --turn --prompt - hi");
+        let (_, agy) = hook.run(
+            "antigravity",
+            "starting",
+            r#"{"hookEventName":"SessionStart"}"#,
+            &[],
+        );
+        let json: serde_json::Value = serde_json::from_str(&agy).expect("Antigravity reads JSON");
+        assert_eq!(
+            json["injectSteps"][0]["systemMessage"]["systemMessage"],
+            "RULES task rules"
+        );
+        let (_, later) = hook.run(
+            "antigravity",
+            "working",
+            r#"{"hookEventName":"PreInvocation","invocationNum":1}"#,
+            &[],
+        );
+        assert_eq!(later, "", "only a turn's first model call");
+        assert_eq!(start("grok"), "");
+        assert_eq!(start("crush"), "");
+        let (_, tool) = hook.run(
+            "kiro",
+            "working",
+            r#"{"hook_event_name":"PreToolUse","tool_name":"shell"}"#,
+            &[],
+        );
+        assert_eq!(tool, "", "a tool event's output is a decision to Kiro");
+    }
+
+    /// Grok Build runs Claude's and Cursor's hooks too (and reserves a switch for Codex's),
+    /// with `GROK_HOOK_EVENT` set: those stay quiet there, so a grok tab is reported once,
+    /// by its own hook, never as Claude.
+    #[test]
+    fn the_claude_codex_and_cursor_hooks_stay_quiet_under_grok() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let log = dir.path().join("reports");
+        qoop_testkit::write_program(
+            &dir.path().join("qoop"),
+            format!(
+                "#!/bin/sh\n[ \"$1\" = task ] && exit 0\necho \"$*\" >> '{}'\n",
+                log.display()
+            ),
+        );
+        for (agent, arg) in [("claude", ""), ("codex", "idle"), ("cursor", "idle")] {
+            let script = dir.path().join(format!("{agent}.sh"));
+            std::fs::write(&script, target(agent).body).expect("write");
+            let said = |grok: bool| {
+                let _ = std::fs::remove_file(&log);
+                let mut cmd = std::process::Command::new("/bin/sh");
+                cmd.arg(&script)
+                    .arg(arg)
+                    .env("PATH", format!("{}:/usr/bin:/bin", dir.path().display()))
+                    .env("QOOP_TERMINAL", "1")
+                    .env("QOOP_TOKEN", "t")
+                    .env("XDG_RUNTIME_DIR", dir.path())
+                    .env_remove("GROK_HOOK_EVENT")
+                    .current_dir(dir.path())
+                    .stdin(std::process::Stdio::piped());
+                if grok {
+                    cmd.env("GROK_HOOK_EVENT", "stop");
+                }
+                let mut child = cmd.spawn().expect("run the hook");
+                feed(
+                    &mut child,
+                    br#"{"hook_event_name":"Stop","session_id":"s1"}"#,
+                );
+                assert!(child.wait().expect("wait").success(), "a hook must exit 0");
+                std::fs::read_to_string(&log).unwrap_or_default()
+            };
+            assert!(
+                said(false).contains("hook-report"),
+                "{agent} reports in its own tab"
+            );
+            assert_eq!(said(true), "", "{agent} reported from inside Grok");
+        }
+    }
+
+    /// Kiro fires `PermissionRequest` while it still decides (in a real session the menu came
+    /// about 2.5 s later, the working placeholder on screen until then), so it is no wait on
+    /// the person: the screen reads the menu itself. Its hook file leaves the event out.
+    #[test]
+    fn kiro_reports_no_blocked_before_its_menu_is_drawn() {
+        let json: serde_json::Value =
+            serde_json::from_str(target("kiro").body).expect("Kiro's hook file is JSON");
+        let hooks = json["hooks"].as_array().expect("a list");
+        assert!(
+            hooks.iter().all(|h| h["trigger"] != "PermissionRequest"),
+            "{hooks:?}"
+        );
+        assert!(
+            hooks.iter().all(|h| !h["action"]["command"]
+                .as_str()
+                .unwrap_or("")
+                .ends_with(" blocked")),
+            "{hooks:?}"
+        );
+    }
+
+    /// Kiro and Grok load a hook file of qoop's own from their hooks directory: its script
+    /// goes to qoop's directory, and the file names that script, filled in at install.
+    #[test]
+    fn a_dropped_hook_file_names_its_script() {
+        let home = tempfile::tempdir().expect("a home");
+        let dir = tempfile::tempdir().expect("hooks");
+        for agent in ["kiro", "grok"] {
+            let t = target(agent);
+            let Shape::Dropped {
+                script: Some((file, _)),
+            } = t.shape
+            else {
+                panic!("{agent} drops a file that runs a script");
+            };
+            let moved = config_path_in(&t, home.path(), |_| None);
+            assert_eq!(moved, home.path().join(t.config), "{agent}");
+            assert!(
+                install_one(&t, home.path(), dir.path())
+                    .expect("script")
+                    .expect("file")
+            );
+            let script = dir.path().join(file).display().to_string();
+            let text = std::fs::read_to_string(moved.join(t.file)).expect("dropped");
+            assert!(
+                !text.contains(SCRIPT),
+                "{agent}: the placeholder was left in"
+            );
+            let json: serde_json::Value = serde_json::from_str(&text).expect("JSON");
+            let command = match agent {
+                "kiro" => {
+                    assert_eq!(json["version"], "v1");
+                    json["hooks"][0]["action"]["command"].clone()
+                }
+                _ => json["hooks"]["SessionStart"][0]["hooks"][0]["command"].clone(),
+            };
+            assert_eq!(command, format!("{script} starting"), "{agent}");
+            assert_eq!(
+                std::fs::read_to_string(&script).expect("script"),
+                STATE_HOOK
+            );
+            assert!(set_up(&t, dir.path(), home.path()), "{agent}");
+            assert!(
+                !install_one(&t, home.path(), dir.path())
+                    .expect("script")
+                    .expect("file"),
+                "{agent}: installing again changed something"
+            );
+            // Its script gone, it is not set up, and the daemon's look puts it back.
+            std::fs::remove_file(&script).expect("remove");
+            assert!(!set_up(&t, dir.path(), home.path()), "{agent}");
+        }
+    }
+
+    /// Antigravity's hooks sit under a hook name of qoop's own at the root of its file, and
+    /// come out again leaving the person's own hooks as they were.
+    #[test]
+    fn antigravity_hooks_sit_under_a_name_of_their_own() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let config = dir.path().join("hooks.json");
+        let original = "{\n  \"mine\": { \"Stop\": [ { \"command\": \"~/mine.sh\" } ] }\n}\n";
+        std::fs::write(&config, original).expect("write");
+        let script = dir.path().join("qoop-antigravity-hook.sh");
+        let t = target("antigravity");
+        assert!(edit(&config, &t, &script, false).expect("install"));
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).expect("read")).expect("json");
+        assert!(after.get("hooks").is_none(), "{after}");
+        assert_eq!(after["mine"]["Stop"][0]["command"], "~/mine.sh");
+        // Each handler as its documentation writes one (antigravity.google/docs/hooks.md).
+        assert_eq!(
+            after["qoop"]["SessionStart"][0],
+            serde_json::json!({
+                "type": "command",
+                "command": format!("{} starting", script.display()),
+            })
+        );
+        assert_eq!(
+            after["qoop"]["PreInvocation"][0]["command"],
+            format!("{} working", script.display())
+        );
+        assert!(!edit(&config, &t, &script, false).expect("again"));
+        assert!(remove_under(&config, &script, Some(key_of(&t)), true).expect("uninstall"));
+        assert_eq!(std::fs::read_to_string(&config).expect("read"), original);
+    }
+
+    /// Crush's entries are plain commands in its settings file, beside what is there.
+    #[test]
+    fn crush_hooks_are_flat_commands_in_its_settings() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let config = dir.path().join("crush.json");
+        std::fs::write(&config, "{\"options\":{\"debug\":true}}\n").expect("write");
+        let script = dir.path().join("qoop-crush-hook.sh");
+        assert!(edit(&config, &target("crush"), &script, false).expect("install"));
+        let after: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&config).expect("read")).expect("json");
+        assert_eq!(after["options"]["debug"], true);
+        assert_eq!(
+            after["hooks"]["PermissionRequest"][0],
+            serde_json::json!({ "command": format!("{} blocked", script.display()) })
+        );
+        assert!(after.get("version").is_none(), "{after}");
+    }
+
+    /// A variable that moves an agent's directory stands for as many components as it names:
+    /// `PI_CODING_AGENT_DIR` is `.pi/agent`, `CRUSH_GLOBAL_CONFIG` is `.config/crush`.
+    #[test]
+    fn a_home_variable_stands_for_its_own_directories() {
+        let home = Path::new("/home/u");
+        for (agent, moved, expected) in [
+            ("pi", "/p", "/p/extensions"),
+            ("crush", "/c", "/c/crush.json"),
+            ("kiro", "/k", "/k/hooks"),
+            ("grok", "/g", "/g/hooks"),
+            ("copilot", "/cp", "/cp/settings.json"),
+        ] {
+            let first = target(agent).home_env[0].0;
+            let only = |var: &str| (var == first).then(|| moved.into());
+            assert_eq!(
+                config_path_in(&target(agent), home, only),
+                PathBuf::from(expected),
+                "{agent}"
+            );
+        }
+        for (agent, var) in [
+            ("pi", ("PI_CODING_AGENT_DIR", 2)),
+            ("kiro", ("KIRO_HOME", 1)),
+            ("grok", ("GROK_HOME", 1)),
+        ] {
+            assert_eq!(target(agent).home_env, &[var], "{agent}");
+        }
+        assert_eq!(
+            config_path_in(&target("pi"), home, |_| None),
+            PathBuf::from("/home/u/.pi/agent/extensions")
+        );
+        // Crush reads `$XDG_CONFIG_HOME/crush/crush.json` when it has no CRUSH_GLOBAL_CONFIG
+        // (`internal/config/load.go` GlobalConfig, `internal/home` Config); that one wins.
+        let crush = target("crush");
+        let xdg = |var: &str| (var == "XDG_CONFIG_HOME").then(|| "/x".into());
+        assert_eq!(
+            config_path_in(&crush, home, xdg),
+            PathBuf::from("/x/crush/crush.json")
+        );
+        let both = |var: &str| match var {
+            "XDG_CONFIG_HOME" => Some("/x".into()),
+            "CRUSH_GLOBAL_CONFIG" => Some("/c".into()),
+            _ => None,
+        };
+        assert_eq!(
+            config_path_in(&crush, home, both),
+            PathBuf::from("/c/crush.json")
+        );
+    }
+
+    /// `pi` is also other programs' name: only pi's own agent directory says it is here.
+    /// Antigravity and Kiro are looked for under their binaries' names.
+    #[test]
+    fn pi_is_here_only_by_its_directory_and_the_others_by_their_binaries() {
+        let dir = tempfile::tempdir().expect("a directory");
+        let bin = dir.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        for name in ["pi", "agy", "kiro-cli"] {
+            qoop_testkit::write_program(&bin.join(name), "#!/bin/sh\n");
+        }
+        let home = dir.path().join("home");
+        let path = bin.display().to_string();
+        assert!(!present_in(
+            &target("pi"),
+            &home,
+            &path,
+            std::slice::from_ref(&bin)
+        ));
+        std::fs::create_dir_all(home.join(".pi/agent")).expect("agent dir");
+        assert!(present_in(&target("pi"), &home, "", &[]));
+        assert!(present_in(&target("antigravity"), &home, &path, &[]));
+        assert!(present_in(&target("kiro"), &home, &path, &[]));
+        assert!(!present_in(&target("crush"), &home, &path, &[]));
+        // `~/.kiro` is also Kiro IDE's: without `kiro-cli` it says nothing.
+        std::fs::create_dir_all(home.join(".kiro/hooks")).expect("kiro dir");
+        assert!(!present_in(&target("kiro"), &home, "", &[]));
     }
 }

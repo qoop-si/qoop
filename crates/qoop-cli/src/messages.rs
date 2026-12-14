@@ -632,4 +632,26 @@ mod tests {
         let gone = load(&source, None, 0, 0).unwrap_err().to_string();
         assert!(gone.starts_with("no_session"), "{gone}");
     }
+
+    /// A record's `source` is never read back: a `crush` one, or a variant a later qoop adds,
+    /// leaves the record readable and the session is found again by program and id. This is
+    /// the reader every qoop since records began (0.13.2) has; the test runs this build's copy.
+    #[test]
+    fn a_source_this_build_does_not_know_never_fails_the_record() {
+        let home = tempfile::tempdir().unwrap();
+        let project = home.path().join(".claude/projects/-repo");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("s1.jsonl"), "{}\n").unwrap();
+        let dirs = Dirs::under(home.path(), None, None);
+        for source in [
+            serde_json::json!({"crush": {"db": "/w/.crush/crush.db", "id": "c1"}}),
+            serde_json::json!({"later": {"anything": 1}}),
+        ] {
+            let record = serde_json::json!({"program": "claude", "session": "s1",
+                "source": source, "skipped": true});
+            let found = source_of(7, &record.to_string(), Some(&dirs)).expect("a source");
+            assert!(matches!(found, Source::File(_)), "{found:?}");
+            assert!(kept_from_qass(&record.to_string()));
+        }
+    }
 }

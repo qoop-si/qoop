@@ -2,7 +2,7 @@
 //!
 //! `ts` is epoch millis when the product stores a timestamp, else `None`.
 //! Model-internal reasoning (Claude thinking blocks, opencode reasoning
-//! parts, Gemini thoughts) is excluded from `text` on purpose: it is not
+//! parts, Gemini thoughts, reasoning parts `agentparse` reads) is excluded from `text` on purpose: it is not
 //! conversation, and `text` stays the
 //! conversation itself. What `--json` adds over text output is uncapped fidelity of
 //! these messages, not a wider message set.
@@ -25,6 +25,14 @@ pub enum Product {
     Codex,
     Opencode,
     Gemini,
+    /// Antigravity CLI (`agy`).
+    Antigravity,
+    Pi,
+    /// Grok Build (`grok`).
+    Grok,
+    Crush,
+    /// Kiro CLI (`kiro-cli`).
+    Kiro,
 }
 
 impl Product {
@@ -35,6 +43,25 @@ impl Product {
             Product::Codex => "codex",
             Product::Opencode => "opencode",
             Product::Gemini => "gemini",
+            Product::Antigravity => "antigravity",
+            Product::Pi => "pi",
+            Product::Grok => "grok",
+            Product::Crush => "crush",
+            Product::Kiro => "kiro",
+        }
+    }
+
+    /// The `agentparse` reader of a product this crate has no reader of its own for. The four
+    /// first products keep theirs.
+    pub fn agentparse(self) -> Option<agentparse::Agent> {
+        use agentparse::Agent;
+        match self {
+            Product::Claude | Product::Codex | Product::Opencode | Product::Gemini => None,
+            Product::Antigravity => Some(Agent::Antigravity),
+            Product::Pi => Some(Agent::Pi),
+            Product::Grok => Some(Agent::Grok),
+            Product::Crush => Some(Agent::Crush),
+            Product::Kiro => Some(Agent::Kiro),
         }
     }
 }
