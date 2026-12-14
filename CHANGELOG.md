@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.33.0](https://github.com/qoop-si/qoop/compare/v0.32.0...v0.33.0) (2026-12-14)
+
+
+### New
+
+* answer Grok Build, Crush and Kiro permission prompts from qoop ([dc95b7d](https://github.com/qoop-si/qoop/commit/dc95b7d1ecf781346e1ad75538eab40112d4674e))
+* **desktop:** draw Claude Code, Codex, OpenCode and Gemini CLI in their original logos ([b564663](https://github.com/qoop-si/qoop/commit/b564663e4e02eb834af535ee2b6be31a6eac00ab))
+* **desktop:** open on the Inbox and draw each agent on one line ([6b75f41](https://github.com/qoop-si/qoop/commit/6b75f4173a920ae433386cd90969015088683c8b))
+* open agents in a default view and send with Cmd-Enter ([d657dde](https://github.com/qoop-si/qoop/commit/d657ddebc48d25463edfb69efda0424c0aaf5718))
+* support Antigravity CLI, Pi, Grok Build, Crush and Kiro CLI ([89f1749](https://github.com/qoop-si/qoop/commit/89f1749b6853185e40a8c90f409c2824efc38e81))
+
 ## [0.32.0](https://github.com/qoop-si/qoop/compare/v0.31.0...v0.32.0) (2026-12-13)
 
 
