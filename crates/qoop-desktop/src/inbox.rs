@@ -26,6 +26,46 @@ use crate::ui::{self, Icon};
 /// The most lines of Finished and Answered today drawn.
 const QUIET_MOST: usize = 20;
 
+/// How many seconds an answered agent is kept out of the list while it has not moved: past
+/// them, what it still asks is listed again rather than hidden for good.
+pub(crate) const SETTLE: i64 = 15;
+
+/// One answer the list keeps out: the slot answered, its agent, and (once sent) when it went.
+pub(crate) struct Answered {
+    slot: Slot,
+    terminal: Option<u32>,
+    sent_at: Option<i64>,
+}
+
+impl Answered {
+    #[cfg(test)]
+    pub(crate) fn new(slot: Slot, terminal: Option<u32>, sent_at: Option<i64>) -> Self {
+        Answered {
+            slot,
+            terminal,
+            sent_at,
+        }
+    }
+
+    /// Whether `item` is what was answered: that slot, or the agent's own row once the card
+    /// answered closed (`open` is every slot listed). Never another card of the same agent. A
+    /// sent answer hides only what was waiting before it went: an item that began at that
+    /// second or later is a new question and is listed.
+    ///
+    /// ponytail: a remote machine's row is stamped by its own clock, so one running ahead of
+    /// this Mac lists its still-blocked row again a moment early. Upgrade path: the daemon
+    /// stamps what each answer closed.
+    pub(crate) fn hides(&self, item: &Item, open: &[Slot]) -> bool {
+        let older = self
+            .sent_at
+            .is_none_or(|at| item.since.is_none_or(|since| since < at));
+        let own_row = matches!(self.slot, Slot::Card(_))
+            && !open.contains(&self.slot)
+            && self.terminal.is_some_and(|t| item.slot == Slot::Agent(t));
+        older && (item.slot == self.slot || own_row)
+    }
+}
+
 /// The ready answers an agent that ended its turn gets, before words of one's own: what a
 /// person most often types back to "shall I go on?".
 const REPLIES: [&str; 2] = ["Yes, go ahead", "Continue"];
@@ -178,6 +218,23 @@ impl Desk {
             return;
         }
         let items = self.shown(list);
+        // An Undo gave a card back: the ring and the keys return to it.
+        if let Some(back) = self.keys_back.take()
+            && let Some(at) = items.iter().position(|i| i.slot == back)
+        {
+            self.set_cursor(back.clone(), at);
+            let to = self.card_handle(&back, cx);
+            if self.inbox_list_focus.contains_focused(window, cx)
+                || self.focus.is_focused(window)
+                || self
+                    .card_focus
+                    .borrow()
+                    .values()
+                    .any(|h| h.contains_focused(window, cx))
+            {
+                window.focus(&to, cx);
+            }
+        }
         // The pick's place in the live list, kept in step as items above it leave.
         if let Some(at) = self
             .inbox_cursor
@@ -257,8 +314,25 @@ impl Desk {
         }
     }
 
-    /// Everything the Inbox lists now: one list, one count, from the rows and every card read.
+    /// Everything the Inbox lists now: one list, one count, from the rows and every card read,
+    /// less what the person has answered and the agent has not yet moved on from: the answered
+    /// item leaves at once, on every page, so the list, the counts and "other agents waiting"
+    /// agree.
     pub(crate) fn inbox(&self) -> Inbox {
+        let mut list = self.inbox_all();
+        let answered = self.answered();
+        if !answered.is_empty() {
+            let open: Vec<Slot> = list.items.iter().map(|i| i.slot.clone()).collect();
+            list.items
+                .retain(|item| !answered.iter().any(|a| a.hides(item, &open)));
+            list.count = list.items.len();
+        }
+        list
+    }
+
+    /// The Inbox with the answered items still in it: what the Answer panel under an agent's
+    /// terminal reads, as its question stays there with its hold line and Undo.
+    pub(crate) fn inbox_all(&self) -> Inbox {
         Inbox::build(
             &self.model.rows,
             &self.cards(),
@@ -266,6 +340,46 @@ impl Desk {
             &self.inbox_around(),
             &self.own_answers,
         )
+    }
+
+    /// The agent a pick is for: the menu's own, or the one a card is about.
+    pub(crate) fn agent_of(&self, slot: &Slot) -> Option<u32> {
+        let id = match slot {
+            Slot::Agent(t) => return Some(*t),
+            Slot::Card(id) => id,
+        };
+        let cards = self.cards();
+        let card = cards.iter().find(|c| &c.card == id)?;
+        let rows: Vec<&AgentRow> = self.model.rows.iter().collect();
+        qoop_tui::inbox::card_row(card, &rows, &self.model.hand)
+            .map(|r| r.terminal)
+            .or(card.terminal.filter(|t| *t != 0))
+    }
+
+    /// What the person answered and the list keeps out: a pick on hold or on its way, and an
+    /// answer that went while its agent has not moved since (`settling`).
+    fn answered(&self) -> Vec<Answered> {
+        let sending = self.said.values().filter_map(|s| match s {
+            Said::Sending { hold, .. } => Some(&hold.slot),
+            _ => None,
+        });
+        let pending = self
+            .holds
+            .held
+            .iter()
+            .map(|h| &h.slot)
+            .chain(sending)
+            .map(|slot| Answered {
+                slot: slot.clone(),
+                terminal: self.agent_of(slot),
+                sent_at: None,
+            });
+        let sent = self.settling.iter().map(|(t, (at, slot))| Answered {
+            slot: slot.clone(),
+            terminal: Some(*t),
+            sent_at: Some(*at),
+        });
+        pending.chain(sent).collect()
     }
 
     /// What the Inbox needs around the rows: when the day began, the machines not reached (by
@@ -304,6 +418,14 @@ impl Desk {
             return;
         }
         let items = self.shown(list);
+        // An Undo gave a card back: the ring is on it before the focus (still on the card the
+        // keys moved to) is read; `follow_reader` then moves the focus.
+        if let Some(back) = self.keys_back.clone()
+            && let Some(at) = items.iter().position(|i| i.slot == back)
+        {
+            self.set_cursor(back, at);
+            return;
+        }
         let on = self
             .card_focus
             .borrow()
@@ -547,7 +669,7 @@ impl Desk {
             Page::Session(_) => self
                 .card_offers()
                 .and_then(|(terminal, ..)| self.model.row(terminal))
-                .map(|row| self.page_item(list, row)),
+                .map(|row| self.page_item(row)),
             _ => self.keyed_item(list),
         }
     }
@@ -1219,8 +1341,9 @@ impl Desk {
             .into_any_element()
     }
 
-    /// The pick that waits its 3 s, named by its target, with Send now and Undo: pinned under
-    /// the list so it is in sight wherever the card is.
+    /// The pick that waits its 3 s: "Sent.", named by its target, and Undo, pinned under the
+    /// list. No Send now: the item already left as sent, and a second send key would say it
+    /// was not.
     fn hold_bar(&self, t: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(hold) = self.holds.held.last() else {
             return div().into_any_element();
@@ -1240,7 +1363,7 @@ impl Desk {
             .debug_selector(|| "hold-bar".to_string())
             .role(Role::Status)
             .aria_label(format!(
-                "Sending {} to {who} in {}",
+                "Sent {} to {who}. Undo within {}",
                 hold.label,
                 state::count(left as usize, "second")
             ))
@@ -1268,27 +1391,15 @@ impl Desk {
                             .text_size(px(13.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .whitespace_normal()
-                            .child(format!("Sending \"{}\" in {left} s", hold.label)),
+                            .child("Sent."),
                     )
                     .child(
                         div()
                             .text_size(px(12.5))
                             .text_color(c(t.t2))
                             .whitespace_normal()
-                            .child(match others {
-                                0 => format!("to {who}"),
-                                n => format!("to {who}, and {n} more waiting"),
-                            }),
+                            .child(bar_detail(&hold.label, &who, others, left as usize)),
                     ),
-            )
-            .child(
-                ui::pill("send-now", "Send now", t)
-                    .debug_selector(|| "send-now".to_string())
-                    .h(px(30.))
-                    .child("Send now")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.send_now(Some(&slot), cx);
-                    })),
             )
             .child(
                 ui::pill("undo-bar", "Undo", t)
@@ -2631,6 +2742,15 @@ pub(crate) fn screen_box(lines: &[String]) -> gpui::Div {
 }
 
 /// A card's name for its debug selector.
+/// The hold bar's second line under "Sent.": what went, to whom, and how long Undo has, kept
+/// quiet beside the rest.
+fn bar_detail(label: &str, who: &str, others: usize, left: usize) -> String {
+    match others {
+        0 => format!("\"{label}\" to {who}, {left} s to undo"),
+        n => format!("\"{label}\" to {who}, and {n} more, {left} s to undo"),
+    }
+}
+
 fn slot_name(slot: &Slot) -> String {
     match slot {
         Slot::Agent(terminal) => format!("t{terminal}"),
@@ -2925,6 +3045,19 @@ pub(crate) enum Again {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The bar says what went and that Undo is open, with the time left as a quiet tail.
+    #[test]
+    fn the_hold_bar_detail_names_what_went_to_whom_and_the_time_to_undo() {
+        assert_eq!(
+            bar_detail("Run it", "acme-web/Coupons", 0, 3),
+            "\"Run it\" to acme-web/Coupons, 3 s to undo"
+        );
+        assert_eq!(
+            bar_detail("Yes", "api/Orders", 2, 1),
+            "\"Yes\" to api/Orders, and 2 more, 1 s to undo"
+        );
+    }
 
     #[test]
     fn failure_line_is_the_newest_error_row_else_the_last_words() {

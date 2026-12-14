@@ -531,17 +531,17 @@ fn cmd_click_on_a_tab_link_opens_that_agents_tab(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn new_work_by_keyboard_empty_enter_sends_nothing_then_starts(cx: &mut TestAppContext) {
+fn new_work_by_keyboard_empty_cmd_enter_sends_nothing_then_starts(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);
     vcx.simulate_keystrokes("ctrl-a c");
     sent(&mut rx);
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     assert!(
         !sent(&mut rx).iter().any(|u| matches!(u, Up::Request(_))),
         "an empty task starts nothing"
     );
     vcx.simulate_input("giriş sayfasını düzelt");
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     let asked = sent(&mut rx)
         .into_iter()
         .find_map(|u| match u {
@@ -616,10 +616,11 @@ fn the_field_marks_then_commits_what_the_input_method_composes(cx: &mut TestAppC
     field.read_with(&vcx, |f, _| assert_eq!(f.text, ""));
 }
 
-/// In a box whose words go out on Enter, Shift+Enter, Option+Enter and Ctrl+J type a new line
-/// (the box grows a line, the arrows move between lines) and only a plain Enter sends.
+/// In a box whose words go out on Cmd+Enter, Enter, Shift+Enter, Option+Enter and Ctrl+J all
+/// type a new line (the box grows a line, the arrows move between lines) and only Cmd+Enter
+/// sends.
 #[gpui::test]
-fn shift_enter_types_a_new_line_and_enter_sends(cx: &mut TestAppContext) {
+fn enter_types_a_new_line_and_cmd_enter_sends(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);
     vcx.simulate_keystrokes("ctrl-a c");
     sent(&mut rx);
@@ -648,13 +649,20 @@ fn shift_enter_types_a_new_line_and_enter_sends(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("alt-enter ctrl-j");
     assert_eq!(shown(&mut vcx), ("abX\nabY\n\n".to_string(), 4.));
     assert!(!sent(&mut rx).iter().any(|u| matches!(u, Up::Request(_))));
-    vcx.simulate_keystrokes("backspace backspace enter");
+    // A plain Enter is a new line too, and sends nothing.
+    vcx.simulate_keystrokes("enter");
+    assert_eq!(shown(&mut vcx), ("abX\nabY\n\n\n".to_string(), 5.));
+    assert!(
+        !sent(&mut rx).iter().any(|u| matches!(u, Up::Request(_))),
+        "Enter sends nothing"
+    );
+    vcx.simulate_keystrokes("backspace backspace backspace cmd-enter");
     assert!(
         sent(&mut rx).iter().any(|u| matches!(
             u,
             Up::Request(r) if matches!(**r, ControlRequest::CreateTerminal { .. })
         )),
-        "Enter starts it"
+        "Cmd+Enter starts it"
     );
 }
 
@@ -790,7 +798,7 @@ fn new_work_offers_the_config_agents(cx: &mut TestAppContext) {
         "the note that aider starts without the task"
     );
     sent(&mut rx);
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     let id = sent(&mut rx)
         .into_iter()
         .find_map(|u| match u {
@@ -834,7 +842,7 @@ fn new_work_survives_escape_and_a_reconnect(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);
     vcx.simulate_keystrokes("ctrl-a c");
     vcx.simulate_input("fix it");
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     let created = |ups: Vec<Up>| {
         ups.into_iter().find_map(|u| match u {
             Up::Request(r) => match *r {
@@ -3990,7 +3998,19 @@ fn digits_answer_the_card_with_the_ring(cx: &mut TestAppContext) {
     );
     vcx.simulate_keystrokes("u");
     assert_eq!(held_slot(&desk, &vcx), None, "undone");
+    // The answered card left the list while it was held and the ring went on; Undo gave the
+    // card back and the ring with it.
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.inbox_cursor.clone()),
+        Some(Slot::Agent(3))
+    );
+    // Cmd-J moves it on, and the same digit answers the card it is on.
     vcx.simulate_keystrokes("cmd-j");
+    assert_eq!(
+        desk.read_with(&vcx, |d, _| d.inbox_cursor.clone()),
+        Some(Slot::Agent(1))
+    );
+    std::thread::sleep(qoop_tui::answers::ARMING);
     vcx.simulate_keystrokes("1");
     assert_eq!(
         held_slot(&desk, &vcx),
@@ -3999,10 +4019,11 @@ fn digits_answer_the_card_with_the_ring(cx: &mut TestAppContext) {
     );
 }
 
-/// A pick on the Inbox waits in the hold bar, which names its target and offers Send now and
-/// Undo; Send now writes the answer at once and the bar goes.
+/// A pick on the Inbox waits in the hold bar, which names its target and offers Undo only (no
+/// Send now: the item already left as sent); a click on Undo sends nothing and gives the item
+/// back.
 #[gpui::test]
-fn the_hold_bar_names_its_target_and_send_now_sends_at_once(cx: &mut TestAppContext) {
+fn the_hold_bar_names_its_target_and_undo_gives_the_item_back(cx: &mut TestAppContext) {
     let (desk, mut vcx, mut rx) = open(cx);
     answer(&desk, &mut vcx, asking(&[(3, 33, 1, 100)]));
     std::thread::sleep(qoop_tui::answers::ARMING);
@@ -4010,21 +4031,313 @@ fn the_hold_bar_names_its_target_and_send_now_sends_at_once(cx: &mut TestAppCont
     vcx.simulate_keystrokes("1");
     vcx.run_until_parked();
     assert!(vcx.debug_bounds("hold-bar").is_some(), "the bar");
+    assert!(vcx.debug_bounds("send-now").is_none(), "no Send now");
     let who = desk.read_with(&vcx, |d, _| d.who_of(&crate::state::Slot::Agent(3)));
     assert_eq!(
         who, "acme-web/Coupon.ts test suggestion",
         "it names the agent"
     );
+    assert!(items_of(&desk, &vcx, 3).is_empty(), "the item left at once");
     sent(&mut rx);
-    let at = vcx.debug_bounds("send-now").expect("Send now").center();
+    let at = vcx.debug_bounds("undo-bar").expect("Undo").center();
     vcx.simulate_click(at, gpui::Modifiers::none());
+    vcx.run_until_parked();
     let asked = request_of(&sent(&mut rx), |r| {
         matches!(r, ControlRequest::AnswerMenu { terminal: 3, .. })
     });
-    assert!(asked.is_some(), "written at once, with no 3 s wait");
+    assert!(asked.is_none(), "nothing written");
     assert!(desk.read_with(&vcx, |d, _| d.holds.held.is_empty()));
-    vcx.run_until_parked();
     assert!(vcx.debug_bounds("hold-bar").is_none(), "the bar went");
+    assert!(!items_of(&desk, &vcx, 3).is_empty(), "the item is back");
+}
+
+/// The Inbox items about `terminal`, as the list holds them now.
+fn items_of(
+    desk: &Entity<Desk>,
+    vcx: &VisualTestContext,
+    terminal: u32,
+) -> Vec<crate::state::Slot> {
+    desk.read_with(vcx, |d, _| {
+        d.inbox()
+            .items
+            .iter()
+            .filter(|i| i.terminal == Some(terminal))
+            .map(|i| i.slot.clone())
+            .collect()
+    })
+}
+
+/// The Inbox items about terminal 2, as the list holds them now.
+fn items_of_2(desk: &Entity<Desk>, vcx: &VisualTestContext) -> Vec<crate::state::Slot> {
+    desk.read_with(vcx, |d, _| {
+        d.inbox()
+            .items
+            .iter()
+            .filter(|i| i.terminal == Some(2))
+            .map(|i| i.slot.clone())
+            .collect()
+    })
+}
+
+/// Hold the first option of card Q1 (about terminal 2) from the Inbox.
+fn hold_q1(desk: &Entity<Desk>, vcx: &mut VisualTestContext) {
+    use crate::state::Pick;
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            let pick = Pick::Card {
+                card: "Q1".into(),
+                option: "a".into(),
+            };
+            d.hold_card("Q1", pick, "Run it".into(), window, cx);
+        })
+    });
+    vcx.run_until_parked();
+}
+
+/// The flicker: an answered card went, its agent's still-blocked row took its place under
+/// another key, and went when the agent moved. Now the item is gone from the moment it is
+/// answered (held), through the send and the card closing while the agent still waits, and
+/// stays gone once the agent moves.
+#[gpui::test]
+fn an_answered_item_leaves_at_once_and_never_comes_back(cx: &mut TestAppContext) {
+    use crate::state::Slot;
+    let (desk, mut vcx, mut rx) = open(cx);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q1", 2, "open")];
+        d.note_hand();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    assert_eq!(items_of_2(&desk, &vcx), [Slot::Card("Q1".into())]);
+
+    hold_q1(&desk, &mut vcx);
+    assert_eq!(items_of_2(&desk, &vcx), [], "gone the moment it is held");
+    assert!(vcx.debug_bounds("hold-bar").is_some(), "with its bar");
+
+    // The hold is up: written. The card closes while the agent still waits, so its own row
+    // would list it again under the agent's key.
+    sent(&mut rx);
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, _| {
+            for hold in &mut d.holds.held {
+                hold.until = std::time::Instant::now();
+            }
+            d.fire();
+        })
+    });
+    let asked = request_of(&sent(&mut rx), |r| {
+        matches!(r, ControlRequest::AskWrite { .. })
+    })
+    .expect("written after the hold");
+    assert_eq!(items_of_2(&desk, &vcx), [], "gone while it is on its way");
+    let mut closed = tab_card("Q1", 2, "answered");
+    closed.closed_at = Some(2000);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks.clear();
+        d.ended = vec![closed];
+        cx.notify();
+    });
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::AskWritten {
+            id: asked.request_id().to_string(),
+            card: "Q1".into(),
+            result: qoop_runtime::control::AskResult::Passed,
+        },
+    );
+    assert_eq!(
+        items_of_2(&desk, &vcx),
+        [],
+        "the still blocked row does not take the card's place"
+    );
+
+    // The agent moves on: still nothing, and nothing is held back for later.
+    let mut rows = crate::state::tests::fixture().rows;
+    rows[1].state = "working".into();
+    rows[1].status = Some("working".into());
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        },
+    );
+    assert_eq!(items_of_2(&desk, &vcx), []);
+    assert!(desk.read_with(&vcx, |d, _| d.settling.is_empty()));
+}
+
+/// Undo brings the item back and nothing is written.
+#[gpui::test]
+fn undo_puts_the_item_back_and_writes_nothing(cx: &mut TestAppContext) {
+    use crate::state::Slot;
+    let (desk, mut vcx, mut rx) = open(cx);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q1", 2, "open")];
+        d.note_hand();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    hold_q1(&desk, &mut vcx);
+    assert_eq!(items_of_2(&desk, &vcx), []);
+    sent(&mut rx);
+    let at = vcx.debug_bounds("undo-bar").expect("Undo").center();
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    vcx.run_until_parked();
+    assert_eq!(items_of_2(&desk, &vcx), [Slot::Card("Q1".into())], "back");
+    desk.update(&mut vcx, |d, _| d.fire());
+    assert!(
+        request_of(&sent(&mut rx), |r| matches!(
+            r,
+            ControlRequest::AskWrite { .. }
+        ))
+        .is_none(),
+        "nothing was written"
+    );
+}
+
+/// Another card of the same agent is another item: it stays listed while the first is held and
+/// after it was sent.
+#[gpui::test]
+fn a_second_card_of_the_same_agent_stays_listed_while_the_first_is_answered(
+    cx: &mut TestAppContext,
+) {
+    use crate::state::Slot;
+    let (desk, mut vcx, mut rx) = open(cx);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q1", 2, "open"), tab_card("Q2", 2, "open")];
+        d.note_hand();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    let both = items_of_2(&desk, &vcx);
+    assert!(both.contains(&Slot::Card("Q1".into())) && both.contains(&Slot::Card("Q2".into())));
+
+    hold_q1(&desk, &mut vcx);
+    assert_eq!(items_of_2(&desk, &vcx), [Slot::Card("Q2".into())], "held");
+
+    sent(&mut rx);
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, _| {
+            for hold in &mut d.holds.held {
+                hold.until = std::time::Instant::now();
+            }
+            d.fire();
+        })
+    });
+    let asked = request_of(&sent(&mut rx), |r| {
+        matches!(r, ControlRequest::AskWrite { .. })
+    })
+    .expect("written");
+    let mut closed = tab_card("Q1", 2, "answered");
+    closed.closed_at = Some(2000);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q2", 2, "open")];
+        d.ended = vec![closed];
+        cx.notify();
+    });
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::AskWritten {
+            id: asked.request_id().to_string(),
+            card: "Q1".into(),
+            result: qoop_runtime::control::AskResult::Passed,
+        },
+    );
+    assert_eq!(items_of_2(&desk, &vcx), [Slot::Card("Q2".into())], "sent");
+}
+
+/// The count the sidebar and the band show agrees with the list on any page but Home: an
+/// answered item is out of both, and only the Answer panel's list still has it.
+#[gpui::test]
+fn the_counts_leave_an_answered_item_off_the_inbox_page_too(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q1", 2, "open")];
+        d.note_hand();
+        cx.notify();
+    });
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Board, window, cx)));
+    vcx.run_until_parked();
+    let before = desk.read_with(&vcx, |d, _| d.inbox().count);
+    hold_q1(&desk, &mut vcx);
+    let (count, shown, all) = desk.read_with(&vcx, |d, _| {
+        (d.inbox().count, d.inbox().items.len(), d.inbox_all().count)
+    });
+    assert_eq!((count, shown), (before - 1, before - 1));
+    assert_eq!(all, before, "the Answer panel's list keeps it");
+}
+
+/// A sent answer hides what was waiting before it went and no more: an item that began in the
+/// same second is a new question.
+#[test]
+fn a_new_menu_in_the_same_second_as_the_answer_is_listed() {
+    use qoop_tui::inbox::{Item, ItemKind};
+    let item = |slot: crate::state::Slot, since: i64| Item {
+        slot,
+        kind: ItemKind::Menu,
+        terminal: Some(2),
+        since: Some(since),
+        hand_to_qass: false,
+        lost: false,
+    };
+    let card = crate::state::Slot::Card("Q1".into());
+    let sent = crate::inbox::Answered::new(card.clone(), Some(2), Some(100));
+    let row = |since| item(crate::state::Slot::Agent(2), since);
+    // The card closed (it is not listed): the agent's own row is what it answered.
+    assert!(sent.hides(&row(99), &[]), "waiting before the answer went");
+    assert!(!sent.hides(&row(100), &[]), "a new menu in that second");
+    assert!(!sent.hides(&row(101), &[]), "a later one");
+    // While the card is still open its agent's row is a separate item.
+    assert!(!sent.hides(&row(99), &[card]));
+}
+
+/// What the agent asks next is not the answered item: a new question about the same agent,
+/// opened after the answer went, is listed at once.
+#[gpui::test]
+fn a_new_question_after_the_answer_is_listed(cx: &mut TestAppContext) {
+    use crate::state::Slot;
+    let (desk, mut vcx, mut rx) = open(cx);
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![tab_card("Q1", 2, "open")];
+        d.note_hand();
+        cx.notify();
+    });
+    vcx.run_until_parked();
+    hold_q1(&desk, &mut vcx);
+    sent(&mut rx);
+    vcx.update(|_, cx| {
+        desk.update(cx, |d, _| {
+            for hold in &mut d.holds.held {
+                hold.until = std::time::Instant::now();
+            }
+            d.fire();
+        })
+    });
+    let asked = request_of(&sent(&mut rx), |r| {
+        matches!(r, ControlRequest::AskWrite { .. })
+    })
+    .expect("written");
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::AskWritten {
+            id: asked.request_id().to_string(),
+            card: "Q1".into(),
+            result: qoop_runtime::control::AskResult::Passed,
+        },
+    );
+    let mut next = tab_card("Q2", 2, "open");
+    next.opened_at = crate::app::unix_now() + 5;
+    desk.update(&mut vcx, |d, cx| {
+        d.asks = vec![next];
+        cx.notify();
+    });
+    assert_eq!(items_of_2(&desk, &vcx), [Slot::Card("Q2".into())]);
 }
 
 /// The released bug: a menu asked again over the same text is another question. A held answer
@@ -4365,11 +4678,28 @@ fn a_reply_card_has_ready_answers_and_an_x(cx: &mut TestAppContext) {
     let label = desk.read_with(&vcx, |d, _| d.holds.held.first().map(|h| h.label.clone()));
     assert_eq!(label.as_deref(), Some("Yes, go ahead"), "1 holds the first");
     vcx.simulate_keystrokes("u");
+    assert!(
+        vcx.debug_bounds("card-x-t2").is_some(),
+        "undone: the card is back"
+    );
+    sent(&mut rx);
+    click_on(&mut vcx, "card-x-t2");
+    assert!(
+        sent(&mut rx).iter().any(|u| matches!(
+            u,
+            Up::Request(r) if matches!(**r, ControlRequest::PutAway { terminal: 2, .. })
+        )),
+        "Not now puts it away"
+    );
     click_on(&mut vcx, "reply-ready-2-1");
     assert_eq!(
         held_slot(&desk, &vcx),
         Some(crate::state::Slot::Agent(2)),
         "held, not typed"
+    );
+    assert!(
+        vcx.debug_bounds("card-x-t2").is_none(),
+        "answered, so it left the list at once"
     );
     sent(&mut rx);
     desk.update(&mut vcx, |d, _| {
@@ -4383,14 +4713,6 @@ fn a_reply_card_has_ready_answers_and_an_x(cx: &mut TestAppContext) {
         ups.iter()
             .any(|u| matches!(u, Up::Paste(2, b) if b == b"Continue")),
         "Continue typed: {ups:?}"
-    );
-    click_on(&mut vcx, "card-x-t2");
-    assert!(
-        sent(&mut rx).iter().any(|u| matches!(
-            u,
-            Up::Request(r) if matches!(**r, ControlRequest::PutAway { terminal: 2, .. })
-        )),
-        "Not now puts it away"
     );
 }
 
@@ -4419,7 +4741,7 @@ fn a_reply_is_held_typed_into_the_agent_and_dropped_when_it_moves_on(cx: &mut Te
         .center();
     vcx.simulate_click(at, gpui::Modifiers::none());
     vcx.simulate_input("go on, ship it");
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     let slot = crate::state::Slot::Agent(2);
     assert_eq!(
         held_slot(&desk, &vcx),
@@ -4489,7 +4811,7 @@ fn hold_reply(desk: &Entity<Desk>, vcx: &mut VisualTestContext, words: &str) {
         .center();
     vcx.simulate_click(at, gpui::Modifiers::none());
     vcx.simulate_input(words);
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     assert_eq!(held_slot(desk, vcx), Some(crate::state::Slot::Agent(2)));
 }
 
@@ -5413,7 +5735,7 @@ fn words_held_for_an_agent_that_moved_on_are_kept(cx: &mut TestAppContext) {
     answer(&desk, &mut vcx, asking(&[(2, 77, 1, 100)]));
     vcx.update(|window, cx| desk.update(cx, |d, cx| d.open_own(2, None, window, cx)));
     vcx.simulate_input("only the tests, please");
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     assert_eq!(held_slot(&desk, &vcx), Some(slot.clone()), "held");
     answer(&desk, &mut vcx, asking(&[(2, 78, 2, 100)]));
     assert_eq!(held_slot(&desk, &vcx), None, "not sent to the new menu");
@@ -5644,7 +5966,7 @@ fn start_lands_on_the_agent_that_appears_in_its_space(cx: &mut TestAppContext) {
     assert_eq!(waiting(&desk, &vcx), (Page::Session(5), true));
     // A second Start while it waits starts nothing.
     sent(&mut rx);
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     assert!(!sent(&mut rx).iter().any(|u| matches!(u, Up::Request(_))));
 
     // An agent of another program in that space (a schedule, qass, another client) is not it.
@@ -5941,6 +6263,103 @@ fn the_tell_line_reaches_qass_only_while_it_is_at_rest(cx: &mut TestAppContext) 
     );
 }
 
+/// The tell-qass line is multi-line: Enter adds a line and sends nothing, Cmd+Enter sends.
+#[gpui::test]
+fn the_tell_line_takes_enter_as_a_new_line_and_cmd_enter_sends(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let mut rows = crate::state::tests::fixture().rows;
+    for r in rows.iter_mut().filter(|r| r.terminal == 9) {
+        r.state = "idle".into();
+        r.status = Some("idle".into());
+        r.readiness = "ready".into();
+    }
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        },
+    );
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Board, window, cx)));
+    vcx.run_until_parked();
+    let text =
+        |vcx: &VisualTestContext| desk.read_with(vcx, |d, cx| d.board.tell.read(cx).text.clone());
+    vcx.update(|window, cx| {
+        desk.update(cx, |d, cx| {
+            let focus = d.board.tell.read(cx).focus.clone();
+            window.focus(&focus, cx);
+        })
+    });
+    sent(&mut rx);
+    vcx.simulate_input("first line");
+    vcx.simulate_keystrokes("enter");
+    vcx.simulate_input("second line");
+    assert_eq!(text(&vcx), "first line\nsecond line");
+    assert!(
+        !sent(&mut rx).iter().any(|u| matches!(u, Up::Paste(..))),
+        "Enter tells qass nothing"
+    );
+    vcx.simulate_keystrokes("cmd-enter");
+    let ups = sent(&mut rx);
+    assert!(
+        ups.iter()
+            .any(|u| matches!(u, Up::Paste(9, b) if b == b"first line\nsecond line")),
+        "{ups:?}"
+    );
+    assert_eq!(text(&vcx), "", "emptied once qass has it");
+}
+
+/// The own answer to a question is multi-line: Enter adds a line and holds nothing, Cmd+Enter
+/// holds the words like any pick. Written on the Inbox.
+#[gpui::test]
+fn the_own_answer_takes_enter_as_a_new_line_and_cmd_enter_holds_it(cx: &mut TestAppContext) {
+    let (desk, mut vcx, _rx) = open(cx);
+    let mut rows = crate::state::tests::fixture().rows;
+    rows[1].status = Some("blocked".into());
+    rows[1].state = "idle".into();
+    rows[1].stop = Some("17.1".into());
+    answer(
+        &desk,
+        &mut vcx,
+        ControlResponse::Agents {
+            id: "agents".into(),
+            agents: rows,
+            splits: Vec::new(),
+            qass_checks: None,
+        },
+    );
+    vcx.update(|window, cx| desk.update(cx, |d, cx| d.open(Page::Inbox, window, cx)));
+    vcx.run_until_parked();
+    let at = vcx
+        .debug_bounds("reply-open-2")
+        .expect("a reply card")
+        .center();
+    vcx.simulate_click(at, gpui::Modifiers::none());
+    vcx.simulate_input("first");
+    vcx.simulate_keystrokes("enter");
+    vcx.simulate_input("second");
+    let words = desk.read_with(&vcx, |d, cx| {
+        d.own
+            .as_ref()
+            .expect("the field")
+            .field
+            .read(cx)
+            .text
+            .clone()
+    });
+    assert_eq!(words, "first\nsecond");
+    assert_eq!(held_slot(&desk, &vcx), None, "Enter holds nothing");
+    vcx.simulate_keystrokes("cmd-enter");
+    assert_eq!(
+        held_slot(&desk, &vcx),
+        Some(crate::state::Slot::Agent(2)),
+        "Cmd+Enter holds it"
+    );
+}
+
 // Review round 1 of desktop round 5.
 
 /// A card under the terminal never changes the agent's size: each terminal is told the height it
@@ -6065,7 +6484,7 @@ fn a_started_sheet_offers_the_shell_that_ran_the_line(cx: &mut TestAppContext) {
     vcx.simulate_keystrokes("ctrl-a c");
     vcx.simulate_input("fix it");
     sent(&mut rx);
-    vcx.simulate_keystrokes("enter");
+    vcx.simulate_keystrokes("cmd-enter");
     let id = desk
         .read_with(&vcx, |d, _| d.pending.clone().map(|p| p.0))
         .expect("asked");
@@ -6659,10 +7078,11 @@ fn the_hold_line_takes_its_own_room_on_the_agent_page(cx: &mut TestAppContext) {
     }
 }
 
-/// A pick on the Inbox: the hold bar takes the bottom of the page, and the card with the ring
-/// is scrolled back above it, its last answer and the bar both whole in the window.
+/// A pick on the Inbox: the answered card leaves the list, the hold bar takes the bottom of the
+/// page, and the card the ring went on to is scrolled back above it, its last answer and the
+/// bar both whole in the window.
 #[gpui::test]
-fn the_hold_bar_never_covers_the_card_it_holds(cx: &mut TestAppContext) {
+fn the_hold_bar_never_covers_the_card_in_the_reader(cx: &mut TestAppContext) {
     for (w, h) in [(1280., 800.), (1100., 800.)] {
         let (desk, mut vcx, _rx) = open(cx);
         vcx.simulate_resize(gpui::size(gpui::px(w), gpui::px(h)));
@@ -6686,7 +7106,7 @@ fn the_hold_bar_never_covers_the_card_it_holds(cx: &mut TestAppContext) {
             crate::state::Slot::Agent(t) => format!("inbox-card-t{t}"),
             crate::state::Slot::Card(c) => format!("inbox-card-{c}"),
         };
-        let name: &'static str = Box::leak(name.into_boxed_str());
+        let held: &'static str = Box::leak(name.into_boxed_str());
         std::thread::sleep(qoop_tui::answers::ARMING);
         vcx.simulate_keystrokes("1");
         assert!(
@@ -6694,12 +7114,21 @@ fn the_hold_bar_never_covers_the_card_it_holds(cx: &mut TestAppContext) {
             "held"
         );
         vcx.run_until_parked();
+        assert!(vcx.debug_bounds(held).is_none(), "the held card left");
+        let next = desk
+            .read_with(&vcx, |d, _| d.inbox_cursor.clone())
+            .expect("the ring went on");
+        assert_ne!(next, ring);
+        let name: &'static str = match &next {
+            crate::state::Slot::Agent(t) => Box::leak(format!("inbox-card-t{t}").into_boxed_str()),
+            crate::state::Slot::Card(c) => Box::leak(format!("inbox-card-{c}").into_boxed_str()),
+        };
         let body = vcx.debug_bounds("inbox-body").expect("the list");
         let card = vcx.debug_bounds(name).expect("the card");
         let bar = vcx.debug_bounds("hold-bar").expect("the hold bar");
         assert!(
             whole_in(body, card),
-            "the held card whole above the bar at {w}x{h}: {card:?} in {body:?}"
+            "the next card whole above the bar at {w}x{h}: {card:?} in {body:?}"
         );
         assert!(
             bar.top() >= body.bottom() && bar.bottom() <= gpui::px(h),
@@ -9630,30 +10059,31 @@ fn cursor(desk: &Entity<Desk>, vcx: &VisualTestContext) -> Option<crate::state::
     desk.read_with(vcx, |d, _| d.inbox_cursor.clone())
 }
 
-/// #1: the keys on the reader's card after a digit answer, `⌘J` moves the pick and the keys
-/// to the next item (its card not drawn before), and the pick stays there.
+/// #1: a digit answer takes its card off the list at once: the pick and the keys go to the
+/// next card (not drawn before), `⌘J` moves them on, and the pick stays there.
 #[gpui::test]
-fn cmd_j_from_the_readers_card_moves_the_pick_and_the_keys(cx: &mut TestAppContext) {
+fn a_digit_answer_moves_the_pick_and_the_keys_to_the_next_card(cx: &mut TestAppContext) {
     use crate::state::Slot;
     let (desk, mut vcx, _rx) = open(cx);
     three_waiting(&desk, &mut vcx);
     std::thread::sleep(qoop_tui::answers::ARMING);
     let three = card_of(&desk, &vcx, 3).expect("3's card");
     vcx.update(|window, cx| window.focus(&three, cx));
+    assert!(card_of(&desk, &vcx, 1).is_none(), "1's card is not drawn");
     vcx.simulate_keystrokes("1");
     vcx.run_until_parked();
     assert_eq!(held_slot(&desk, &vcx), Some(Slot::Agent(3)), "answered");
-    assert!(has_keys(&mut vcx, &three), "the keys on its card");
-    assert!(card_of(&desk, &vcx, 1).is_none(), "1's card is not drawn");
-    vcx.simulate_keystrokes("cmd-j");
-    vcx.run_until_parked();
+    assert!(vcx.debug_bounds("inbox-card-t3").is_none(), "3's card left");
     assert_eq!(cursor(&desk, &vcx), Some(Slot::Agent(1)), "the next");
     let one = card_of(&desk, &vcx, 1).expect("1's card");
     assert!(has_keys(&mut vcx, &one), "and the keys");
+    vcx.simulate_keystrokes("cmd-j");
+    vcx.run_until_parked();
+    assert_eq!(cursor(&desk, &vcx), Some(Slot::Agent(2)), "on from there");
     desk.update(&mut vcx, |_, cx| cx.notify());
     vcx.run_until_parked();
-    assert_eq!(cursor(&desk, &vcx), Some(Slot::Agent(1)), "it stays");
-    assert!(vcx.debug_bounds("inbox-card-t1").is_some(), "in the reader");
+    assert_eq!(cursor(&desk, &vcx), Some(Slot::Agent(2)), "it stays");
+    assert!(vcx.debug_bounds("inbox-card-t2").is_some(), "in the reader");
 }
 
 /// #2: the Inbox left by a click inside its list (an agent's row opens its page) and opened
@@ -10427,12 +10857,18 @@ fn inbox_not_now_puts_the_card_away(cx: &mut TestAppContext) {
         "not before the arming time"
     );
     std::thread::sleep(qoop_tui::answers::ARMING);
-    // A pick held on the card is dropped, never sent after it was put away.
+    // A held pick takes its card out of the list at once, and the keys on to the next card.
+    // Undo gives the card back and the keys return to it: `x` is then for the oldest again.
     vcx.simulate_keystrokes("1");
     assert_eq!(held_slot(&desk, &vcx), Some(Slot::Agent(3)));
+    vcx.simulate_keystrokes("u");
+    assert_eq!(held_slot(&desk, &vcx), None, "undone");
+    // The keys came back to it just now: `x` is armed after the same pause as a digit.
+    vcx.run_until_parked();
+    std::thread::sleep(qoop_tui::answers::ARMING);
     vcx.simulate_keystrokes("x");
     assert_eq!(put(&mut rx), vec![3], "x on the oldest");
-    assert_eq!(held_slot(&desk, &vcx), None, "its pick dropped");
+    assert_eq!(held_slot(&desk, &vcx), None, "nothing held on it");
     // The daemon took it: the other card moves up and has the keys. A second x at once is
     // never for it.
     answer(&desk, &mut vcx, asking(&[(1, 11, 1, 300)]));

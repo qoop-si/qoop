@@ -942,7 +942,7 @@ pub struct Setting {
 }
 
 /// Every key of `qoop_tui::config::KEYS`, as the page shows it.
-pub const SETTINGS: [Setting; 23] = [
+pub const SETTINGS: [Setting; 24] = [
     Setting {
         key: "prefix",
         label: "Prefix key",
@@ -955,6 +955,13 @@ pub const SETTINGS: [Setting; 23] = [
         label: "Theme",
         help: "Auto follows the system",
         kind: SettingKind::Choice(&["auto", "dark", "light"]),
+        group: "Keys and look",
+    },
+    Setting {
+        key: "agent_view",
+        label: "Default agent view",
+        help: "How a new agent tab opens in the terminal interface",
+        kind: SettingKind::Choice(&["chat", "terminal"]),
         group: "Keys and look",
     },
     Setting {
@@ -1122,6 +1129,7 @@ pub fn setting_value(read: &qoop_tui::config::Read, text: &str, key: &str) -> St
             Theme::Light => "light",
         }
         .into(),
+        "agent_view" => c.agent_view.name().into(),
         "icons" => match c.icons {
             Icons::Auto => "auto",
             Icons::On => "on",

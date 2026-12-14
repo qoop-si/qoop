@@ -726,7 +726,8 @@ impl Desk {
             .filter(|r| r.menu.is_some() && Kind::of(r).needs_you());
         let drawer = match (&self.review, self.panel_open) {
             (Some(review), _) => Some(self.review_panel(review, t, cx).into_any_element()),
-            (None, true) => Some(self.panel(inbox, t, cx)),
+            // The panel keeps an answered agent's block in place with its hold line.
+            (None, true) => Some(self.panel(&self.inbox_all(), t, cx)),
             (None, false) => None,
         };
         // qass's cards about this agent stay under its terminal, under its own question when
@@ -818,7 +819,7 @@ impl Desk {
                                         .flex_col()
                                         .gap(px(10.))
                                         .when_some(asking, |d, row| {
-                                            d.child(self.question_card(row, inbox, t, cx))
+                                            d.child(self.question_card(row, t, cx))
                                         })
                                         .when_some(
                                             self.closed_card.as_ref().filter(|(on, _, _)| {

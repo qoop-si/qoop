@@ -48,7 +48,7 @@ program.
 | `ctrl-a tab` | needs you: the agent that needs you next |
 | `ctrl-a M` | last answer: the focused agent's last answer, read from its transcript, as a page |
 | `ctrl-a F` | an agent's focus view: your last prompt, its last turns, one row per tool call |
-| `ctrl-a t` | chat: show an agent's conversation instead of its terminal, and back. The terminal keeps running and typing still goes to it; the wheel scrolls the chat, and copy mode and the mouse copy the text you see. A prompt waiting for you shows the terminal until it is answered. Remembered per agent program (`claude`, `codex`), so the next tab of that program starts the same way |
+| `ctrl-a t` | chat: show an agent's conversation instead of its terminal, and back. The terminal keeps running and typing still goes to it; the wheel scrolls the chat, and copy mode and the mouse copy the text you see. A prompt waiting for you shows the terminal until it is answered. It flips this tab only: a new agent tab opens as the `agent_view` setting says (Chat by default) |
 | `ctrl-a enter` | chat: open or close the newest group or tool step in view (what it did, then its input and output). A bare `enter` always goes to the program. A click on a step does the same; with shift held the click selects text instead |
 | `ctrl-a b` | fold the left column away |
 

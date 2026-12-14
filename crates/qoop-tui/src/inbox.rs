@@ -378,7 +378,7 @@ fn card_kind(card: &AskInfo) -> ItemKind {
 
 /// The row a card is about: by its terminal on This Mac, else by its agent's key
 /// (`staging/T2`) on another machine.
-pub(crate) fn card_row<'a>(
+pub fn card_row<'a>(
     card: &AskInfo,
     rows: &[&'a AgentRow],
     hand: &HandInput,

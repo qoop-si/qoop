@@ -293,6 +293,8 @@ impl Desk {
             return false;
         }
         let at = Instant::now();
+        // The newest pick's card is back in the list: the keys return to it.
+        self.keys_back = undone.last().map(|h| h.slot.clone());
         for hold in undone {
             self.said.insert(hold.slot, Said::Undone(at));
         }
@@ -401,6 +403,7 @@ impl Desk {
         let _ = self.up.send(Up::Input(terminal, b"\r".to_vec()));
         let at = crate::app::unix_now();
         self.record(hold, at);
+        self.settling.insert(terminal, (at, hold.slot.clone()));
         self.said.insert(
             hold.slot.clone(),
             Said::Sent {
@@ -622,6 +625,12 @@ impl Desk {
                 if let (Slot::Agent(t), false) = (&hold.slot, label == HANDED) {
                     self.sent_rows.insert(*t, (*at, None));
                 }
+                // The agent, with its card closed or not, is held out of the Inbox until it moves.
+                if label != HANDED
+                    && let Some(t) = self.agent_of(&hold.slot)
+                {
+                    self.settling.insert(t, (*at, hold.slot.clone()));
+                }
             }
             self.said.insert(hold.slot.clone(), said);
         }
@@ -744,7 +753,7 @@ impl Desk {
         }
         let kept = self.drafts.remove(&slot);
         let field = cx.new(|cx| {
-            let mut field = Field::new("Type your own answer", cx);
+            let mut field = Field::new("Type your own answer, \u{2318}\u{21b5} sends", cx);
             field.multiline = true;
             if let Some(words) = &kept {
                 field.set_text(words);
@@ -765,7 +774,8 @@ impl Desk {
         cx.notify();
     }
 
-    /// Enter in the own-answer field: the words, held like any pick.
+    /// Cmd-Enter in the own-answer field (Enter there is a new line): the words, held like any
+    /// pick.
     pub(crate) fn own_enter(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(own) = self.own.as_ref() else {
             return false;
@@ -1240,13 +1250,11 @@ impl Desk {
 
     /// The item the agent page's Answer panel answers for `row`'s menu: the Inbox's own (its
     /// hand rule), else one like it, as a question put away still answers here.
-    pub(crate) fn page_item(
-        &self,
-        inbox: &qoop_tui::inbox::Inbox,
-        row: &AgentRow,
-    ) -> qoop_tui::inbox::Item {
+    pub(crate) fn page_item(&self, row: &AgentRow) -> qoop_tui::inbox::Item {
         let slot = Slot::Agent(row.terminal);
-        let mut item = inbox
+        // The list with the answered items in it: this panel is where they stay, held or sent.
+        let mut item = self
+            .inbox_all()
             .items
             .iter()
             .find(|i| i.slot == slot)
@@ -1272,7 +1280,6 @@ impl Desk {
     pub(crate) fn question_card(
         &self,
         row: &AgentRow,
-        inbox: &qoop_tui::inbox::Inbox,
         t: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1281,7 +1288,7 @@ impl Desk {
         };
         let as_of = self.as_of(row.workspace);
         let stale = as_of.is_some();
-        let item = self.page_item(inbox, row);
+        let item = self.page_item(row);
         let who = program_word(row.program.as_deref());
         div()
             .id("question-card")

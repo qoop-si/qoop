@@ -4,6 +4,7 @@
 //! ```toml
 //! prefix = "ctrl-a"   # ctrl- and one of a b e f g k l n o p r t u v w x y
 //! theme = "auto"      # auto | dark | light
+//! agent_view = "chat" # chat | terminal: how a new agent tab opens
 //! icons = "auto"      # auto | on | off: the icon font, where it was seen to draw
 //! copy_on_select = true   # false: a mouse selection waits for the copy key (prefix y)
 //! [notify]
@@ -77,12 +78,31 @@ impl Theme {
     }
 }
 
+/// How a new agent tab opens: as its parsed conversation, or as its raw terminal.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AgentView {
+    #[default]
+    Chat,
+    Terminal,
+}
+
+impl AgentView {
+    pub fn name(self) -> &'static str {
+        match self {
+            AgentView::Chat => "chat",
+            AgentView::Terminal => "terminal",
+        }
+    }
+}
+
 /// What the file says, with every default filled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Config {
     /// The byte that starts a command.
     pub prefix: u8,
     pub theme: Theme,
+    /// How a new agent tab opens.
+    pub agent_view: AgentView,
     /// Icons from the bundled font, or the plain glyphs. See [`crate::icons`].
     pub icons: crate::icons::Setting,
     /// Tell the desktop when an agent needs a person who is not looking.
@@ -120,6 +140,7 @@ impl Default for Config {
         Config {
             prefix: crate::keys::PREFIX,
             theme: Theme::Auto,
+            agent_view: AgentView::Chat,
             icons: crate::icons::Setting::Auto,
             desktop: true,
             sound: false,
@@ -767,6 +788,16 @@ fn parse_all(text: &str) -> Parsed {
             ("theme", toml::Value::String(name)) if name == "light" => {
                 config.theme = Theme::Light;
             }
+            ("agent_view", toml::Value::String(name)) if name == "chat" => {
+                config.agent_view = AgentView::Chat;
+            }
+            ("agent_view", toml::Value::String(name)) if name == "terminal" => {
+                config.agent_view = AgentView::Terminal;
+            }
+            ("agent_view", _) => refuse(
+                line,
+                format!("agent_view = {value} is not \"chat\" or \"terminal\""),
+            ),
             ("icons", toml::Value::String(name)) if name == "auto" => {
                 config.icons = crate::icons::Setting::Auto;
             }
@@ -1081,9 +1112,10 @@ pub fn prefixes() -> Vec<String> {
 }
 
 /// The keys `set` writes, each as the file spells it.
-pub const KEYS: [&str; 23] = [
+pub const KEYS: [&str; 24] = [
     "prefix",
     "theme",
+    "agent_view",
     "icons",
     "copy_on_select",
     "notify.desktop",
@@ -1138,6 +1170,8 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<(), String> {
         "prefix" => return Err(format!("prefix is {PREFIX_SAID}")),
         "theme" if matches!(value, "auto" | "dark" | "light") => toml_edit::value(value),
         "theme" => return Err("theme is auto, dark or light".to_string()),
+        "agent_view" if matches!(value, "chat" | "terminal") => toml_edit::value(value),
+        "agent_view" => return Err("agent_view is chat or terminal".to_string()),
         "icons" if matches!(value, "auto" | "on" | "off") => toml_edit::value(value),
         "icons" => return Err("icons is auto, on or off".to_string()),
         "board.cards" if matches!(value, "full" | "quiet") => toml_edit::value(value),
@@ -1291,6 +1325,7 @@ mod tests {
         let values = [
             ("prefix", "ctrl-b"),
             ("theme", "light"),
+            ("agent_view", "terminal"),
             ("icons", "off"),
             ("copy_on_select", "false"),
             ("notify.desktop", "false"),
@@ -1328,6 +1363,13 @@ mod tests {
         assert_eq!(read.config.prefix, 0x02);
         assert!(read.config.quiet_cards);
         assert!(!read.config.copy_on_select);
+        assert_eq!(read.config.agent_view, AgentView::Terminal);
+        assert_eq!(
+            Config::default().agent_view,
+            AgentView::Chat,
+            "an agent opens as chat unless told otherwise"
+        );
+        assert!(set(&path, "agent_view", "raw").is_err());
         assert!(set(&path, "copy_on_select", "maybe").is_err());
         assert!(set(&path, "board.cards", "loud").is_err());
         assert!(!read.config.board_list);
