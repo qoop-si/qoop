@@ -224,6 +224,7 @@ fn actions() -> Vec<Action> {
                     connection: "c1".into(),
                     label: "gh".into(),
                     provider: "github".into(),
+                    account: Some("qoopsy".into()),
                     change: ConnectionChange::Read,
                 })
             },
@@ -231,6 +232,17 @@ fn actions() -> Vec<Action> {
         Action {
             name: "see which connections an agent gets",
             method: || Method::Control(ControlRequest::McpScope { id: "a".into() }),
+        },
+        Action {
+            name: "say how a space's connection is doing",
+            method: || {
+                Method::Control(ControlRequest::ConnectionHealth {
+                    id: "a".into(),
+                    workspace: 1,
+                    connection: "c1".into(),
+                    health: qoop_runtime::control::Health::Unreachable,
+                })
+            },
         },
         Action {
             name: "move a workspace in the list",
@@ -1166,9 +1178,16 @@ fn every_control_method_is_reachable_from_some_action() {
             connection: String::new(),
             label: String::new(),
             provider: String::new(),
+            account: None,
             change: ConnectionChange::Remove,
         },
         ControlRequest::McpScope { id: String::new() },
+        ControlRequest::ConnectionHealth {
+            id: String::new(),
+            workspace: 0,
+            connection: String::new(),
+            health: qoop_runtime::control::Health::Ready,
+        },
         ControlRequest::MoveWorkspace {
             id: String::new(),
             workspace: 0,
@@ -1386,6 +1405,7 @@ fn every_control_method_is_reachable_from_some_action() {
             | ControlRequest::SetSpaceDir { .. }
             | ControlRequest::SetSpaceConnection { .. }
             | ControlRequest::McpScope { .. }
+            | ControlRequest::ConnectionHealth { .. }
             | ControlRequest::MoveWorkspace { .. }
             | ControlRequest::SetKeepAwake { .. }
             | ControlRequest::SetQassSkip { .. }

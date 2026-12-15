@@ -2565,6 +2565,7 @@ mod tests {
     fn space(id: i64, name: &str, dir: Option<&str>) -> WorkspaceRow {
         WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             id,
             name: name.into(),
             terminals: 0,

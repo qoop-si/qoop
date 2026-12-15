@@ -429,6 +429,9 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
                  \x20 qoop bridge     run the phones' end in the foreground (the service\n\
                  \x20                 that pairing installs runs exactly this)\n\
                  \x20 qoop bridge reload  put that service back on the installed binary\n\
+                 \x20 qoop connect [ls|use|drop]  GitHub, Slack and Linear for a space's agents:\n\
+                 \x20                 `qoop connect` opens the page, `use <label> --space s` gives one\n\
+                 \x20 qoop mcp         the `qoop` MCP server an agent starts; `qoop hooks install` adds it\n\
                  \x20 qoop update [--check]  fetch the newest release, install it, and move every\n\
                  \x20                 computer onto it, keeping running tabs running where it can\n\
                  \x20 qoop --version\n\
@@ -4325,6 +4328,7 @@ mod tests {
         };
         let space = |id: i64, name: &str| qoop_runtime::control::WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,

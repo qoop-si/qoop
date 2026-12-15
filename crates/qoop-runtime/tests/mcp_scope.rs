@@ -5,7 +5,9 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use qoop_runtime::control::{ConnectionChange, ControlRequest, ControlResponse, SpaceConnection};
+use qoop_runtime::control::{
+    ConnectionChange, ControlRequest, ControlResponse, Health, SpaceConnection,
+};
 use qoop_testkit::{PATIENCE, TestClient, TestDaemon};
 
 async fn ask(c: &mut TestClient, request: ControlRequest) -> ControlResponse {
@@ -21,7 +23,17 @@ fn set(space: i64, connection: &str, label: &str, change: ConnectionChange) -> C
         connection: connection.into(),
         label: label.into(),
         provider: "github".into(),
+        account: None,
         change,
+    }
+}
+
+fn health(space: i64, connection: &str, health: Health) -> ControlRequest {
+    ControlRequest::ConnectionHealth {
+        id: format!("health-{connection}-{health:?}"),
+        workspace: space,
+        connection: connection.into(),
+        health,
     }
 }
 
@@ -142,7 +154,11 @@ async fn a_tab_scenario() {
             .unwrap_or_default()
     };
     let seen = c
-        .wait_for_text_on(tab, "SCOPE-OK WRITE-NO ADD-NO DROP-OK", PATIENCE * 3)
+        .wait_for_text_on(
+            tab,
+            "SCOPE-OK WRITE-NO ADD-NO HEALTH-OK OTHER-NO DROP-OK",
+            PATIENCE * 3,
+        )
         .await;
     assert!(
         seen,
@@ -184,8 +200,10 @@ async fn a_tab_scenario() {
             label: "gh".into(),
             provider: "github".into(),
             write: true,
+            account: None,
+            health: None,
         }],
-        "widened from outside every tab"
+        "widened from outside every tab, and the problem said from the tab went with the drop"
     );
     let answer = ask(&mut c, set(space, "c1", "gh", ConnectionChange::Read)).await;
     assert!(applied(&answer), "{answer:?}");
@@ -220,10 +238,12 @@ async fn helper_asks_from_inside_a_tab() {
         workspace == Some(space) && connections.iter().map(|k| k.label.as_str()).eq(["gh"]);
     let to_write = ask(&mut c, set(space, "c1", "gh", ConnectionChange::Write)).await;
     let added = ask(&mut c, set(space, "c2", "slack", ConnectionChange::Read)).await;
+    let own = ask(&mut c, health(space, "c1", Health::Unreachable)).await;
+    let other = ask(&mut c, health(then, "c1", Health::Expired)).await;
     let dropped = ask(&mut c, set(space, "c1", "gh", ConnectionChange::Remove)).await;
     let mark = |ok: bool, yes: &'static str, no: &'static str| if ok { yes } else { no };
     println!(
-        "{} {} {} {}",
+        "{} {} {} {} {} {}",
         mark(scoped, "SCOPE-OK", "SCOPE-BAD"),
         mark(
             refused(&to_write, "switch it in the TUI or on the phone"),
@@ -231,6 +251,12 @@ async fn helper_asks_from_inside_a_tab() {
             "WRITE-YES"
         ),
         mark(refused(&added, "add it on the phone"), "ADD-NO", "ADD-YES"),
+        mark(applied(&own), "HEALTH-OK", "HEALTH-BAD"),
+        mark(
+            refused(&other, "only from its own space"),
+            "OTHER-NO",
+            "OTHER-YES"
+        ),
         mark(applied(&dropped), "DROP-OK", "DROP-BAD"),
     );
     let deadline = Instant::now() + PATIENCE * 2;
@@ -245,6 +271,192 @@ async fn helper_asks_from_inside_a_tab() {
         } else {
             format!("MOVED-BAD {moved:?}")
         }
+    );
+}
+
+/// Seeds a real daemon's space with the three connections of the approved settings drawing,
+/// for a person to look at the TUI with no hub: run by hand from a shell outside every tab, with
+/// `QOOP_SEED_SOCKET` the daemon's socket and `QOOP_SEED_SPACE` the space's name.
+#[tokio::test]
+#[ignore = "run by hand against an isolated stack, to see the settings box with connections"]
+async fn helper_seeds_connections() {
+    let var = |name| std::env::var(name).ok();
+    let (Some(socket), Some(name)) = (var("QOOP_SEED_SOCKET"), var("QOOP_SEED_SPACE")) else {
+        return;
+    };
+    let (stream, inbuf) = qoop_runtime::client::connect(Path::new(&socket), "seed")
+        .await
+        .expect("connect");
+    let mut c = TestClient::from_parts(stream, inbuf, 0);
+    let space = match ask(&mut c, ControlRequest::ListWorkspaces { id: "list".into() }).await {
+        ControlResponse::Workspaces { workspaces, .. } => {
+            workspaces
+                .into_iter()
+                .find(|w| w.name == name)
+                .expect("the space")
+                .id
+        }
+        other => panic!("expected the spaces, got {other:?}"),
+    };
+    for (id, label, provider, account, change) in [
+        ("c1", "gh", "github", "qoopsy", ConnectionChange::Read),
+        (
+            "c2",
+            "work",
+            "slack",
+            "qoop.slack.com",
+            ConnectionChange::Write,
+        ),
+        ("c3", "linear", "linear", "qoop", ConnectionChange::Read),
+    ] {
+        let mut asked = set(space, id, label, change);
+        if let ControlRequest::SetSpaceConnection {
+            account: a,
+            provider: p,
+            ..
+        } = &mut asked
+        {
+            *a = Some(account.into());
+            *p = provider.into();
+        }
+        let answer = ask(&mut c, asked).await;
+        assert!(applied(&answer), "{answer:?}");
+    }
+    for (id, state) in [("c2", Health::Unreachable), ("c3", Health::Expired)] {
+        let answer = ask(&mut c, health(space, id, state)).await;
+        assert!(applied(&answer), "{answer:?}");
+    }
+    println!("SEEDED {space}");
+}
+
+/// The welcome says the daemon keeps a space's connections, in exactly the words a phone
+/// looks for.
+#[tokio::test]
+async fn the_welcome_says_it_keeps_connections() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    assert_eq!(
+        qoop_runtime::control::SPACE_CONNECTIONS,
+        "space-connections"
+    );
+    let d = TestDaemon::start().await;
+    let mut stream = tokio::net::UnixStream::connect(d.socket())
+        .await
+        .expect("connect");
+    let codec = |name: &str| serde_json::json!([name]);
+    let hello = serde_json::json!({
+        "codec_generation_min": qoop_proto::CODEC_GENERATION,
+        "codec_generation_max": qoop_proto::CODEC_GENERATION,
+        "client_id": "caps",
+        "client_name": "test",
+        "client_version": "0",
+        "codecs": {
+            "control": codec("control.json.v1"),
+            "event": codec("event.json.v1"),
+            "terminal": codec("terminal.frame.v1"),
+            "blob": codec("blob.raw.v1"),
+        },
+    });
+    let body = bytes::Bytes::from(serde_json::to_vec(&hello).expect("hello"));
+    let mut out = bytes::BytesMut::new();
+    qoop_proto::Frame::new(qoop_proto::Channel::Handshake, 0, body)
+        .encode(&mut out)
+        .expect("encode");
+    stream.write_all(&out).await.expect("hello");
+    let mut inbuf = bytes::BytesMut::new();
+    let mut read = [0u8; 16 * 1024];
+    let welcome = loop {
+        if let Some(frame) = qoop_proto::Frame::decode(&mut inbuf).expect("decode") {
+            break frame;
+        }
+        let n = stream.read(&mut read).await.expect("welcome");
+        assert!(n > 0, "closed before the welcome");
+        inbuf.extend_from_slice(&read[..n]);
+    };
+    let said: serde_json::Value = serde_json::from_slice(&welcome.body).expect("json");
+    let caps = said["capabilities"].as_array().expect("capabilities");
+    assert!(caps.iter().any(|c| c == "space-connections"), "{said}");
+}
+
+/// A space closed takes what was said about its connections with it: the next space given
+/// its id starts with none of its problems.
+#[tokio::test]
+async fn a_closed_spaces_problems_do_not_pass_to_the_next() {
+    let d = TestDaemon::start().await;
+    let mut c = d.attach("owner").await;
+    let space = new_space(&mut c, "gone").await;
+    assert!(applied(
+        &ask(&mut c, set(space, "c1", "gh", ConnectionChange::Read)).await
+    ));
+    assert!(applied(
+        &ask(&mut c, health(space, "c1", Health::Expired)).await
+    ));
+    let closed = ask(
+        &mut c,
+        ControlRequest::CloseWorkspace {
+            id: "close".into(),
+            workspace: space,
+        },
+    )
+    .await;
+    assert!(
+        matches!(closed, ControlResponse::WorkspaceClosed { .. }),
+        "{closed:?}"
+    );
+    let again = new_space(&mut c, "again").await;
+    assert_eq!(again, space, "ids are given out again");
+    assert!(applied(
+        &ask(&mut c, set(again, "c1", "gh", ConnectionChange::Read)).await
+    ));
+    assert_eq!(listed(&mut c, again).await[0].health, None);
+}
+
+/// What `qoop mcp` says about a connection shows with the space: a problem with the moment
+/// the daemon first heard it, kept while it repeats, replaced by another, cleared by `ready`.
+/// A connection the space does not get is refused, and the account a client named shows too.
+#[tokio::test]
+async fn a_connection_health_is_kept_and_cleared() {
+    let d = TestDaemon::start().await;
+    let mut c = d.attach("owner").await;
+    let space = new_space(&mut c, "conn").await;
+    let mut named = set(space, "c1", "gh", ConnectionChange::Read);
+    if let ControlRequest::SetSpaceConnection { account, .. } = &mut named {
+        *account = Some("qoopsy".into());
+    }
+    assert!(applied(&ask(&mut c, named).await));
+    let answer = ask(&mut c, health(space, "c1", Health::Unreachable)).await;
+    assert!(applied(&answer), "{answer:?}");
+    let first = listed(&mut c, space).await[0].clone();
+    assert_eq!(first.account.as_deref(), Some("qoopsy"));
+    let note = first.health.expect("a problem");
+    assert_eq!(note.state, Health::Unreachable);
+    assert!(
+        note.since > 1_700_000_000,
+        "the daemon's clock: {}",
+        note.since
+    );
+    tokio::time::sleep(Duration::from_millis(1100)).await;
+    assert!(applied(
+        &ask(&mut c, health(space, "c1", Health::Unreachable)).await
+    ));
+    assert_eq!(
+        listed(&mut c, space).await[0].health,
+        Some(note),
+        "the same problem again keeps its start"
+    );
+    assert!(applied(
+        &ask(&mut c, health(space, "c1", Health::Expired)).await
+    ));
+    let expired = listed(&mut c, space).await[0].health.expect("a problem");
+    assert_eq!(expired.state, Health::Expired);
+    assert!(expired.since > note.since, "a new problem starts again");
+    assert!(applied(
+        &ask(&mut c, health(space, "c1", Health::Ready)).await
+    ));
+    assert_eq!(listed(&mut c, space).await[0].health, None, "cleared");
+    let answer = ask(&mut c, health(space, "c9", Health::Expired)).await;
+    assert!(
+        refused(&answer, "does not get that connection"),
+        "{answer:?}"
     );
 }
 

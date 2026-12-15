@@ -1259,6 +1259,7 @@ async fn pre_feature_daemon(
                                 id,
                                 workspaces: vec![WorkspaceRow {
                                     connections: Vec::new(),
+                                    keeps_connections: false,
                                     dir: None,
                                     keep_awake: false,
                                     qass_skip: false,

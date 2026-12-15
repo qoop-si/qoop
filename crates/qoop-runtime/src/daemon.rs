@@ -962,7 +962,18 @@ pub struct TerminalRegistry {
     /// Where each process that asked was placed (`place`), so `qoop mcp`'s polls read no
     /// process table.
     scopes: Arc<crate::mcp_scope::Cache>,
+    /// The problems `qoop mcp` reported with a space's connections (`ConnectionHealth`), by
+    /// space and connection. Memory only: a restart forgets them, and the next report says
+    /// them again.
+    health: std::sync::Mutex<
+        std::collections::HashMap<(i64, String), (crate::control::HealthNote, std::time::Instant)>,
+    >,
 }
+
+/// How long a problem `qoop mcp` reported is shown without being said again: it says its
+/// current state every ten minutes while it runs, so one nobody repeated is one no agent
+/// is using any more.
+const HEALTH_STALE: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 
 impl TerminalRegistry {
     pub fn get(&self, stream: u32) -> Option<TerminalHandle> {
@@ -1088,6 +1099,60 @@ impl TerminalRegistry {
         })
         .await
         .map_err(|_| "the process table could not be read in time".to_string())?
+    }
+
+    /// Say how a space's connection is doing: a problem is kept with the moment it was first
+    /// heard, by this daemon's clock, and `ready` clears it.
+    fn set_health(&self, workspace: i64, connection: String, health: crate::control::Health) {
+        let mut held = self.health.lock().unwrap();
+        if health == crate::control::Health::Ready {
+            held.remove(&(workspace, connection));
+            return;
+        }
+        let since = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        let seen = std::time::Instant::now();
+        let fresh = crate::control::HealthNote {
+            state: health,
+            since,
+        };
+        held.entry((workspace, connection))
+            .and_modify(|(note, at)| {
+                // The same problem again keeps its start; only when it was said is new.
+                if note.state != health {
+                    *note = fresh;
+                }
+                *at = seen;
+            })
+            .or_insert((fresh, seen));
+    }
+
+    /// Forget what was said about one connection of a space, or with `None` about all of
+    /// them: the space or the connection is gone, and ids are given out again.
+    fn forget_health(&self, workspace: i64, connection: Option<&str>) {
+        self.health
+            .lock()
+            .unwrap()
+            .retain(|(w, c), _| *w != workspace || connection.is_some_and(|k| k != c));
+    }
+
+    /// A space's connections as clients see them: each with the problem said about it.
+    fn with_health(
+        &self,
+        workspace: i64,
+        rows: Vec<qoop_store::SpaceConnection>,
+    ) -> Vec<crate::control::SpaceConnection> {
+        let held = self.health.lock().unwrap();
+        rows.into_iter()
+            .map(|c| {
+                let health = held
+                    .get(&(workspace, c.connection.clone()))
+                    .filter(|(_, seen)| seen.elapsed() < HEALTH_STALE)
+                    .map(|(note, _)| *note);
+                crate::control::SpaceConnection { health, ..c.into() }
+            })
+            .collect()
     }
 
     /// Put a terminal in another workspace. False when there is no such terminal.
@@ -2695,6 +2760,8 @@ async fn serve_client(
         w.capabilities
             .push(crate::control::SAME_VERSION_RESTART.into());
         w.capabilities.push(crate::control::SPACE_HOMES.into());
+        w.capabilities
+            .push(crate::control::SPACE_CONNECTIONS.into());
         w.capabilities.push(crate::control::QUIET_ROWS.into());
         if let Some(ids) = ADOPTED.get() {
             w.extra
@@ -4310,9 +4377,9 @@ fn dispatch(
         // A check of the directory a person named, and the store after it.
         ControlRequest::SetSpaceDir { .. } => Dispatch::Apart,
         // The process table, when the asker was not placed before, and the store.
-        ControlRequest::SetSpaceConnection { .. } | ControlRequest::McpScope { .. } => {
-            Dispatch::Apart
-        }
+        ControlRequest::SetSpaceConnection { .. }
+        | ControlRequest::McpScope { .. }
+        | ControlRequest::ConnectionHealth { .. } => Dispatch::Apart,
         // git and gh, for seconds at most, in a checkout an agent works in.
         ControlRequest::Changes { .. } => Dispatch::Apart,
         // The session index, and a stat of each directory listed: never on the read loop.
@@ -4852,7 +4919,8 @@ async fn handle_control(
                     link_reason: None,
                     goal: row.goal,
                     dir: row.dir,
-                    connections: row.connections.into_iter().map(Into::into).collect(),
+                    connections: terminals.with_health(row.id, row.connections),
+                    keeps_connections: true,
                 });
             }
             ControlResponse::Workspaces { id, workspaces }
@@ -5204,6 +5272,7 @@ async fn handle_control(
             connection,
             label,
             provider,
+            account,
             change,
             ..
         } => {
@@ -5213,6 +5282,7 @@ async fn handle_control(
                 label,
                 provider,
                 write: change == crate::control::ConnectionChange::Write,
+                account,
             };
             let keep = change != crate::control::ConnectionChange::Remove;
             Box::pin(set_space_connection(
@@ -5222,6 +5292,18 @@ async fn handle_control(
         }
         ControlRequest::McpScope { .. } => {
             Box::pin(mcp_scope(id, connections.pid_of(client), terminals, store)).await
+        }
+        ControlRequest::ConnectionHealth {
+            workspace,
+            connection,
+            health,
+            ..
+        } => {
+            let asker = connections.pid_of(client);
+            Box::pin(connection_health(
+                id, workspace, connection, health, asker, terminals, store,
+            ))
+            .await
         }
         ControlRequest::MoveWorkspace {
             workspace, before, ..
@@ -5402,6 +5484,9 @@ async fn handle_control(
                     books.asleep.lock().unwrap().retain(|_, w| *w != target);
                     books.awake.lock().unwrap().spaces.remove(&target);
                     books.skip.lock().unwrap().spaces.remove(&target);
+                    // What `qoop mcp` said about its connections too: a new space given this
+                    // id must not start with an old space's problems.
+                    terminals.forget_health(target, None);
                     // Its open items closed with it: off every board.
                     agents.tasks_changed();
                     ControlResponse::WorkspaceClosed {
@@ -7938,7 +8023,7 @@ async fn mcp_scope(
         Ok(rows) => ControlResponse::McpScope {
             id,
             workspace: Some(workspace),
-            connections: rows.into_iter().map(Into::into).collect(),
+            connections: terminals.with_health(workspace, rows),
         },
         Err(e) => ControlResponse::Failed {
             id,
@@ -7968,15 +8053,25 @@ async fn set_space_connection(
     };
     if !keep {
         return match store
-            .drop_space_connection(workspace, asked.connection)
+            .drop_space_connection(workspace, asked.connection.clone())
             .await
         {
-            Ok(_) => ControlResponse::Renamed { id: id.clone() },
+            // Its problem goes once it is gone, never before: a drop that failed keeps it.
+            Ok(_) => {
+                terminals.forget_health(workspace, Some(&asked.connection));
+                ControlResponse::Renamed { id: id.clone() }
+            }
             Err(e) => failed(format!("the connection was not taken from the space: {e}")),
         };
     }
     if let Some(fault) = crate::mcp_scope::fault(&asked.connection, &asked.label, &asked.provider) {
         return failed(fault);
+    }
+    // Shown in a settings row, so one line of text a person can read, not a page.
+    if asked.account.as_deref().is_some_and(|a| {
+        a.trim().is_empty() || a.chars().count() > 120 || a.chars().any(char::is_control)
+    }) {
+        return failed("an account is 1 to 120 characters on one line".to_string());
     }
     let held = match store.space_connections(workspace).await {
         Ok(held) => held,
@@ -7999,10 +8094,59 @@ async fn set_space_connection(
     {
         return failed(why);
     }
+    let new = had.is_none();
+    let connection = asked.connection.clone();
     match store.set_space_connection(workspace, asked).await {
         Ok(false) => failed(format!("there is no workspace {workspace}")),
-        Ok(true) => ControlResponse::Renamed { id: id.clone() },
+        Ok(true) => {
+            // A connection given anew starts with nothing said about it: a report that landed
+            // between its drop and this belongs to the one that was dropped.
+            if new {
+                terminals.forget_health(workspace, Some(&connection));
+            }
+            ControlResponse::Renamed { id: id.clone() }
+        }
         Err(e) => failed(format!("the connection was not saved: {e}")),
+    }
+}
+
+/// `ConnectionHealth`: keep what `qoop mcp` found about one of a space's connections. Only
+/// from a process placed in a tab of that space, or outside every tab (a person's shell, a
+/// test): an agent in one space must not mark another space's connection, and one that cannot
+/// be placed, or runs under OpenCode's shared service, is refused.
+async fn connection_health(
+    id: String,
+    workspace: i64,
+    connection: String,
+    health: crate::control::Health,
+    asker: Option<u32>,
+    terminals: &TerminalRegistry,
+    store: &crate::store::StoreHandle,
+) -> ControlResponse {
+    let failed = |reason: String| ControlResponse::Failed {
+        id: id.clone(),
+        reason,
+    };
+    let allowed = match terminals.place(asker, false).await {
+        Ok(found) if found.tab.is_none() => true,
+        Ok(found) => {
+            found
+                .space_tab()
+                .and_then(|tab| terminals.workspace_of(tab))
+                == Some(workspace)
+        }
+        Err(e) => return failed(e),
+    };
+    if !allowed {
+        return failed("a connection's health is said only from its own space".to_string());
+    }
+    match store.space_connections(workspace).await {
+        Ok(held) if held.iter().any(|c| c.connection == connection) => {
+            terminals.set_health(workspace, connection, health);
+            ControlResponse::Renamed { id: id.clone() }
+        }
+        Ok(_) => failed(format!("space {workspace} does not get that connection")),
+        Err(e) => failed(format!("the space's connections could not be read: {e}")),
     }
 }
 
@@ -16161,5 +16305,60 @@ mod index_split_tests {
             vec![two(1, 2)],
             "unmarked: cut to what lives, as before"
         );
+    }
+}
+
+#[cfg(test)]
+mod health_tests {
+    use super::{HEALTH_STALE, TerminalRegistry};
+    use crate::control::{Health, HealthNote};
+
+    fn conn(id: &str) -> qoop_store::SpaceConnection {
+        qoop_store::SpaceConnection {
+            connection: id.into(),
+            label: "gh".into(),
+            provider: "github".into(),
+            write: false,
+            account: None,
+        }
+    }
+
+    /// A problem nobody said again for half an hour is not shown: no `qoop mcp` runs that
+    /// would know. One said again a moment ago is.
+    #[test]
+    fn a_problem_nobody_repeats_goes_stale() {
+        let t = TerminalRegistry::default();
+        t.set_health(1, "c1".into(), Health::Unreachable);
+        assert!(t.with_health(1, vec![conn("c1")])[0].health.is_some());
+        let long_ago = std::time::Instant::now()
+            .checked_sub(HEALTH_STALE + std::time::Duration::from_secs(1))
+            .expect("half an hour ago");
+        if let Some((_, seen)) = t.health.lock().unwrap().get_mut(&(1, "c1".to_string())) {
+            *seen = long_ago;
+        }
+        assert_eq!(t.with_health(1, vec![conn("c1")])[0].health, None);
+        t.set_health(1, "c1".into(), Health::Unreachable);
+        assert!(matches!(
+            t.with_health(1, vec![conn("c1")])[0].health,
+            Some(HealthNote {
+                state: Health::Unreachable,
+                ..
+            })
+        ));
+    }
+
+    /// What was said about a space goes with it, and only with it.
+    #[test]
+    fn a_spaces_problems_go_with_the_space() {
+        let t = TerminalRegistry::default();
+        t.set_health(1, "c1".into(), Health::Expired);
+        t.set_health(1, "c2".into(), Health::Expired);
+        t.set_health(2, "c1".into(), Health::Expired);
+        t.forget_health(1, Some("c2"));
+        assert!(t.with_health(1, vec![conn("c1")])[0].health.is_some());
+        assert!(t.with_health(1, vec![conn("c2")])[0].health.is_none());
+        t.forget_health(1, None);
+        assert!(t.with_health(1, vec![conn("c1")])[0].health.is_none());
+        assert!(t.with_health(2, vec![conn("c1")])[0].health.is_some());
     }
 }

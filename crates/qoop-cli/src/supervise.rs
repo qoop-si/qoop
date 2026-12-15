@@ -2578,6 +2578,7 @@ mod tests {
         let spaces = vec![
             WorkspaceRow {
                 connections: Vec::new(),
+                keeps_connections: false,
                 dir: None,
                 keep_awake: false,
                 qass_skip: false,
@@ -2594,6 +2595,7 @@ mod tests {
             },
             WorkspaceRow {
                 connections: Vec::new(),
+                keeps_connections: false,
                 dir: None,
                 keep_awake: false,
                 qass_skip: false,
@@ -2615,6 +2617,7 @@ mod tests {
         assert!(pick_space(&spaces, "7").is_err());
         let named = vec![WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -2652,6 +2655,7 @@ mod tests {
         };
         let space = |id, sleeping| WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,

@@ -397,6 +397,7 @@ impl Link {
         }
         vec![WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -1127,6 +1128,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 connection,
                 label,
                 provider,
+                account,
                 change,
             } => {
                 let (link, workspace) = workspace_in(workspace);
@@ -1138,7 +1140,27 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                         connection,
                         label,
                         provider,
+                        account,
                         change,
+                    },
+                )
+                .await
+            }
+            // Said by `qoop mcp` on the space's own machine; routed there like the rest.
+            R::ConnectionHealth {
+                id,
+                workspace,
+                connection,
+                health,
+            } => {
+                let (link, workspace) = workspace_in(workspace);
+                self.send_one(
+                    link,
+                    R::ConnectionHealth {
+                        id,
+                        workspace,
+                        connection,
+                        health,
                     },
                 )
                 .await
@@ -3155,6 +3177,7 @@ mod tests {
         };
         let space = |sleeping: &[u32]| WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -4349,6 +4372,7 @@ mod tests {
         let (mut mux, mut home_rx, mut remote_rx, _events) = two_links();
         let row = |id: i64, name: &str| WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -4433,6 +4457,7 @@ mod tests {
         mux.order_file = Some(file.clone());
         let row = |id: i64, name: &str| WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -4530,6 +4555,7 @@ mod tests {
         let (mut mux, _home_rx, mut remote_rx, _events) = two_links();
         let row = |id: i64, name: &str| WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -4776,6 +4802,7 @@ mod tests {
         };
         let row = WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -4828,6 +4855,7 @@ mod tests {
     fn a_remote_hides_its_empty_default_but_nothing_a_person_made() {
         let row = |n: i64, terminals: usize| WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -5265,6 +5293,7 @@ mod tests {
         };
         let space = |id: i64, name: &str| WorkspaceRow {
             connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,

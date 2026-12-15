@@ -425,7 +425,8 @@ per thing that does not hold, and nothing when all hold. It never acts.
   T1  an agent on this machine has no qoop MCP entry, so its space's connections never reach
       it (an agent whose hooks you removed is left out); read with this shell's environment,
       while the daemon adds the entry with the one it started with
-  T2  OpenCode runs as a shared service, whose sessions get no qoop tools
+  T2  OpenCode runs as a shared service, whose sessions get no qoop tools: run it in a qoop
+      tab as `opencode --standalone`
 
   --json        the findings as JSON: [{\"id\", \"line\"}], skipped checks under \"skipped\"
   --new <file>  only findings not in the file (and the exit code counts only those); the
@@ -475,7 +476,8 @@ fn tools(states: &[(&str, crate::mcp_entry::State)], shared: bool) -> Vec<Findin
         found.push(Finding {
             id: "T2:opencode".into(),
             line: "T2 opencode runs as a shared service (`opencode serve --service`): its \
-                   sessions belong to no one space and get no qoop tools; start it in a qoop tab"
+                   sessions belong to no one space and get no qoop tools; run it in a qoop tab as \
+                   `opencode --standalone`"
                 .into(),
         });
     }
