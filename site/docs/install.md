@@ -48,6 +48,8 @@ to add to it.
   `Bash(qoop task new:*)`), so Claude does not ask before each one. They are left out when a rule
   you have, such as `Bash(qoop:*)`, already covers them. Codex runs its hook only once you trust
   it, and its sandbox needs one setting for qoop commands: see [Hooks and skills](#hooks).
+  Not in a release yet: the qoop app also adds an MCP server named `qoop` to Claude Code, Codex,
+  Gemini CLI and OpenCode, for the connections a space is given (same page).
 - **The skill** (`qoop skills install`): a `SKILL.md` in each agent's own skills folder (for
   Claude Code, `~/.claude/skills/qoop`), and qass's own folder, which `qoop paths` lists as
   `qass-data`. Where Gemini CLI is set up, that folder is added to the folders Gemini trusts.
