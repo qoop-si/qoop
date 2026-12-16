@@ -88,6 +88,17 @@
 #   held as any line. Past its limit the hold is spent: a job that never ends (a dev server)
 #   holds none of the agent's later stops, until none run. Said, never stopped.
 #   The lines said at once above are never held so.
+# - Stale waits, looked for every QASS_STALE_EVERY seconds (600) in each agent at rest, by its brief
+#   (`qoop qass brief <n> --json`, a remote's through on.sh; a person at the tab: next look):
+#   - `bgold->idle ... bgold:26h pids:<pid>,<pid>`: background shells older than QASS_SHELL_OLD
+#     seconds (3600). A wait loop (`until`/`while <condition>` with a sleep, the brief's `waits`)
+#     is said again once it is twice as old as when it was said last (1, 2, 4, 8 h...): what it
+#     waits for may never come. Any other shell (a dev server, a log follower) is said once.
+#     Marks: `stale-said`, "<agent> <pid> <age said>".
+#   - `asks->idle ... asks:45m`: idle QASS_ASK_AFTER seconds (1800) on a stop whose last turn asked
+#     the owner something (the brief's `asks_him`, the daemon's verdict), with no card open for
+#     it, no claim, not waiting-human. Once per stop (`stale-asked`).
+#   Both at once read `asks->idle ... asks:45m bgold:26h pids:...`. Said at once, as a block.
 # - A remote whose daemon left with no agent on it, and lines that went stale, go to
 #   quiet.log instead. Held lines and marks outlive a restart of this script.
 # - Routine, silent unless the file `routine` in qass's folder holds `say` (the owner's word:
@@ -121,6 +132,9 @@ linkdown="${QASS_LINKDOWN:-60}"
 vcheck="${QASS_REMOTE_VERSION_EVERY:-60}"
 rhold="${QASS_ROUTINE_HOLD:-1800}"
 bglimit="${QASS_BG_LIMIT:-300}"
+stale_every="${QASS_STALE_EVERY:-600}"
+shell_old="${QASS_SHELL_OLD:-3600}"
+ask_after="${QASS_ASK_AFTER:-1800}"
 # A Monitor is killed at 30 minutes and its one notice of that can be lost (2026-10-12: it came
 # in the second an event did, and nothing watched for an hour). So this ends first, by itself.
 watch_for="${QASS_WATCH_FOR:-1740}"
@@ -221,6 +235,39 @@ bgcheck="$defs"'
   elif $spent then "keep"
   elif $late then "late " + line($r; $from)
   else "keep" end'
+
+# $b is a row array; one line per agent at rest the stale look reads (see the top of this file):
+# "<t> <gen> <stop> <state> <idle seconds, 0 when too short to ask about> <1 with shells, else 0>".
+stale_rows="$defs"'
+($b | rows)[] | select(.state == "idle" or .state == "done")
+| ((.stop // "") != "" and (.last_active_at_unix | type) == "number"
+   and $now - .last_active_at_unix >= $after and .task.claimed? != true
+   and (.task.stage? // "") != "waiting-human") as $ask
+| (((.background // 0) - (.subagents // 0)) > 0) as $shells
+| select($ask or $shells)
+| "\(.terminal) \(.generation) \(.stop // "-" | clean) \(.state)"
+  + " \(if $ask then $now - .last_active_at_unix else 0 end) \(if $shells then 1 else 0 end)"'
+
+# A brief's verdict for the stale look, against the marks $said: "here" with a person at the tab,
+# else "go <asks_him> <due shells as pid:age,...|->". A shell is due past $old seconds when it was
+# never said, or is younger than when it was said (its pid was used again), or is a wait loop
+# twice as old as then.
+stale_due='
+select(type == "object")
+| if .person_known == true and (.person_until // 0) > $now then "here" else
+  ($said | split("\n") | map(split(" ") | select(length == 3 and .[0] == $who))
+   | map({key: .[1], value: (.[2] | tonumber)}) | from_entries) as $was
+  | [(.shells // [])[] | select((.age | type) == "number" and .age >= $old)
+     | ($was[.pid | tostring] // null) as $w
+     | select($w == null or .age < $w or (.waits == true and .age >= 2 * $w))
+     | "\(.pid):\(.age)"] as $due
+  | "go \(.asks_him == true) \(if $due == [] then "-" else ($due | join(",")) end)" end'
+
+# $b is a row array; the line of terminal $t when it still rests on generation $g and stop $stop.
+stale_line="$defs"'
+($b | rows)[$t] // empty
+| select(.generation == $g and (.stop // "-" | clean) == $stop and (.state == "idle" or .state == "done"))
+| line(.; $from)'
 
 # Whether a row array $a holds an agent: a machine that goes away with none says nothing.
 has_agents="$defs"'($a | rows | length) > 0'
@@ -1003,6 +1050,104 @@ bg_class() { # line
     if parse_line "$1" && work_rest; then rest_class "$1"; else echo short; fi
 }
 
+# Seconds as a line says them: minutes under two hours, else hours.
+age_words() { if [ "$1" -lt 7200 ]; then echo "$(($1 / 60))m"; else echo "$(($1 / 3600))h"; fi; }
+
+# The stale look (see the top of this file): every agent at rest with shells in the background, or
+# idle long enough on a stop not yet looked at, gets its brief, all at once; what is due is said in
+# one block. A brief that failed marks nothing, so the next look asks again.
+stale() {
+    local now live tmp label snap t g stop state idle sh who i=0 j v asks due p lines="" l tags pids age from
+    local -a c_pid c_who c_label c_t c_g c_stop c_idle
+    ! watch_off || return 0
+    now="$(date +%s)"
+    # The agents with a card open (`T52`, `ubox/T2`); none known when the list cannot be read.
+    live="$(qoop ask ls --json 2>/dev/null | jq -r '" " + ([.live[]?.agent // empty] | join(" ")) + " "' 2>/dev/null)" ||
+        live=""
+    touch "$dir/stale-said" "$dir/stale-asked"
+    tmp="$(mktemp -d "$dir/.facts.XXXXXX")" || return 0
+    for label in "" $(qoop remote ls 2>/dev/null | awk '$1 ~ /^[A-Za-z0-9_-]+$/ { print $1 }'); do
+        [ ! -e "$(gone_file "$label")" ] || continue
+        [ -z "$label" ] || [ ! -e "$dir/down-$label" ] || continue
+        snap="$(cat "$(snapshot_file "$label")" 2>/dev/null)" || continue
+        while read -r t g stop state idle sh; do
+            [ -n "${t:-}" ] || continue
+            who="${label:+$label/}T$t"
+            if [ "$idle" -gt 0 ]; then
+                case "$live" in "" | *" $who "*) idle=0 ;; esac
+                ! grep -qxF "$who $stop" "$dir/stale-asked" || idle=0
+            fi
+            [ "$idle" -gt 0 ] || [ "$sh" = 1 ] || continue
+            # ponytail: 20 briefs a look, in row order, this Mac first; an agent past the 20th is not
+            # looked at while 20 before it keep shells. A rotating start if a fleet gets that big.
+            [ "$i" -lt 20 ] || break 2
+            if [ -z "$label" ]; then
+                perl -e 'alarm 10; exec @ARGV' qoop qass brief "$t" --json < /dev/null > "$tmp/$i" 2>/dev/null &
+            else
+                QASS_REMOTE_LIMIT=15 "$here/on.sh" "$label" qass brief "$t" --json < /dev/null > "$tmp/$i" 2>/dev/null &
+            fi
+            c_pid[i]=$! c_who[i]="$who" c_label[i]="$label" c_t[i]="$t" c_g[i]="$g" c_stop[i]="$stop" c_idle[i]="$idle"
+            i=$((i + 1))
+        done <<< "$(jq -rn --argjson b "$snap" --argjson self "$self" --argjson skip "$(skips_of "$snap")" \
+            --arg at "$(at_of "$label")" --argjson now "$now" --argjson after "$ask_after" "$stale_rows" 2>/dev/null)"
+    done
+    j=0
+    while [ "$j" -lt "$i" ]; do
+        v="" asks="" due=""
+        if wait "${c_pid[j]}" 2>/dev/null; then
+            read -r v asks due <<< "$(jq -r --argjson now "$now" --argjson old "$shell_old" --arg who "${c_who[j]}" \
+                --arg said "$(cat "$dir/stale-said")" "$stale_due" "$tmp/$j" 2>/dev/null || true)"
+        fi
+        if [ "$v" = go ]; then
+            [ "${c_idle[j]}" -gt 0 ] || asks=false
+            tags="" pids="" age=0
+            if [ "$due" != - ]; then
+                for p in ${due//,/ }; do
+                    pids="${pids:+$pids,}${p%%:*}"
+                    [ "${p#*:}" -le "$age" ] || age="${p#*:}"
+                done
+                tags="bgold:$(age_words "$age") pids:$pids"
+            fi
+            from=bgold
+            if [ "$asks" = true ]; then from=asks; tags="asks:$(age_words "${c_idle[j]}")${tags:+ $tags}"; fi
+            if [ -n "$tags" ]; then
+                snap="$(cat "$(snapshot_file "${c_label[j]}")" 2>/dev/null || echo '[]')"
+                l="$(jq -rn --argjson b "$snap" --argjson self "$self" --argjson skip "$(skips_of "$snap")" \
+                    --arg at "$(at_of "${c_label[j]}")" --arg t "${c_t[j]}" --argjson g "${c_g[j]}" \
+                    --arg stop "${c_stop[j]}" --arg from "$from" "$stale_line" 2>/dev/null || true)"
+                if [ -n "$l" ]; then
+                    lines="$lines$(tag_line "$l" "$tags")"$'\n'
+                    stale_mark "${c_who[j]}" "$due"
+                else
+                    note "stale: moved on" "${c_who[j]} $tags"
+                fi
+            fi
+            # Its stop was looked at, said or not (an agent that moved on has a new stop).
+            [ "${c_idle[j]}" -eq 0 ] || echo "${c_who[j]} ${c_stop[j]}" >> "$dir/stale-asked"
+        elif [ "$v" = here ]; then
+            note "stale: person here" "${c_who[j]}"
+        fi
+        j=$((j + 1))
+    done
+    rm -rf "${tmp:?}"
+    for l in stale-said stale-asked; do
+        tail -n 500 "$dir/$l" > "$dir/$l.tmp" && mv "$dir/$l.tmp" "$dir/$l"
+    done
+    # ponytail: a person who came to the tab since the brief holds the line (`person`), and its
+    # tags go when it is said later (`recheck` builds the line from the row); the race is seconds.
+    [ -z "$lines" ] || settle_locked flush "${lines%?}"
+}
+
+# Notes the shells of agent $1 said now ($2: "pid:age,..." or "-") in `stale-said`, one per pid.
+stale_mark() { # agent due
+    local p
+    [ "$2" != - ] || return 0
+    for p in ${2//,/ }; do
+        { grep -v "^$1 ${p%%:*} " "$dir/stale-said" || true; echo "$1 ${p%%:*} ${p#*:}"; } > "$dir/stale-said.tmp"
+        mv "$dir/stale-said.tmp" "$dir/stale-said"
+    done
+}
+
 # A Claude agent of this Mac that stopped on its usage limit (its screen shows the limit and the
 # live "continuing automatically" countdown), named when cswap is there to switch the account:
 # the line comes out as ->limited with the reset time on its screen, and
@@ -1419,6 +1564,7 @@ fi
 (
     # Asked to stop, it takes its sleep with it: that sleep holds the output open.
     trap 'kill "$nap" 2>/dev/null; exit 0' TERM
+    stale_at="$started"
     while :; do
         sleep 10 &
         nap=$!
@@ -1447,6 +1593,10 @@ fi
             settle_locked bg_check
             settle_locked flush ""
             settle_locked ride_expire
+            if [ $(($(date +%s) - stale_at)) -ge "$stale_every" ]; then
+                stale_at="$(date +%s)"
+                stale || true
+            fi
             for f in "$dir"/down-*; do
                 [ -e "$f" ] || continue
                 case "$f" in *.said) continue ;; esac
