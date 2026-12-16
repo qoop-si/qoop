@@ -1089,6 +1089,24 @@ async fn size_settles(client: &mut qoop_testkit::TestClient, want: &str) -> bool
     false
 }
 
+/// The last screen a client saw of its terminal, for a failure to show what the child
+/// reported instead (another size, or nothing at all).
+fn last_screen(client: &qoop_testkit::TestClient) -> String {
+    let stream = client.default_stream();
+    client.screen(stream).map_or_else(
+        || format!("no screen for terminal {stream}"),
+        |s| {
+            let lines: Vec<&str> = s
+                .lines
+                .iter()
+                .map(|l| l.trim_end())
+                .filter(|l| !l.is_empty())
+                .collect();
+            format!("{}x{} screen:\n{}", s.cols, s.rows, lines.join("\n"))
+        },
+    )
+}
+
 /// The size owner releasing ownership must not depend on how its connection ended.
 ///
 /// The cleanup used to sit after the read loop and be reachable only by the `break` paths,
@@ -1124,7 +1142,8 @@ async fn an_owner_that_ends_on_an_error_still_releases_ownership() {
     let mut witness = d.attach("witness").await;
     assert!(
         size_settles(&mut witness, "40 120").await,
-        "the owner's resize never reached the child, so this proves nothing"
+        "the owner's resize never reached the child, so this proves nothing; {}",
+        last_screen(&witness)
     );
 
     // A frame with a reserved flag bit set. The decoder refuses it, which is correct, and
@@ -1143,7 +1162,8 @@ async fn an_owner_that_ends_on_an_error_still_releases_ownership() {
     assert!(
         size_settles(&mut witness, "30 90").await,
         "ownership was stranded by a connection that ended on an error, so no later client \
-         can ever resize this terminal"
+         can ever resize this terminal; {}",
+        last_screen(&witness)
     );
 }
 
