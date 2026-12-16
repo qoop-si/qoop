@@ -6556,7 +6556,9 @@ mod tests {
             "Slack, qoop.slack.com",
             "\u{25cf} unreachable",
             "[write]",
-            "sign in again on the phone",
+            // The expired note wraps on a narrow box; its first words and its end both show.
+            "sign in again",
+            "qoop.si/connect",
             "qoop connect use <label> --space web",
         ];
         for (cols, lines, collapsed) in [(80u16, 30u16, false), (70, 30, true)] {
