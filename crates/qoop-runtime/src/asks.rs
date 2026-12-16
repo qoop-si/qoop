@@ -469,8 +469,130 @@ fn asks_by_mark(line: &str) -> bool {
     )
 }
 
+/// The nouns for his answer an agent names when it waits on him, with his possessive ending
+/// ("onayını": your approval). ASCII spellings too.
+const HIS_WORD: &[&str] = &[
+    "onayını",
+    "onayini",
+    "onayınızı",
+    "cevabını",
+    "cevabini",
+    "cevabınızı",
+    "yanıtını",
+    "yanitini",
+    "kararını",
+    "kararini",
+    "seçimini",
+    "secimini",
+    "iznini",
+];
+
+/// The Turkish words for waiting: "bekliyorum", "bekliyor", not "beklemiyorum" or "beklerken".
+const WAITS: &[&str] = &["bekliyorum", "bekliyor"];
+
+/// Turkish for "I need your approval", with no noun in front of it to read.
+const NEEDS_HIM: &[&str] = &["onayın lazım", "onayın gerekiyor", "onayına ihtiyacım var"];
+
+/// The English words for waiting on him ("waiting for your approval") and, after them, what the
+/// wait is for.
+const WAIT_ON: &[&str] = &[
+    "waiting for your",
+    "waiting on your",
+    "awaiting your",
+    "need your",
+    "needs your",
+];
+const WAIT_FOR: &[&str] = &[
+    "approval",
+    "answer",
+    "decision",
+    "word",
+    "ok",
+    "go",
+    "go-ahead",
+    "reply",
+    "permission",
+    "confirmation",
+    "pick",
+    "choice",
+];
+
+/// A sentence without its parenthesised parts, nested ones too: "Ek eval için (~$0,55) onayını
+/// bekliyorum" reads as "Ek eval için  onayını bekliyorum".
+fn without_parens(text: &str) -> String {
+    let mut depth = 0usize;
+    text.chars()
+        .filter(|&c| match c {
+            '(' => {
+                depth += 1;
+                false
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                false
+            }
+            _ => depth == 0,
+        })
+        .collect()
+}
+
+/// Whether a lowercase sentence waits for his answer in Turkish: one of [`HIS_WORD`] then one of
+/// [`WAITS`], or [`NEEDS_HIM`]. The noun counts only when it starts the sentence or follows
+/// "senin", "sizin" or "için": a word of any other kind before it (a genitive "reviewer'ının",
+/// a noun "Review kararını") makes the wait one on someone else.
+fn waits_in_turkish(lower: &str) -> bool {
+    if has_words(lower, NEEDS_HIM) {
+        return true;
+    }
+    let words: Vec<&str> = lower
+        .split_whitespace()
+        .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.iter().enumerate().any(|(at, word)| {
+        HIS_WORD.contains(word)
+            && (at == 0 || matches!(words[at - 1], "senin" | "sizin" | "için"))
+            && words.get(at + 1).is_some_and(|w| WAITS.contains(w))
+    })
+}
+
+/// Whether a lowercase sentence waits for his answer in English: one of [`WAIT_ON`] and right
+/// after it one of [`WAIT_FOR`], unless the sentence says the wait is not on him.
+fn waits_in_english(lower: &str) -> bool {
+    if has_words(lower, &["not", "nothing", "no longer"]) || lower.contains("n't") {
+        return false;
+    }
+    let padded = format!(" {lower} ");
+    WAIT_ON.iter().any(|on| {
+        let on = format!(" {on} ");
+        padded.match_indices(&on).any(|(at, _)| {
+            padded[at + on.len()..]
+                .split_whitespace()
+                .next()
+                .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()))
+                .is_some_and(|w| WAIT_FOR.contains(&w))
+        })
+    })
+}
+
+/// Whether a sentence of the paragraph says the agent waits for HIS word ("senin onayını
+/// bekliyorum", "waiting for your approval"): it asks him with no "?" and no offer, and a turn
+/// that ends so is a question left to him. Read per sentence ([`waits_in_turkish`],
+/// [`waits_in_english`]), narrow on purpose since a wrong one files a card in his inbox, and
+/// never for a sentence that leaves it to later ([`LATER`], [`TOMORROW`]).
+fn waits_on_him(line: &str) -> bool {
+    sentences(line).into_iter().any(|sentence| {
+        let lower = sentence.to_lowercase().replace("i\u{307}", "i");
+        !has_words(&lower, LATER) && !has_words(&lower, TOMORROW) && {
+            let lower = without_parens(&lower);
+            waits_in_turkish(&lower) || waits_in_english(&lower)
+        }
+    })
+}
+
 /// Whether the end of a turn waits on the owner: its last paragraph asks him something, by its
-/// mark ([`asks_by_mark`]) or by an offer ([`offers`]), and none of the agent's sub-agents still
+/// mark ([`asks_by_mark`]), by an offer ([`offers`]) or by saying it waits for his word
+/// ([`waits_on_him`]), and none of the agent's sub-agents still
 /// runs. The one rule the daemon reads a turn's end by. One that ends with its sub-agents at
 /// work is woken by them, so a question there was put to them (a reviewer it briefed), not to
 /// him; a question for him is still there at the turn that ends once they are done. Shells do
@@ -498,17 +620,24 @@ pub(crate) fn turn_asks_him(
         has_words(&lower, LATER) || has_words(&lower, TOMORROW)
     };
     subagents_running == 0
-        && (asks_by_mark(text) || offers(text) || (offers(label) && !later(text)))
+        && (asks_by_mark(text)
+            || offers(text)
+            || waits_on_him(text)
+            || (offers(label) && !later(text)))
 }
 
 /// Whether a prompt is one nobody typed: the harness's notice that the agent's own background
-/// work ended, or another agent's message. Neither answers a question the agent left him, nor
-/// does qass's `While E7 waits on the owner: ...`, which sets it to the work the question does
-/// not hold up and keeps the question open for his answer.
+/// work ended, or another agent's message, or the one it types for an agent team's teammate
+/// (`Another Claude session sent a message:` and its `<teammate-message ..>` block). None of
+/// these answers a question the agent left him, nor does qass's `While E7 waits on the owner:
+/// ...`, which sets it to the work the question does not hold up and keeps the question open for
+/// his answer.
 pub(crate) fn not_his(prompt: &str) -> bool {
     let prompt = untagged(prompt.trim_start()).trim_start();
     prompt.starts_with("<task-notification")
         || prompt.starts_with("<agent-message")
+        || prompt.starts_with("Another Claude session sent a message")
+        || prompt.starts_with("<teammate-message")
         || card_after(prompt, "While ").is_some_and(|card| {
             prompt["While ".len() + card.len()..].starts_with(" waits on the owner")
         })
@@ -3432,6 +3561,64 @@ mod tests {
         assert!(!not_his("While E7 runs, look at the logs."));
         assert!(!not_his("The owner answered E7: \"B\"."));
         assert!(not_his("<task-notification>done</task-notification>"));
+        // What the harness types for an agent team's teammate is not him either.
+        let teammate = "Another Claude session sent a message:\n<teammate-message teammate_id=\"eval-subset\" color=\"red\">\nbody\n</teammate-message>";
+        assert!(not_his(teammate));
+        assert!(not_his(
+            "<teammate-message teammate_id=\"e3\">x</teammate-message>"
+        ));
+        assert!(not_his(&format!("[from qass, tab 3] {teammate}")));
+        assert!(!his_own(teammate));
+        assert!(!not_his("Another Claude session is slow, look at it."));
+    }
+
+    /// Terminal 1243, 2026-12-15: three turn ends said they wait for his money approval and made
+    /// no card; they fail on the code before `waits_on_him`.
+    #[test]
+    fn a_turn_end_that_waits_for_his_word_asks_him() {
+        let asks = |line: &str| turn_asks_him(Some(line), None, 0);
+        let real = [
+            "Ek koşu hazır, senin onayını bekliyor (~$0,55, toplam ~$2,15).",
+            "Kod son haliyle hazır. Ek eval için (~$0,55, toplam ~$2,15) onayını bekliyorum. Onay gelirse ek koşu `bb14ef12` + sürüm değişikliği üzerinde yapılacak.",
+            "Sürüm ajanının bu mesajı, az önceki raporunun Türkçe tekrarı; yeni bilgi yok. Kod `bb14ef12` üzerinde son haliyle hazır; ek eval (~$0,55, toplam ~$2,15) için onayını bekliyorum.",
+        ];
+        for line in real {
+            assert!(asks(line), "{line}");
+            let said = format!("Önceki paragraf, onaysız.\n\n{line}");
+            assert!(turn_asks_him(Some(line), Some(&said), 0), "{line}");
+            assert!(!turn_asks_him(Some(line), Some(&said), 1), "{line}");
+        }
+        for line in [
+            "Onayını bekliyorum.",
+            "Merge için onayini bekliyorum.",
+            "Merge için onayın lazım.",
+            "Silmeden önce onayına ihtiyacım var.",
+            "Deploy is ready; waiting for your approval.",
+            "I need your go-ahead to run the migration.",
+        ] {
+            assert!(asks(line), "{line}");
+        }
+        for not in [
+            "Senkron reviewer'ının son onayını bekliyorum.",
+            "Q1932'nin cevabını bekliyorum, telefona dokunmuyorum.",
+            "Review kararını bekliyorum.",
+            "Q1773'teki onayını bekliyorum.",
+            "Tab 3'ün yanıtını bekliyorum.",
+            "Nothing is waiting on you right now.",
+            "The pass takes about 30 to 60 minutes. Nothing is waiting on you right now.",
+            "Senden yeni bir karar beklemiyorum.",
+            "Onayını beklerken testleri koşturuyorum.",
+            "Yarın onayını bekliyorum.",
+            "Arayüz reviewer'ının cevabı bekleniyor.",
+            "I am not waiting for your approval.",
+            "Waiting for your approval is no longer needed.",
+            "Waiting on your reviewer's pick, nothing for you.",
+            "We don't need your approval for this.",
+            "Waiting for your approval tomorrow.",
+            "Onayını aldım, merge CI'ı bekliyor.",
+        ] {
+            assert!(!turn_asks_him(Some(not), None, 0), "{not}");
+        }
     }
 
     #[test]

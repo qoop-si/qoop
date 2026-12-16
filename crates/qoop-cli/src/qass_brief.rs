@@ -87,11 +87,163 @@ struct Facts {
     /// Until when a person is at the tab, from the daemon's live input (`PersonAt`):
     /// `Some(None)` when nobody is, `None` when that is unknown (no answer, an old daemon).
     person: Option<Option<i64>>,
+    /// Whether its last turn ended asking him, by the daemon's verdict; `None` when unknown.
+    asks_him: Option<bool>,
+    /// Its background shells, oldest first.
+    shells: Vec<Shell>,
     now: i64,
     /// Seconds east of UTC, for a clock time he reads.
     offset: i64,
     /// qass's notes on the agent's space: their file, and its text when it exists.
     notes: Option<(PathBuf, Option<String>)>,
+}
+
+/// One background shell of an agent (a Bash or Monitor tool command still running).
+#[derive(Clone, Debug, PartialEq)]
+struct Shell {
+    pid: u32,
+    /// Seconds it has run.
+    age: i64,
+    /// A loop that waits on a condition that may never come true.
+    waits: bool,
+    command: String,
+}
+
+/// `[[dd-]hh:]mm:ss` (`ps -o etime`) in seconds.
+fn etime_secs(etime: &str) -> Option<i64> {
+    let (days, clock) = etime.split_once('-').unwrap_or(("0", etime));
+    let parts: Vec<&str> = clock.split(':').collect();
+    if !(2..=3).contains(&parts.len()) {
+        return None;
+    }
+    let clock_secs = parts
+        .into_iter()
+        .try_fold(0, |acc, p| Some(acc * 60 + p.parse::<i64>().ok()?))?;
+    Some(days.parse::<i64>().ok()? * 86_400 + clock_secs)
+}
+
+/// The first whitespace-separated word of `s` and what follows it.
+fn word(s: &str) -> Option<(&str, &str)> {
+    let (w, rest) = s.trim_start().split_once(char::is_whitespace)?;
+    Some((w, rest.trim_start()))
+}
+
+/// One `ps -o pid=,ppid=,pgid=,etime=,args=` line: pid, parent, group, seconds run, arguments.
+fn parse_ps(line: &str) -> Option<(u32, u32, u32, i64, &str)> {
+    let (pid, rest) = word(line)?;
+    let (ppid, rest) = word(rest)?;
+    let (pgid, rest) = word(rest)?;
+    let (etime, args) = word(rest)?;
+    Some((
+        pid.parse().ok()?,
+        ppid.parse().ok()?,
+        pgid.parse().ok()?,
+        etime_secs(etime)?,
+        args,
+    ))
+}
+
+/// The user's own command of a Claude Code shell: the text inside `eval '...'`, its quotes
+/// and line breaks as typed; else the arguments. At most 160 characters.
+fn shell_command(args: &str) -> String {
+    let inner = args
+        .split_once("eval '")
+        .and_then(|(_, rest)| rest.rfind("' < /dev/null").map(|end| &rest[..end]));
+    let text = inner.map_or_else(
+        || args.to_string(),
+        |c| c.replace("'\"'\"'", "'").replace("\\012", " "),
+    );
+    // A token in the command never reaches qass, as in every label; nor a control character.
+    let text: String = qoop_parsed::redact(&text)
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    cut(&text, 160)
+}
+
+/// Whether `command` is a loop that waits on a condition that may never come true: an `until`
+/// or `while` in command position whose condition is not `true`, `:`, `read` or `sleep`, with
+/// a `sleep` in the command.
+// ponytail: splits on shell separators and ignores quoting; a `;` inside a quoted string can
+// hide or invent a loop. A real shell parser if the watcher needs it.
+fn waits_on_condition(command: &str) -> bool {
+    let sleeps = command
+        .split(|c: char| !c.is_alphanumeric() && c != '-' && c != '_')
+        .any(|w| w == "sleep");
+    sleeps
+        && command
+            .split(|c: char| ";|&(){}\n".contains(c))
+            .any(|segment| {
+                let mut s = segment.trim();
+                for lead in ["do ", "then ", "else "] {
+                    s = s.strip_prefix(lead).unwrap_or(s).trim_start();
+                }
+                // Assignments before the keyword's condition (`while IFS= read`) are not it.
+                let Some((keyword, rest)) = word(s) else {
+                    return false;
+                };
+                let mut rest = rest;
+                while let Some((_, after)) = word(rest).filter(|(w, _)| w.contains('=')) {
+                    rest = after;
+                }
+                let rest = rest.strip_prefix('!').unwrap_or(rest).trim_start();
+                let condition = rest.split_whitespace().next().unwrap_or("");
+                matches!(keyword, "until" | "while")
+                    && !matches!(condition, "" | "true" | ":" | "read" | "sleep")
+            })
+}
+
+/// The shells of the agent whose terminal's foreground group is `pgid`, in a
+/// `ps -A -ww -o pid=,ppid=,pgid=,etime=,args=` table, oldest first: the children of a process
+/// in that group (Claude Code, or a wrapper that started it) that Claude Code started through a
+/// shell snapshot. MCP servers, `caffeinate` and the git wrappers are children too, and are not
+/// shells.
+fn shells_of(table: &str, pgid: u32) -> Vec<Shell> {
+    let rows: Vec<_> = table.lines().filter_map(parse_ps).collect();
+    let group: std::collections::HashSet<u32> =
+        rows.iter().filter(|r| r.2 == pgid).map(|r| r.0).collect();
+    let mut shells: Vec<Shell> = rows
+        .into_iter()
+        .filter(|(_, ppid, _, _, args)| {
+            group.contains(ppid) && args.contains("shell-snapshots/snapshot-")
+        })
+        .map(|(pid, _, _, age, args)| {
+            let command = shell_command(args);
+            Shell {
+                pid,
+                age,
+                waits: waits_on_condition(&command),
+                command,
+            }
+        })
+        .collect();
+    shells.sort_by_key(|s| std::cmp::Reverse(s.age));
+    shells
+}
+
+/// How long a shell has run, as the brief says it: `26h` past two hours, else `75 min`.
+fn shell_age(secs: i64) -> String {
+    if secs >= 7_200 {
+        format!("{}h", secs / 3_600)
+    } else {
+        format!("{} min", secs / 60)
+    }
+}
+
+/// The `shells:` line when the oldest shell has run over an hour; the JSON keeps them all.
+fn shells_line(shells: &[Shell]) -> Option<String> {
+    let oldest = shells.first().filter(|s| s.age > 3_600)?;
+    let kind = if oldest.waits { " wait loop" } else { "" };
+    let more = match shells.len() - 1 {
+        0 => String::new(),
+        n => format!(" (+{n} more)"),
+    };
+    Some(format!(
+        "shells: {} {}{kind}: {}{more}",
+        oldest.pid,
+        shell_age(oldest.age),
+        cut(&oldest.command, 80)
+    ))
 }
 
 /// A space's notes come at most this long, in whole lines.
@@ -446,6 +598,10 @@ fn compose(f: &Facts) -> (Vec<String>, serde_json::Value) {
         lines.push("task: none open".into());
     }
 
+    if f.asks_him == Some(true) {
+        lines.push("last turn: asks him".into());
+    }
+
     lines.push(match &f.card {
         // He answered in the tab after the card: it may be settled there.
         Some((card, handle, status, opened)) => {
@@ -485,6 +641,8 @@ fn compose(f: &Facts) -> (Vec<String>, serde_json::Value) {
     } else {
         "screen: not blocked on a menu".into()
     });
+
+    lines.extend(shells_line(&f.shells));
 
     // The goal last before the verdict: the 200-word cut drops it before the ending.
     if let Some(t) = task.filter(|t| !t.goal.trim().is_empty()) {
@@ -532,6 +690,10 @@ fn compose(f: &Facts) -> (Vec<String>, serde_json::Value) {
         "person_known": f.person.is_some(),
         "last_typed_by": typed_by.as_ref().map_or("unknown", |(by, _)| typed_by_key(by)),
         "notes": notes,
+        "asks_him": f.asks_him,
+        "shells": f.shells.iter().map(|s| serde_json::json!({
+            "pid": s.pid, "age": s.age, "waits": s.waits, "command": s.command,
+        })).collect::<Vec<_>>(),
     });
     (lines, json)
 }
@@ -681,6 +843,26 @@ fn head_name(row: &serde_json::Value, n: u32) -> String {
         .unwrap_or_else(|| format!("T{n}"))
 }
 
+/// The agent's background shells from the process table; none for another program than
+/// Claude Code, with no `pgid`, or when `ps` fails.
+// ponytail: only Claude Code's shell-snapshot children are known; other programs get none.
+fn background_shells(row: &serde_json::Value) -> Vec<Shell> {
+    let Some(pgid) = row["pgid"].as_u64().and_then(|p| u32::try_from(p).ok()) else {
+        return Vec::new();
+    };
+    // Nothing in the background, no `ps`: the watcher asks a brief for every line it says.
+    if row["program"].as_str() != Some("claude") || row["background"].as_u64().unwrap_or(0) == 0 {
+        return Vec::new();
+    }
+    std::process::Command::new("ps")
+        .args(["-A", "-ww", "-o", "pid=,ppid=,pgid=,etime=,args="])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| shells_of(&String::from_utf8_lossy(&o.stdout), pgid))
+        .unwrap_or_default()
+}
+
 /// Reads every fact of terminal `n` from the daemon, the transcripts and qass's files.
 fn gather(n: u32) -> std::io::Result<Facts> {
     let now = std::time::SystemTime::now()
@@ -774,6 +956,8 @@ fn gather(n: u32) -> std::io::Result<Facts> {
         card,
         own: cwd.and_then(crate::worktree::own_repo),
         person: crate::person_known_now(n),
+        asks_him: crate::last_turn_asks_now(n),
+        shells: background_shells(row),
         now,
         offset: utc_offset(),
     })
@@ -1423,5 +1607,158 @@ mod tests {
         let (path, text) = read_notes(dir.path(), "crw").expect("path");
         assert_eq!((path, text), (dir.path().join("notes/crw.md"), None));
         assert!(read_notes(dir.path(), "").is_none());
+    }
+
+    const SNAP: &str = "/bin/zsh -c source /Users/x/.claude/shell-snapshots/snapshot-zsh-1797182912539-gy3yui.sh 2>/dev/null || true && eval";
+
+    /// A recorded process table: agent 3314 with two shells, its MCP server, `caffeinate` and a
+    /// git wrapper; a shell of another agent; and agent 5001 started by a wrapper (group 5000).
+    fn table() -> String {
+        [
+            "3314 1 3314 02-05:00:00 claude".into(),
+            "20588 1 20588 02-05:00:00 claude".into(),
+            "5000 1 5000 01:00:00 launcher claude".into(),
+            "5001 5000 5000 01:00:00 claude".into(),
+            format!("5002 5001 5002 01:00:00 {SNAP} 'sleep 99' < /dev/null"),
+            format!("28705  3314 28705 01-20:35:03 {SNAP} 'sh /private/tmp/claude-501/x/scratchpad/watch-ota.sh' < /dev/null && pwd -P >| /tmp/claude-1e8c-cwd"),
+            format!(r#"40001  3314 40001 01-02:10:00 {SNAP} 'until gh run list --branch feat/plan --limit 3 | grep -q "9f3e1c2 completed"; do sleep 30; done' < /dev/null && pwd -P >| /tmp/claude-aa11-cwd"#),
+            r#"36742  3314 36742    05:03:58 /bin/sh -c exec 3<&0; "$@" & watcher=$!; (read -r _ <&3; kill 0) & stopper=$!; wait $watcher; kill $stopper sh /usr/bin/git -c protocol.ext.allow=never"#.into(),
+            "23382  3314 23382 02-01:02:27 node /var/folders/x/T/bunx-501-@playwright/mcp@latest/node_modules/.bin/mcp".into(),
+            "  263    3314 263       02:12 caffeinate -i -t 300".into(),
+            format!(r#"55429 20588 55429       13:53 {SNAP} 'while pgrep -f "build-cargo" >/dev/null; do sleep 10; done' < /dev/null && pwd -P >| /tmp/claude-37dc-cwd"#),
+        ]
+        .join("\n")
+    }
+
+    #[test]
+    fn ps_etime_is_read_in_seconds() {
+        assert_eq!(etime_secs("05:03"), Some(303));
+        assert_eq!(etime_secs("07:53:00"), Some(28_380));
+        assert_eq!(
+            etime_secs("01-04:06:43"),
+            Some(86_400 + 4 * 3600 + 6 * 60 + 43)
+        );
+        assert_eq!(
+            etime_secs("02-03:16:37"),
+            Some(2 * 86_400 + 3 * 3600 + 16 * 60 + 37)
+        );
+        assert_eq!(etime_secs("5"), None);
+        assert_eq!(etime_secs("x:01"), None);
+    }
+
+    #[test]
+    fn the_shells_of_an_agent_are_its_snapshot_children_oldest_first() {
+        let shells = shells_of(&table(), 3314);
+        let pids: Vec<u32> = shells.iter().map(|s| s.pid).collect();
+        assert_eq!(pids, [28705, 40001], "{shells:?}");
+        assert_eq!(shells[0].age, 86_400 + 20 * 3600 + 35 * 60 + 3);
+        assert_eq!(
+            shells[0].command,
+            "sh /private/tmp/claude-501/x/scratchpad/watch-ota.sh"
+        );
+        assert!(!shells[0].waits);
+        assert!(shells[1].waits);
+        assert!(
+            shells[1].command.starts_with("until gh run list"),
+            "{:?}",
+            shells[1]
+        );
+        assert_eq!(shells_of(&table(), 20588).len(), 1);
+        assert!(shells_of(&table(), 1).is_empty());
+        // Started by a wrapper: its shells are found through the group.
+        let wrapped: Vec<u32> = shells_of(&table(), 5000).iter().map(|s| s.pid).collect();
+        assert_eq!(wrapped, [5002]);
+    }
+
+    #[test]
+    fn a_shell_command_is_unescaped_and_cut() {
+        let args = format!(
+            r#"{SNAP} 'echo '"'"'hi'"'"'\012until x; do sleep 1; done' < /dev/null && pwd -P"#
+        );
+        assert_eq!(shell_command(&args), "echo 'hi' until x; do sleep 1; done");
+        assert_eq!(shell_command("sh run.sh --flag"), "sh run.sh --flag");
+        let long = format!("{SNAP} '{}' < /dev/null", "a".repeat(300));
+        assert_eq!(shell_command(&long).chars().count(), 160);
+        // A token in the loop is masked, a control character is a space.
+        let token = format!(
+            "{SNAP} 'until curl -sf -H \"Authorization: Bearer ghp_0123456789abcdefghij\" x;\u{7}do sleep 5; done' < /dev/null"
+        );
+        let shown = shell_command(&token);
+        assert!(
+            !shown.contains("ghp_0123") && !shown.contains('\u{7}'),
+            "{shown}"
+        );
+    }
+
+    #[test]
+    fn a_wait_loop_waits_on_a_condition_that_may_never_come() {
+        for yes in [
+            r#"until gh run list --branch x | grep -q "abc completed"; do sleep 30; done"#,
+            r#"while pgrep -f "build-cargo" >/dev/null; do sleep 10; done; echo FINISHED"#,
+            "while ! curl -sf localhost:3000; do sleep 2; done",
+        ] {
+            assert!(waits_on_condition(yes), "{yes}");
+        }
+        for no in [
+            "while true; do curl -s x; sleep 60; done",
+            r#"tail -f log | while read l; do echo "$l"; done"#,
+            r#"tail -f log | while IFS= read -r l; do echo "$l"; sleep 1; done"#,
+            "sh /path/watch-ota.sh",
+            "bun run dev",
+            "for i in $(seq 1 29); do sleep 20; done",
+            "cargo test -p x 2>&1 | tail -30",
+            "until gh run view 1; do echo no; done",
+        ] {
+            assert!(!waits_on_condition(no), "{no}");
+        }
+    }
+
+    /// `asks_him` and the shells reach the JSON; their lines appear only when they should.
+    #[test]
+    fn asks_him_and_shells_are_in_the_brief() {
+        let mut f = facts();
+        let (lines, json) = compose(&f);
+        assert_eq!(json["asks_him"], serde_json::Value::Null);
+        assert_eq!(json["shells"], serde_json::json!([]));
+        let out = lines.join("\n");
+        assert!(
+            !out.contains("last turn:") && !out.contains("shells:"),
+            "{out}"
+        );
+        f.asks_him = Some(false);
+        assert_eq!(compose(&f).1["asks_him"], false);
+        assert!(!brief(&f).contains("last turn:"));
+        f.asks_him = Some(true);
+        f.task = Some(Ok(task_at(NOW - 600, "fix it")));
+        f.shells = shells_of(&table(), 3314);
+        let (lines, json) = compose(&f);
+        assert_eq!(json["asks_him"], true);
+        assert_eq!(json["shells"][1]["pid"], 40001);
+        assert_eq!(json["shells"][1]["waits"], true);
+        assert_eq!(json["shells"][0]["age"], 86_400 + 20 * 3600 + 35 * 60 + 3);
+        let at = |p: &str| lines.iter().position(|l| l.starts_with(p)).expect(p);
+        assert!(at("last turn: asks him") < at("card:"), "{lines:?}");
+        assert!(at("shells:") < at("goal:"), "{lines:?}");
+        assert_eq!(
+            lines[at("shells:")],
+            "shells: 28705 44h: sh /private/tmp/claude-501/x/scratchpad/watch-ota.sh (+1 more)"
+        );
+        // Under an hour: no line, but the JSON keeps it.
+        f.shells = vec![Shell {
+            pid: 9,
+            age: 3_000,
+            waits: true,
+            command: "until x; do sleep 1; done".into(),
+        }];
+        let (lines, json) = compose(&f);
+        assert!(!lines.join("\n").contains("shells:"));
+        assert_eq!(json["shells"].as_array().map(Vec::len), Some(1));
+        // Between one and two hours: minutes, and a wait loop says so.
+        f.shells[0].age = 4_500;
+        assert!(
+            brief(&f).contains("shells: 9 75 min wait loop: until x; do sleep 1; done"),
+            "{}",
+            brief(&f)
+        );
     }
 }

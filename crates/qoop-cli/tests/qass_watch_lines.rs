@@ -2194,3 +2194,154 @@ fn a_killed_agent_is_said_once_as_exited() {
         "{lines:?}"
     );
 }
+
+/// A row recorded on 2026-12-16 (names and folders left out), resting since `active`: nine
+/// things in the background, three of them sub-agents.
+fn t1363(active: i64) -> String {
+    format!(
+        r#"{{"terminal":1363,"name":"w","program":"claude","state":"idle","agent":true,"generation":4,"source":"Hook","last_active_at_unix":{active},"stop":"1797375097.462","status":"working","cwd":"/tmp/x","background":9,"subagents":3,"task":{{"id":1247,"stage":"implementing"}}}}"#
+    )
+}
+
+/// Another row recorded that night, idle since `active` with nothing running.
+fn t1243(active: i64) -> String {
+    format!(
+        r#"{{"terminal":1243,"name":null,"agent_title":"w","program":"claude","state":"idle","agent":true,"generation":5,"source":"ScreenHeuristic","last_active_at_unix":{active},"stop":"1797359594.173","status":"idle","cwd":"/tmp/x","task":{{"id":1191,"stage":"implementing"}}}}"#
+    )
+}
+
+/// The brief of a stale look: `asks_him`, and shells as (pid, age, wait loop).
+fn stale_brief(asks: bool, shells: &[(u32, i64, bool)]) -> String {
+    let shells: Vec<String> = shells
+        .iter()
+        .map(|(pid, age, waits)| {
+            format!(r#"{{"pid":{pid},"age":{age},"waits":{waits},"command":"x"}}"#)
+        })
+        .collect();
+    format!(
+        r#"{},"asks_him":{asks},"shells":[{}]}}"#,
+        ALLOWED.trim_end_matches('}'),
+        shells.join(",")
+    )
+}
+
+/// A watcher whose rows are `now` already: no change to say, only what the stale look finds.
+fn stale_watch(now: &[String]) -> Watch {
+    let w = Watch::new();
+    w.put("data/last.json", &rows(now));
+    w.snaps(&[rows(now)]);
+    w
+}
+
+/// A stale look on every 10 s tick.
+const STALE: [(&str, &str); 1] = [("QASS_STALE_EVERY", "1")];
+
+/// T1363's four `until gh run list ... grep -q "<sha> completed"` loops ran 26 to 43 hours for a
+/// commit its branch had left behind (the ages measured that night; the pids are made up). The
+/// look says them once, not on the next look, and again once the oldest is twice as old.
+#[test]
+fn old_wait_loops_are_said_then_again_at_twice_their_age() {
+    let w = stale_watch(&[t1363(now() - 60)]);
+    let loops = [
+        (40001, 154_800, true),
+        (40002, 140_400, true),
+        (40003, 115_200, true),
+        (40004, 93_600, true),
+        (40005, 600, true),
+    ];
+    w.put("stub/brief-1363.json", &stale_brief(false, &loops));
+    let (lines, _) = w.run(11, &STALE);
+    assert_eq!(
+        lines,
+        [
+            r#"T1363 g4 claude bgold->idle "w" /tmp/x stop:1797375097.462 bg:9 bgold:43h pids:40001,40002,40003,40004 allowed:write:none@1000 task:1247:implementing"#
+        ]
+    );
+    let (lines, _) = w.run(21, &STALE);
+    assert!(lines.is_empty(), "said twice: {lines:?}");
+    let older = [(40001, 309_600, true), (40002, 150_000, true)];
+    w.put("stub/brief-1363.json", &stale_brief(false, &older));
+    let (lines, _) = w.run(11, &STALE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(" bgold:86h pids:40001 "), "{lines:?}");
+}
+
+/// A shell that is no wait loop (a dev server, a log follower, a watch script) is said once,
+/// however old it gets; one under the hour is never said.
+#[test]
+fn an_old_shell_that_is_no_wait_loop_is_said_once() {
+    let w = stale_watch(&[t1363(now() - 60)]);
+    w.put(
+        "stub/brief-1363.json",
+        &stale_brief(false, &[(28705, 160_000, false), (28706, 3000, false)]),
+    );
+    let (lines, _) = w.run(11, &STALE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains(" bgold:44h pids:28705 "), "{lines:?}");
+    w.put(
+        "stub/brief-1363.json",
+        &stale_brief(false, &[(28705, 400_000, false), (28706, 3500, false)]),
+    );
+    let (lines, _) = w.run(11, &STALE);
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+/// T1243 asked for money at the end of a turn, made no card, and sat idle 266 minutes: one
+/// `asks` line, and none for that stop again (its brief is not asked again either).
+#[test]
+fn an_idle_question_with_no_card_is_said_once() {
+    let w = stale_watch(&[t1243(now() - 266 * 60)]);
+    w.put("stub/brief-1243.json", &stale_brief(true, &[]));
+    let (lines, _) = w.run(11, &STALE);
+    assert_eq!(
+        lines,
+        [
+            r#"T1243 g5 claude asks->idle "w" /tmp/x stop:1797359594.173 asks:4h allowed:write:none@1000 task:1191:implementing"#
+        ]
+    );
+    let asked = w.calls().len();
+    let (lines, _) = w.run(21, &STALE);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(w.calls().len(), asked, "the stop was looked at already");
+}
+
+/// No line for a question that has its card, nor for a turn that asked nothing, nor while the
+/// owner is at the tab; that last one is looked at again, and said once he left.
+#[test]
+fn an_idle_question_waits_for_no_card_no_person_and_a_real_question() {
+    let w = stale_watch(&[t1243(now() - 266 * 60)]);
+    w.put("stub/brief-1243.json", &stale_brief(true, &[]));
+    w.put(
+        "stub/asks.json",
+        r#"{"live":[{"card":"W2300","agent":"T1243","status":"open"}],"ended":[]}"#,
+    );
+    let (lines, _) = w.run(11, &STALE);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(w.calls().is_empty(), "{:?}", w.calls());
+
+    let w = stale_watch(&[t1243(now() - 266 * 60)]);
+    w.put("stub/brief-1243.json", &stale_brief(false, &[]));
+    let (lines, _) = w.run(11, &STALE);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(w.read("data/stale-asked"), "T1243 1797359594.173\n");
+
+    let w = stale_watch(&[t1243(now() - 266 * 60)]);
+    let here = stale_brief(true, &[]).replace(
+        r#""person_until":null"#,
+        &format!(r#""person_until":{}"#, now() + 600),
+    );
+    w.put("stub/brief-1243.json", &here);
+    let (lines, _) = w.run(11, &STALE);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(
+        w.read("data/quiet.log")
+            .contains("stale: person here T1243")
+    );
+    w.put("stub/brief-1243.json", &stale_brief(true, &[]));
+    let (lines, _) = w.run(11, &STALE);
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("T1243 g5 claude asks->idle "),
+        "{lines:?}"
+    );
+}

@@ -2361,6 +2361,52 @@ pub(crate) fn person_known_now(terminal: u32) -> Option<Option<i64>> {
     })
 }
 
+/// Whether `terminal`'s last turn ended asking the owner something, by the daemon's own
+/// verdict: its newest focus event is a `done` with a label (kept only when the turn asks).
+/// `None` when the daemon cannot be asked or lists no events.
+pub(crate) fn last_turn_asks_now(terminal: u32) -> Option<bool> {
+    use qoop_runtime::control::{ControlRequest, ControlResponse};
+    let rt = tokio::runtime::Runtime::new().ok()?;
+    rt.block_on(async {
+        let dir = paths::runtime_dir().ok()?;
+        let (stream, mut inbuf) = client::connect(&paths::socket_path(&dir), "qoop-send")
+            .await
+            .ok()?;
+        let (mut rd, mut wr) = stream.into_split();
+        let (mut connection, mut seq) = (client::Connection::new(), 0u32);
+        let id = format!("asks-{terminal}-{}", unix_now());
+        let request = ControlRequest::ListFocusEvents {
+            id,
+            terminal,
+            last_n: 1,
+        };
+        let answer = control_roundtrip(
+            &mut rd,
+            &mut wr,
+            &mut inbuf,
+            &mut connection,
+            &mut seq,
+            &request,
+            Duration::from_secs(5),
+        )
+        .await
+        .ok()?
+        .0;
+        match answer {
+            ControlResponse::FocusEvents { events, .. } => last_turn_asks(&events),
+            _ => None,
+        }
+    })
+}
+
+/// Whether the newest of a terminal's events is a turn end that asked him: the daemon keeps a
+/// `done` label only for such a turn. `None` with no event.
+fn last_turn_asks(events: &[qoop_runtime::control::FocusEvent]) -> Option<bool> {
+    events
+        .last()
+        .map(|e| e.kind == "done" && !e.label.trim().is_empty())
+}
+
 fn unix_now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -3978,6 +4024,26 @@ fn run_stop(args: &[String]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::person_refusal;
+
+    /// The brief's `asks_him`: the newest event is a turn end with a label (the daemon keeps one
+    /// only for a turn that asked him); a later tool, a turn that asked nothing, or none is not.
+    #[test]
+    fn the_last_turn_asks_him_only_when_its_end_kept_a_label() {
+        use super::last_turn_asks;
+        use qoop_runtime::control::FocusEvent;
+        let e = |kind: &str, label: &str| FocusEvent {
+            kind: kind.into(),
+            label: label.into(),
+            at_unix: 1,
+        };
+        assert_eq!(last_turn_asks(&[e("done", "Merge it?")]), Some(true));
+        assert_eq!(last_turn_asks(&[e("done", "")]), Some(false));
+        assert_eq!(
+            last_turn_asks(&[e("done", "Merge it?"), e("user", "<teammate-message>")]),
+            Some(false)
+        );
+        assert_eq!(last_turn_asks(&[]), None);
+    }
 
     /// `$SHELL` first; unset or empty, the password database's shell when it is one to type
     /// in; else `/bin/sh`.
