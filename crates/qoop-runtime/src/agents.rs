@@ -78,6 +78,10 @@ pub struct TerminalAgent {
     /// no process and the screen is the only place it shows. Zero on every generation
     /// change, since it described a process that is gone.
     pub background_agents: usize,
+    /// How many background agents the screen listed as stopped at its last reading, by the
+    /// same loop and with the same reset as `background_agents`: a rise ends the hook count
+    /// (see `AgentRegistry::note_background`).
+    pub stopped_agents: usize,
     /// How many background shells and monitors the footer showed running at its last reading,
     /// by the same loop and with the same reset as `background_agents`. Read by the index; the
     /// sleep check reads it only for codex, whose terminals are outside the tab's tree
@@ -136,6 +140,9 @@ pub struct AgentCarry {
     pub last_io_unix: Option<i64>,
     pub setup_gate: bool,
     pub background_agents: usize,
+    /// Absent from a daemon that predates it.
+    #[serde(default)]
+    pub stopped_agents: usize,
     pub background_tasks: usize,
     /// Absent from a daemon that predates it.
     #[serde(default)]
@@ -845,12 +852,25 @@ impl AgentRegistry {
     /// Record what the screen shows running in the background: subagents, and the shells
     /// and monitors the footer counts. Changes no state. The sleep check reads the agents;
     /// the index shows both, so a changed total is announced and a repeat is not.
-    pub fn note_background(&self, stream: u32, agents: usize, tasks: usize) {
+    ///
+    /// `stopped` is how many the screen lists stopped. Claude's Ctrl+C at an idle prompt stops
+    /// every background agent and fires no hook (no `SubagentStop`, no `Stop`; 2.1.351), so
+    /// more stopped rows than at the last reading, with none running, end the ones the hooks
+    /// still count. Once, when they appear: one started while they still show is left alone.
+    /// The rows leave the panel a few minutes later, so they cannot be waited out.
+    pub fn note_background(&self, stream: u32, agents: usize, stopped: usize, tasks: usize) {
         let mut terminals = self.terminals.lock().unwrap();
         let Some(agent) = terminals.get_mut(&stream) else {
             return;
         };
         let before = (agent.background_tasks, subagents(agent));
+        // ponytail: a reading with the panel hidden for a moment (a dialog over it) reads 0
+        // stopped, so the next one is a rise again; only an id started in that gap and not on
+        // screen is lost. A "panel seen" flag from the screen if that shows up in practice.
+        if stopped > agent.stopped_agents && agents == 0 {
+            agent.subagents.clear();
+        }
+        agent.stopped_agents = stopped;
         agent.background_agents = agents;
         agent.background_tasks = tasks;
         let after = (agent.background_tasks, subagents(agent));
@@ -876,7 +896,8 @@ impl AgentRegistry {
         // The agent waits on its start hook before the sub-agent runs, so a start lands
         // before its end. ponytail: an end that never comes (a sub-agent killed with an
         // interrupted turn) is held until the agent's next full list (Claude's `Stop`) or a
-        // new generation; tombstones for ended ids if that shows up in practice.
+        // new generation; Ctrl+C at an idle prompt ends them through the screen (see
+        // `note_background`). Tombstones for ended ids if more shows up in practice.
         match change {
             SubagentChange::Started(id) => {
                 agent.subagents.insert(id);
@@ -1217,6 +1238,7 @@ fn settle_exit(agent: &mut TerminalAgent, stream: u32, now_unix: i64) {
     agent.setup_gate = false;
     agent.screen_rule = None;
     agent.background_agents = 0;
+    agent.stopped_agents = 0;
     agent.background_tasks = 0;
     agent.subagents.clear();
     agent.turn_end_reported = false;
@@ -1350,6 +1372,7 @@ impl AgentRegistry {
                 last_io_unix: None,
                 setup_gate: false,
                 background_agents: 0,
+                stopped_agents: 0,
                 background_tasks: 0,
                 subagents: Default::default(),
                 turn_end_reported: false,
@@ -1378,6 +1401,7 @@ impl AgentRegistry {
             last_io_unix: agent.last_io_unix,
             setup_gate: agent.setup_gate,
             background_agents: agent.background_agents,
+            stopped_agents: agent.stopped_agents,
             background_tasks: agent.background_tasks,
             subagents: agent.subagents.clone(),
             turn_end_reported: agent.turn_end_reported,
@@ -1415,6 +1439,7 @@ impl AgentRegistry {
         agent.last_io_unix = carry.last_io_unix;
         agent.setup_gate = carry.setup_gate;
         agent.background_agents = carry.background_agents;
+        agent.stopped_agents = carry.stopped_agents;
         agent.background_tasks = carry.background_tasks;
         agent.subagents = carry.subagents;
         agent.turn_end_reported = carry.turn_end_reported;
@@ -2027,6 +2052,7 @@ impl AgentRegistry {
             agent.setup_gate = false;
             agent.screen_rule = None;
             agent.background_agents = 0;
+            agent.stopped_agents = 0;
             agent.background_tasks = 0;
             agent.subagents.clear();
             agent.turn_end_reported = false;
@@ -2055,6 +2081,7 @@ impl AgentRegistry {
         agent.setup_gate = false;
         agent.screen_rule = None;
         agent.background_agents = 0;
+        agent.stopped_agents = 0;
         agent.background_tasks = 0;
         agent.subagents.clear();
         agent.turn_end_reported = false;
@@ -2132,6 +2159,7 @@ impl AgentRegistry {
             agent.setup_gate = false;
             agent.screen_rule = None;
             agent.background_agents = 0;
+            agent.stopped_agents = 0;
             agent.background_tasks = 0;
             agent.subagents.clear();
             agent.turn_end_reported = false;
@@ -3413,7 +3441,7 @@ mod tests {
         let r = registry();
         r.register(1, TerminalId::new("1"), mint_token(1));
         assert_eq!(r.reap_snapshot(1).expect("snapshot").background_agents, 0);
-        r.note_background(1, 2, 0);
+        r.note_background(1, 2, 0, 0);
         assert_eq!(r.reap_snapshot(1).expect("snapshot").background_agents, 2);
         let me = Pid(std::process::id() as i32);
         r.note_foreground(1, Some(me), NOW).expect("a change");
@@ -3433,7 +3461,7 @@ mod tests {
             agent: true,
         };
         r.note_subagents(1, Started("w1".into()));
-        r.note_background(1, 0, 0);
+        r.note_background(1, 0, 0, 0);
         assert_eq!(r.reap_snapshot(1).expect("snapshot").background_agents, 1);
     }
 
@@ -3448,18 +3476,18 @@ mod tests {
         let state = || r.agent(1).expect("agent").belief.state;
         let before = state();
 
-        r.note_background(1, 0, 0);
+        r.note_background(1, 0, 0, 0);
         assert!(rx.try_recv().is_err(), "nothing moved");
-        r.note_background(1, 1, 2);
+        r.note_background(1, 1, 0, 2);
         rx.try_recv().expect("the index is told about the work");
         assert_eq!(r.background_of(1), (3, 1));
-        r.note_background(1, 1, 2);
+        r.note_background(1, 1, 0, 2);
         assert!(rx.try_recv().is_err(), "a repeat is not news");
         assert_eq!(state(), before, "the state is left alone");
 
-        r.note_background(1, 0, 0);
+        r.note_background(1, 0, 0, 0);
         rx.try_recv().expect("the work ended");
-        r.note_background(1, 0, 1);
+        r.note_background(1, 0, 0, 1);
         let me = Pid(std::process::id() as i32);
         r.note_foreground(1, Some(me), NOW).expect("a change");
         assert_eq!(
@@ -3551,7 +3579,7 @@ mod tests {
         // A shell left running (a dev server) never keeps a question from him, nor does a
         // screen that listed a background agent earlier in the turn once the turn's own list
         // says none runs.
-        r.note_background(1, 1, 1);
+        r.note_background(1, 1, 0, 1);
         assert_eq!(
             r.background_of(1),
             (2, 1),
@@ -3603,9 +3631,9 @@ mod tests {
 
         // The screen lists more than the hooks said: the screen is the floor. Background
         // work is the sub-agents and the shells together.
-        r.note_background(1, 3, 2);
+        r.note_background(1, 3, 0, 2);
         assert_eq!(r.background_of(1), (5, 3));
-        r.note_background(1, 0, 2);
+        r.note_background(1, 0, 0, 2);
         assert_eq!(r.background_of(1), (3, 1));
 
         // The agent's own list at the end of its turn ends what is missing from it, and never
@@ -3615,6 +3643,24 @@ mod tests {
         assert_eq!(r.background_of(1).1, 1);
         r.note_subagents(1, Running(Vec::new()));
         assert_eq!(r.background_of(1).1, 0);
+
+        // Claude's Ctrl+C at an idle prompt stops its background agents with no hook: a panel
+        // of stopped rows with none running ends them, and they stay ended once the rows go.
+        r.note_subagents(1, Started("x".into()));
+        r.note_subagents(1, Started("y".into()));
+        r.note_background(1, 1, 1, 0);
+        assert_eq!(r.background_of(1).1, 2, "one still runs: the hooks stand");
+        r.note_background(1, 0, 2, 1);
+        assert_eq!(r.background_of(1), (1, 0));
+        // One started while the stopped rows still show (a workflow with no counter row, or
+        // a row not drawn yet) is not ended by them.
+        r.note_subagents(1, Started("w".into()));
+        r.note_background(1, 0, 2, 1);
+        assert_eq!(r.background_of(1), (2, 1));
+        r.note_background(1, 0, 0, 0);
+        assert_eq!(r.background_of(1), (1, 1), "the rows going ends nothing");
+        r.note_subagents(1, Ended("w".into()));
+        assert_eq!(r.background_of(1), (0, 0));
 
         r.note_subagents(1, Started("e".into()));
         let me = Pid(std::process::id() as i32);

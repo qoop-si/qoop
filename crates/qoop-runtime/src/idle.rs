@@ -381,10 +381,11 @@ pub fn with_descendants(
 /// A subagent lives in Claude's own process, so `sleep_blockers` never sees it, and with the
 /// main turn over the tab reads idle: a sleep would end the agent's work with it. Claude
 /// draws a panel below the prompt box while any exist: a footer line that ends
-/// `↓ to manage` (`enter to view tasks` while the person is in the panel, cut to `…` in a
-/// narrow tab), then the lead's own row (`⏺ main`), then one `◯` row per agent. With only
-/// a workflow running the lead row is left out. A running agent's row has its counter
-/// (`4s · ↓ 35.8k tokens`), last or followed by a note (`· ⚠ Large workflow`); a finished
+/// `↓ to manage` (`↓ to resume subagent` once one is stopped, `enter to view tasks` while the
+/// person is in the panel, cut to `…` in a narrow tab), then the lead's own row
+/// (`⏺ main`), then one `◯` row per agent. With only a workflow running the lead row is
+/// left out. A running agent's row has its counter (`4s · ↓ 35.8k tokens`), last or
+/// followed by a note (`· ⚠ Large workflow`); a finished
 /// teammate that stays listed says `idle` instead and holds nothing. A workflow row may have
 /// no counter at all: the hook counts that one (see `TerminalAgent::subagents`). The shell
 /// and monitor counts in the footer are left out on purpose: they are processes, judged by
@@ -394,9 +395,57 @@ pub fn with_descendants(
 /// it) is not mistaken for one; a cut footer is only taken with the lead row under it.
 /// Measured on Claude Code 2.1.284 and 2.1.346. Pure, so the measured screens are its tests.
 pub fn running_background_agents(screen: &[String]) -> usize {
+    background_agent_rows(screen)
+        .into_iter()
+        .filter(|row| {
+            !agent_row_stopped(row)
+                && row.split(" · ").any(|segment| segment.ends_with(" tokens"))
+                && (row.contains(" · ↑ ") || row.contains(" · ↓ "))
+        })
+        .count()
+}
+
+/// How many background agents Claude Code's panel lists as stopped. From 2.1.349 Ctrl+C at an
+/// idle prompt stops them but keeps their rows so they can be resumed (`↓ to resume subagent`,
+/// a row `◯ general-purpose  <desc> stopped · 42s · ↓ 31.9k tokens`), and fires no hook: no
+/// `SubagentStop`, no `Stop`. So their ids would stay in the hook set until the next turn
+/// ends; this count is what ends them (see `AgentRegistry::note_background`). Measured on
+/// 2.1.351.
+pub fn stopped_background_agents(screen: &[String]) -> usize {
+    background_agent_rows(screen)
+        .into_iter()
+        .filter(|row| agent_row_stopped(row))
+        .count()
+}
+
+/// A panel row whose state, the end of its first part, is `stopped`; a running row's first
+/// part ends with its counter's time instead.
+fn agent_row_stopped(row: &str) -> bool {
+    let mut parts = row.split(" · ");
+    let head = parts.next().unwrap_or_default();
+    // The time is a part of its own after `stopped` (`42s`, `1m 5s`), so a description that
+    // says `stopped ·` before a running row's own time is no stopped row.
+    let time = parts.next().unwrap_or_default().trim();
+    head.trim_end().ends_with(" stopped")
+        && !time.is_empty()
+        && time.split(' ').all(|word| {
+            // `42s`, `1m 5s`, or a workflow's `6m53s`.
+            word.starts_with(|c: char| c.is_ascii_digit())
+                && word.ends_with(['s', 'm', 'h', 'd'])
+                && word
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || matches!(b, b's' | b'm' | b'h' | b'd'))
+        })
+}
+
+/// The `◯` rows of Claude Code's background panel, none when the screen has no panel (see
+/// `running_background_agents`).
+fn background_agent_rows(screen: &[String]) -> Vec<&str> {
     let whole = |row: &String| {
         let row = row.trim_end();
-        row.ends_with("↓ to manage") || row.ends_with("enter to view tasks")
+        row.ends_with("↓ to manage")
+            || row.ends_with("↓ to resume subagent")
+            || row.ends_with("enter to view tasks")
     };
     // A footer cut in a narrow tab, which a panel row cut the same way is not.
     let cut = |row: &String| {
@@ -407,7 +456,7 @@ pub fn running_background_agents(screen: &[String]) -> usize {
         Some(at) => (at, false),
         None => match screen.iter().rposition(cut) {
             Some(at) => (at, true),
-            None => return 0,
+            None => return Vec::new(),
         },
     };
     let rows: Vec<&str> = screen[footer + 1..]
@@ -420,24 +469,21 @@ pub fn running_background_agents(screen: &[String]) -> usize {
         .first()
         .is_some_and(|lead| lead.starts_with(['⏺', '●']));
     if !lead && (was_cut || !rows.iter().all(|row| row.starts_with('◯'))) {
-        return 0;
+        return Vec::new();
     }
-    rows.iter()
-        .filter(|row| {
-            row.starts_with('◯')
-                && row.split(" · ").any(|segment| segment.ends_with(" tokens"))
-                && (row.contains(" · ↑ ") || row.contains(" · ↓ "))
-        })
-        .count()
+    rows.into_iter()
+        .filter(|row| row.starts_with('◯'))
+        .collect()
 }
 
-/// What opencode says it runs in this tab: its sub-agents, then its background shells and
-/// scripts. Its prompt footer, the last row with anything on it, holds a group like
-/// `↓ 2 subagents · 1 shell · 17.0K (8%)` while any child session or shell runs, in its turn
-/// or in the background, and two spaces part the group from the rest of the row. Only an
-/// item of that row that ends the count's way is read, so the same words in an answer above
-/// the footer say nothing. Measured on opencode 2.0.27 and 2.3.0 (2.4.0 adds `N scripts`, from
-/// its source). Pure, so the measured screens are its tests.
+/// What opencode says it runs in this tab: its sub-agents, then its background shells,
+/// scripts and image and video jobs. Its prompt footer, the last row with anything on it,
+/// holds a group like `↓ 2 subagents · 1 shell · 17.0K (8%)` while any child session or
+/// shell runs, in its turn or in the background, and two spaces part the group from the rest
+/// of the row. Only an item of that row that ends the count's way is read, so the same words
+/// in an answer above the footer say nothing. Measured on opencode 2.0.27 and 2.3.0; 2.4.0
+/// adds `N scripts` (from its source), 2.6.0 `N images` and `N videos` (measured). Pure, so
+/// the measured screens are its tests.
 pub fn running_opencode_work(screen: &[String]) -> (usize, usize) {
     let Some(footer) = screen.iter().rev().find(|row| !row.trim().is_empty()) else {
         return (0, 0);
@@ -453,7 +499,7 @@ pub fn running_opencode_work(screen: &[String]) -> (usize, usize) {
         };
         match kind.trim_end_matches('s') {
             "subagent" => agents += count,
-            "shell" | "script" => tasks += count,
+            "shell" | "script" | "image" | "video" => tasks += count,
             _ => {}
         }
     }
@@ -1233,6 +1279,20 @@ mod tests {
         let idle = screen(&["  /p/work   17.2K (9%)  ctrl+p commands"]);
         assert_eq!(running_opencode_work(&idle), (0, 0));
     }
+
+    #[test]
+    fn opencodes_footer_counts_image_and_video_jobs() {
+        // From 2.6.0 the group also counts image and video jobs, which keep running after the
+        // script that started them returns. Measured: the 2.6.0 release binary drawing its own
+        // footer in its `composer-jobs` story (`OPENCODE_STORY=composer-jobs`), 80 columns.
+        let all = screen(&["  1 script · 1 image · 2 videos"]);
+        assert_eq!(running_opencode_work(&all), (0, 4));
+        let images = screen(&["  2 images"]);
+        assert_eq!(running_opencode_work(&images), (0, 2));
+        let media = screen(&["  /p/work   ↓ 1 image · 1 subagent · 17.2K (9%)  ctrl+p commands"]);
+        assert_eq!(running_opencode_work(&media), (1, 1));
+    }
+
     #[test]
     fn codexs_background_terminals_count() {
         // Measured: codex 0.167.0 in tmux, turn over, `sleep 600` in a background terminal.
@@ -1344,6 +1404,64 @@ mod tests {
         // A line of an answer cut like a footer, over a quoted row: no lead row follows it.
         let prose = screen(&["see a · b…", "  ◯ x  y    4s · ↓ 1k tokens"]);
         assert_eq!(running_background_agents(&prose), 0);
+    }
+
+    #[test]
+    fn a_subagent_stopped_by_ctrl_c_is_listed_but_does_not_run() {
+        // Measured: Claude Code 2.1.351 in an 80 column qoop tab, a background sub-agent
+        // running `sleep 240`, then Ctrl+C at the idle prompt. No hook fired. The task
+        // descriptions are put in other words of the same length.
+        let stopped = screen(&[
+            "∷ Background agents stopped",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "❯",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  ⏵⏵ bypass permissions on · 1 shell · ← 5 agents · ↓ to resume subagent",
+            "",
+            "  ⏺ main",
+            "  ◯ general-purpose  Run sleep 240 in the fo… stopped · 42s · ↓ 31.9k tokens",
+        ]);
+        assert_eq!(running_background_agents(&stopped), 0);
+        assert_eq!(stopped_background_agents(&stopped), 1);
+        // The same with the footer cut to the tab.
+        let cut = screen(&[
+            "  ⏵⏵ bypass permissions on (shift+tab to cycle) · ← 5 agents · ↓ to resume su…",
+            "",
+            "  ⏺ main",
+            "  ◯ general-purpose  Wait on a long sleep 20… stopped · 33s · ↓ 31.8k tokens",
+        ]);
+        assert_eq!(stopped_background_agents(&cut), 1);
+        // Before the Ctrl+C the same row runs.
+        let running = screen(&[
+            "  ⏵⏵ bypass permissions on · 2 background tasks · ← 5 agents · ↓ to manage",
+            "",
+            "  ⏺ main",
+            "  ◯ general-purpose  Run sleep 240 in the foreground    38s · ↓ 31.9k tokens",
+        ]);
+        assert_eq!(running_background_agents(&running), 1);
+        assert_eq!(stopped_background_agents(&running), 0);
+        // A running row whose description says `stopped ·` is still a running row.
+        let said = screen(&[
+            "  ⏵⏵ bypass permissions on · ← 5 agents · ↓ to manage",
+            "  ⏺ main",
+            "  ◯ x  why jobs stopped · retry   38s · ↓ 1k tokens",
+        ]);
+        assert_eq!(running_background_agents(&said), 1);
+        assert_eq!(stopped_background_agents(&said), 0);
+        // A stopped row quoted in an answer, with the real footer and no panel below it.
+        let quoted = screen(&[
+            "  ◯ general-purpose  Run sleep 240 in the fo… stopped · 42s · ↓ 31.9k tokens",
+            "❯",
+            "  ⏵⏵ bypass permissions on · ← 5 agents",
+        ]);
+        assert_eq!(stopped_background_agents(&quoted), 0);
+        let compact = screen(&[
+            "  ⏵⏵ bypass permissions on · ← 5 agents · ↓ to resume subagent",
+            "  ⏺ main",
+            "  ◯ review  Read the diff… stopped · 6m53s · ↓ 1k tokens",
+        ]);
+        assert_eq!(running_background_agents(&compact), 0);
+        assert_eq!(stopped_background_agents(&compact), 1);
     }
 
     #[test]
