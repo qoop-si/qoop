@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.33.1](https://github.com/qoop-si/qoop/compare/v0.33.0...v0.33.1) (2026-12-17)
+
+
+### Fixed
+
+* **qass:** notice an agent waiting on what never comes ([2dbbc41](https://github.com/qoop-si/qoop/commit/2dbbc4119d093feb0de96a6f27b70224c4333a8e))
+* **runtime:** read opencode media jobs and Claude's stopped sub-agents ([7a90261](https://github.com/qoop-si/qoop/commit/7a902613c3f9fb87c03a5d9ed96888e83eea6b10))
+* **tui:** name a waiting agent by its conversation in the footer ([53a5a97](https://github.com/qoop-si/qoop/commit/53a5a97f449407fe04d080efbcc72d5724be5528))
+* **tui:** open agent tabs in the terminal again ([986d123](https://github.com/qoop-si/qoop/commit/986d123483ec59bbbf6219cfe954ccc6509712f6))
+
 ## [0.33.0](https://github.com/qoop-si/qoop/compare/v0.32.0...v0.33.0) (2026-12-14)
 
 
