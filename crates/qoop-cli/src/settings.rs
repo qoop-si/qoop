@@ -57,10 +57,7 @@ pub(crate) struct Row {
 
 /// Every row, from the file as it is now and the lists read once at the start.
 pub(crate) fn rows(lists: &[Row]) -> Vec<Row> {
-    rows_of(&config::read(), lists)
-}
-
-fn rows_of(read: &config::Read, lists: &[Row]) -> Vec<Row> {
+    let read = config::read();
     let c = read.config;
     let macos = cfg!(target_os = "macos");
     let on = |b: bool| if b { "on" } else { "off" }.to_string();
@@ -102,16 +99,6 @@ fn rows_of(read: &config::Read, lists: &[Row]) -> Vec<Row> {
             Kind::Choice(
                 "theme",
                 ["auto", "dark", "light"].map(String::from).to_vec(),
-            ),
-        ),
-        row(
-            "look",
-            "default agent view",
-            c.agent_view.name().to_string(),
-            "how a new agent tab opens",
-            Kind::Choice(
-                "agent_view",
-                ["chat", "terminal"].map(String::from).to_vec(),
             ),
         ),
         row(
@@ -198,7 +185,7 @@ fn rows_of(read: &config::Read, lists: &[Row]) -> Vec<Row> {
     ));
     // With nothing qass can start on here, an `[agents]` line of the person's own included,
     // the row says so, where the onboarding shows it too.
-    let none_here = crate::onboard::qass_agent(read, crate::onboard::here_now).is_none();
+    let none_here = crate::onboard::qass_agent(&read, crate::onboard::here_now).is_none();
     let qass = row(
         "qass",
         "qass runs on",
@@ -208,7 +195,7 @@ fn rows_of(read: &config::Read, lists: &[Row]) -> Vec<Row> {
         } else {
             "the agent `qoop qass` opens: yours from [agents] too"
         },
-        Kind::Choice("qass.agent", qass_agents(read)),
+        Kind::Choice("qass.agent", qass_agents(&read)),
     );
     out.push(Row {
         hint: none_here,
@@ -221,7 +208,7 @@ fn rows_of(read: &config::Read, lists: &[Row]) -> Vec<Row> {
         &voice_help(&read.qass_persona),
         Kind::Choice(
             "qass.persona",
-            qass_voices(read, &qoop_runtime::paths::qass_config_dir()),
+            qass_voices(&read, &qoop_runtime::paths::qass_config_dir()),
         ),
     ));
     out.push(row(
@@ -1128,31 +1115,6 @@ mod tests {
             kind,
             hint: false,
         }
-    }
-
-    /// The look group has a "default agent view" row: it reads the file's value (chat when the
-    /// file says nothing) and offers chat and terminal.
-    #[test]
-    fn the_default_agent_view_row_reads_the_file_and_offers_both_views() {
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("config.toml");
-        let find = |rows: Vec<Row>| {
-            rows.into_iter()
-                .find(|r| r.label == "default agent view")
-                .expect("the row")
-        };
-        let blank = find(rows_of(&config::read_from(&file), &[]));
-        assert_eq!(blank.group, "look");
-        assert_eq!(blank.value, "chat");
-        let Kind::Choice(key, choices) = &blank.kind else {
-            panic!("a choice row");
-        };
-        assert_eq!(*key, "agent_view");
-        assert_eq!(choices, &["chat", "terminal"]);
-
-        std::fs::write(&file, "agent_view = \"terminal\"\n").unwrap();
-        let set = find(rows_of(&config::read_from(&file), &[]));
-        assert_eq!(set.value, "terminal");
     }
 
     #[test]

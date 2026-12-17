@@ -12,6 +12,7 @@
 //! agent's text plain at the full width, reasoning and tool calls folded to one row each.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use qoop_parsed::{Chip, Detail, Digest, Item, Status};
@@ -1123,6 +1124,13 @@ fn backoff(fails: u32) -> Duration {
 /// A read with no answer for this long is taken as lost.
 const LOST: Duration = Duration::from_secs(10);
 
+/// A program name as the memory file holds it: one short line of printable characters.
+fn program_line(line: &str) -> Option<String> {
+    let line = line.trim();
+    (!line.is_empty() && line.chars().count() <= 64 && line.chars().all(width::drawn))
+        .then(|| line.to_string())
+}
+
 /// The scroll that puts the same item at the reader's row in a layout that was redone.
 ///
 /// The reader's place is the item under the bottom row of what they see, and how far into it.
@@ -1171,19 +1179,16 @@ fn anchored(
 /// What this client knows of each terminal's Chat view: which are switched on, the digest the
 /// daemon last sent for each, how far back each is scrolled, and the rows drawn last.
 ///
-/// A new agent tab opens as the default agent view says (`set_default`). A switch flips that
-/// one tab only and is stored nowhere: the next tab opens as the default again.
+/// The choice is remembered per program (`claude`, `codex`), not per terminal id: a new tab of
+/// a program somebody switched to Chat starts there. One line per program in `file`, read at
+/// start and written on every switch.
 #[derive(Default)]
 pub struct ChatState {
-    /// The "Default agent view" setting is Chat: a newly seen agent tab starts on.
-    default_on: bool,
-    /// The space qass lives in: its tabs keep their own framed screen and are never adopted.
-    qass: Option<i64>,
-    /// The space list has come, so `qass` is what it says (none: there is no qass space).
-    spaces_known: bool,
+    file: Option<PathBuf>,
+    programs: BTreeSet<String>,
     on: BTreeSet<u32>,
-    /// Terminals the default has been applied to, so it is applied once and a person's own
-    /// switch afterwards stays.
+    /// Terminals whose program's remembered choice has been applied, so it is applied once
+    /// and a person's own switch afterwards stays.
     settled: BTreeSet<u32>,
     /// What each listed terminal was last seen as: an agent or not, and which program.
     seen: BTreeMap<u32, (bool, Option<String>)>,
@@ -1275,14 +1280,15 @@ pub struct Want {
 }
 
 impl ChatState {
-    /// What a newly seen agent tab starts as (`on` is Chat), which space is qass's, and whether
-    /// the space list is known yet: rows can come before it, and until it does no tab can be told
-    /// from qass's, so none settles. A change reaches the tabs seen after it; a tab already
-    /// settled keeps what it has.
-    pub fn set_default(&mut self, on: bool, qass: Option<i64>, spaces_known: bool) {
-        self.default_on = on;
-        self.qass = qass;
-        self.spaces_known = spaces_known;
+    /// The programs `file` holds, one per line. No file, one that cannot be read, or lines that
+    /// are not program names are no program switched on.
+    pub fn read(file: Option<PathBuf>) -> ChatState {
+        let programs = file.as_deref().map(programs_in).unwrap_or_default();
+        ChatState {
+            file,
+            programs,
+            ..ChatState::default()
+        }
     }
 
     /// The newest page of `terminal`'s session replaces what is held (the daemon's answer,
@@ -1365,10 +1371,8 @@ impl ChatState {
                 .is_some_and(|(_, digest)| !digest.items.is_empty())
     }
 
-    /// Settle the terminals the daemon lists. A new agent terminal starts on when the default is
-    /// Chat, once its program is known: one that cannot be read yet is settled when it can.
-    /// Remote terminals and qass's own are left out, and so is every terminal until the space
-    /// list is known. A terminal that is gone takes its state with it at once. One that stopped
+    /// Settle the terminals the daemon lists. A new agent terminal of a remembered program
+    /// starts on. A terminal that is gone takes its state with it at once. One that stopped
     /// being an agent, or runs another program, loses its chat when it has been so for
     /// `FLAP`: until then its digest is kept, so a tab that blinks costs nothing and asks
     /// for nothing.
@@ -1408,14 +1412,12 @@ impl ChatState {
                 (program, _) => program.clone(),
             };
             self.seen.insert(row.terminal, (row.agent, program));
-            let left_out = !self.spaces_known
-                || crate::mux::is_remote_terminal(row.terminal)
-                || self.qass == Some(row.workspace);
             if row.agent
-                && row.program.is_some()
-                && !left_out
                 && self.settled.insert(row.terminal)
-                && self.default_on
+                && row
+                    .program
+                    .as_ref()
+                    .is_some_and(|p| self.programs.contains(p))
             {
                 self.on.insert(row.terminal);
             }
@@ -1442,8 +1444,8 @@ impl ChatState {
         self.opened.remove(&terminal);
     }
 
-    /// Flip the switch of `terminal` alone. Answers the new state.
-    pub fn toggle(&mut self, terminal: u32) -> bool {
+    /// Flip the switch of `terminal` and remember it for its program. Answers the new state.
+    pub fn toggle(&mut self, terminal: u32, program: Option<&str>) -> bool {
         self.settled.insert(terminal);
         let on = self.on.insert(terminal);
         if !on {
@@ -1453,6 +1455,9 @@ impl ChatState {
         self.typing.remove(&terminal);
         self.feeds.remove(&terminal);
         self.refused.remove(&terminal);
+        if let Some(program) = program {
+            self.remember(program, on);
+        }
         on
     }
 
@@ -1708,7 +1713,7 @@ impl ChatState {
     }
 
     /// The flag goes off for `terminal` because the daemon will not serve it. Not the
-    /// person's choice, but the tab stays settled, so the default does not turn it on again.
+    /// person's choice, so the program's memory is left alone.
     fn give_up(&mut self, terminal: u32, said: &'static str) -> &'static str {
         self.on.remove(&terminal);
         self.digests.remove(&terminal);
@@ -1734,6 +1739,26 @@ impl ChatState {
     /// What is waiting to be said about `terminal`, once.
     pub fn take_note(&mut self, terminal: u32) -> Option<&'static str> {
         self.notes.remove(&terminal)
+    }
+
+    /// Put `program` in or out of the memory file. The file is read again first and only this
+    /// program is changed, so another interface's switch is never written over. Written aside
+    /// and renamed over, so nobody reads half a file.
+    fn remember(&mut self, program: &str, on: bool) {
+        let mut programs = self.file.as_deref().map(programs_in).unwrap_or_default();
+        if on {
+            programs.insert(program.to_string());
+        } else {
+            programs.remove(program);
+        }
+        if let Some(file) = &self.file {
+            let text: String = programs.iter().map(|p| format!("{p}\n")).collect();
+            let temp = file.with_extension(format!("{}", std::process::id()));
+            if std::fs::write(&temp, text).is_ok() {
+                let _ = std::fs::rename(&temp, file);
+            }
+        }
+        self.programs = programs;
     }
 
     /// A key went to the terminal's program. The terminal shows for the moment, so the person
@@ -2115,6 +2140,19 @@ impl ChatState {
     pub fn to_newest(&mut self, terminal: u32) {
         self.scroll.remove(&terminal);
     }
+}
+
+/// The program names a memory file holds. A file that is not text, or lines that are not
+/// names, are skipped: the choice is a convenience and never an error.
+fn programs_in(file: &std::path::Path) -> BTreeSet<String> {
+    std::fs::read(file)
+        .map(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .filter_map(program_line)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 #[cfg(test)]
@@ -3407,10 +3445,10 @@ mod tests {
     fn a_terminal_wants_a_digest_only_while_its_switch_is_on() {
         let mut chat = ChatState::default();
         assert!(!chat.wants_digest(3));
-        assert!(chat.toggle(3));
+        assert!(chat.toggle(3, Some("claude")));
         assert!(chat.wants_digest(3));
         assert_eq!(chat.wanting().collect::<Vec<_>>(), [3]);
-        assert!(!chat.toggle(3));
+        assert!(!chat.toggle(3, Some("claude")));
         assert!(!chat.wants_digest(3));
         assert_eq!(chat.wanting().count(), 0);
     }
@@ -3418,110 +3456,38 @@ mod tests {
     #[test]
     fn nothing_shows_until_a_digest_with_items_arrives() {
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         assert!(!chat.has_view(3));
         chat.set_digest(3, digest(Vec::new()));
         assert!(!chat.has_view(3), "an empty session is the terminal");
         chat.set_digest(3, digest(vec![agent("hi")]));
         assert!(chat.has_view(3));
-        chat.toggle(3);
+        chat.toggle(3, None);
         assert!(!chat.has_view(3));
     }
 
     #[test]
-    fn the_default_chat_turns_on_every_new_agent_tab_whatever_its_program() {
-        let mut chat = ChatState::default();
-        chat.set_default(true, None, true);
-        chat.adopt(&[row(10, "claude"), row(11, "codex")], Instant::now());
-        assert!(chat.wants_digest(10) && chat.wants_digest(11));
+    fn the_choice_is_remembered_per_program_across_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("interface-chat");
+        let mut chat = ChatState::read(Some(file.clone()));
+        chat.toggle(3, Some("claude"));
+        chat.toggle(4, Some("codex"));
+        chat.toggle(4, Some("codex"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "claude\n");
+
+        // A new window: a new tab of claude starts on, a codex tab and a shell do not.
+        let mut next = ChatState::read(Some(file.clone()));
+        next.adopt(&[row(10, "claude"), row(11, "codex")], Instant::now());
+        assert!(next.wants_digest(10));
+        assert!(!next.wants_digest(11));
 
         // A person's own switch is not undone by the next list of rows.
-        chat.toggle(10);
-        chat.adopt(&[row(10, "claude"), row(11, "codex")], Instant::now());
-        assert!(!chat.wants_digest(10));
-        assert!(chat.wants_digest(11));
-    }
-
-    #[test]
-    fn the_default_terminal_leaves_a_new_agent_tab_off() {
-        let mut chat = ChatState::default();
-        chat.set_default(false, None, true);
-        chat.adopt(&[row(10, "claude")], Instant::now());
-        assert!(!chat.wants_digest(10));
-    }
-
-    #[test]
-    fn a_tab_first_seen_without_its_program_is_settled_once_the_program_is_known() {
-        let mut chat = ChatState::default();
-        chat.set_default(true, None, true);
-        let mut unread = row(10, "claude");
-        unread.program = None;
-        chat.adopt(&[unread], Instant::now());
-        assert!(!chat.wants_digest(10), "nothing to go by yet");
-        chat.adopt(&[row(10, "claude")], Instant::now());
-        assert!(chat.wants_digest(10), "the program arrived later");
-        // And a switch off after that stays off.
-        chat.toggle(10);
-        chat.adopt(&[row(10, "claude")], Instant::now());
-        assert!(!chat.wants_digest(10));
-    }
-
-    #[test]
-    fn a_switch_flips_its_own_tab_and_the_next_new_tab_opens_as_the_default() {
-        let mut chat = ChatState::default();
-        chat.set_default(true, None, true);
-        chat.adopt(&[row(10, "claude")], Instant::now());
-        assert!(!chat.toggle(10), "tab A switched off");
-        chat.adopt(&[row(10, "claude"), row(11, "claude")], Instant::now());
-        assert!(!chat.wants_digest(10));
-        assert!(
-            chat.wants_digest(11),
-            "tab B of the same program opens in chat"
-        );
-    }
-
-    #[test]
-    fn a_changed_default_reaches_the_tabs_seen_after_it_only() {
-        let mut chat = ChatState::default();
-        chat.set_default(false, None, true);
-        chat.adopt(&[row(10, "claude")], Instant::now());
-        chat.set_default(true, None, true);
-        chat.adopt(&[row(10, "claude"), row(11, "claude")], Instant::now());
-        assert!(!chat.wants_digest(10), "already settled");
-        assert!(chat.wants_digest(11));
-    }
-
-    #[test]
-    fn rows_before_the_space_list_settle_nothing_so_qass_stays_off() {
-        let mut chat = ChatState::default();
-        let mut qass = row(10, "claude");
-        qass.workspace = 9;
-        let rows = [qass, row(11, "claude")];
-        // The rows came first: no space is known, so no tab is told from qass's.
-        chat.set_default(true, None, false);
-        chat.adopt(&rows, Instant::now());
-        assert!(!chat.wants_digest(10) && !chat.wants_digest(11));
-        // Then the spaces: qass's stays off for good, the other tab is settled now.
-        chat.set_default(true, Some(9), true);
-        chat.adopt(&rows, Instant::now());
-        assert!(!chat.wants_digest(10), "qass keeps its framed screen");
-        assert!(chat.wants_digest(11));
-    }
-
-    #[test]
-    fn qass_and_remote_terminals_are_left_out_of_the_default() {
-        let mut chat = ChatState::default();
-        chat.set_default(true, Some(9), true);
-        let mut qass = row(10, "claude");
-        qass.workspace = 9;
-        let remote = crate::mux::REMOTE_TERMINAL | 3;
-        chat.adopt(
-            &[qass, row(remote, "claude"), row(11, "claude")],
-            Instant::now(),
-        );
-        assert!(!chat.wants_digest(10), "qass keeps its framed screen");
-        assert!(!chat.wants_digest(remote));
-        assert!(chat.wants_digest(11));
+        next.toggle(10, Some("claude"));
+        next.adopt(&[row(10, "claude"), row(11, "codex")], Instant::now());
+        assert!(!next.wants_digest(10));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "");
+        assert!(!ChatState::read(Some(file)).programs.contains("claude"));
     }
 
     #[test]
@@ -3529,7 +3495,7 @@ mod tests {
         let mut shell = row(5, "claude");
         shell.agent = false;
         let mut chat = ChatState::default();
-        chat.set_default(true, None, true);
+        chat.programs.insert("claude".into());
         chat.adopt(&[shell, row(6, "claude")], Instant::now());
         assert!(!chat.wants_digest(5));
         assert!(chat.wants_digest(6));
@@ -3542,7 +3508,7 @@ mod tests {
     #[test]
     fn render_draws_at_the_size_given_and_only_rebuilds_on_a_change() {
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.set_digest(3, digest((0..8).map(|n| agent(&format!("m{n}"))).collect()));
         chat.render(&[want(3, 10, 4)]);
         let first = chat.shown(3).unwrap().clone();
@@ -3593,7 +3559,7 @@ mod tests {
     #[test]
     fn a_terminal_that_stops_being_an_agent_or_changes_program_loses_its_chat() {
         let mut chat = ChatState::default();
-        chat.set_default(true, None, true);
+        chat.programs.insert("claude".into());
         chat.adopt(&[row(5, "claude"), row(6, "claude")], Instant::now());
         chat.set_digest(5, digest(numbered(3)));
         chat.set_digest(6, digest(numbered(3)));
@@ -3603,35 +3569,34 @@ mod tests {
         // Claude exits to a shell: no agent, no chat, no digest, and the shell never adopts.
         let mut shell = row(5, "zsh");
         shell.agent = false;
-        // Claude replaced by codex: another session. Held for a second before it
-        // counts, so a blink is not an exit.
+        // Claude replaced by codex: another session, and codex is not remembered. Held for a
+        // second before it counts, so a blink is not an exit.
         let t0 = Instant::now();
         chat.adopt(&[shell.clone(), row(6, "codex")], t0);
         assert!(chat.has_view(5) && chat.has_view(6), "not yet");
         chat.adopt(&[shell, row(6, "codex")], t0 + FLAP);
         for terminal in [5, 6] {
+            assert!(!chat.wants_digest(terminal), "{terminal}");
             assert!(!chat.has_view(terminal), "{terminal}");
             assert_eq!(chat.scrolled(terminal), 0, "{terminal}");
         }
-        assert!(!chat.wants_digest(5), "a shell has no chat");
-        // The codex session is a new one: the default applies afresh, with no digest of the
-        // session that ended.
-        assert!(chat.wants_digest(6));
         chat.render(&[want(5, 10, 4)]);
         assert!(chat.shown(5).is_none());
 
-        // Claude starts again in the tab: the default applies afresh here too.
+        // Claude starts again in the tab: the remembered choice applies afresh, with no
+        // digest of the session that ended.
         chat.adopt(&[row(5, "claude"), row(6, "codex")], Instant::now());
         assert!(chat.wants_digest(5) && !chat.has_view(5));
+        assert!(!chat.wants_digest(6));
     }
 
     #[test]
     fn a_program_that_cannot_be_read_for_a_moment_is_not_another_program() {
         let mut chat = ChatState::default();
-        chat.toggle(5);
+        chat.toggle(5, None);
         chat.adopt(&[row(5, "claude")], Instant::now());
-        chat.toggle(5);
-        chat.toggle(5);
+        chat.toggle(5, None);
+        chat.toggle(5, None);
         chat.set_digest(5, digest(numbered(2)));
         let mut unread = row(5, "claude");
         unread.program = None;
@@ -3644,7 +3609,7 @@ mod tests {
     fn a_reused_terminal_id_starts_clean() {
         let mut chat = ChatState::default();
         chat.adopt(&[row(7, "claude")], Instant::now());
-        chat.toggle(7);
+        chat.toggle(7, Some("nobody"));
         chat.set_digest(7, digest(numbered(30)));
         chat.render(&[want(7, 10, 4)]);
         chat.scroll_by(7, true, 5);
@@ -3661,9 +3626,63 @@ mod tests {
     }
 
     #[test]
+    fn a_corrupt_memory_file_is_no_choice_and_never_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("interface-chat");
+        let mut bytes = b"\xff\xfe\x00\n".to_vec();
+        bytes.extend_from_slice("x".repeat(500).as_bytes());
+        bytes.extend_from_slice(b"\nbad\x1b[31mname\nclaude\n\n  codex  \n");
+        std::fs::write(&file, &bytes).unwrap();
+        let chat = ChatState::read(Some(file.clone()));
+        assert_eq!(
+            chat.programs.iter().map(String::as_str).collect::<Vec<_>>(),
+            ["claude", "codex"]
+        );
+        // A directory where the file should be, and a missing one: nothing on, no panic.
+        assert!(
+            ChatState::read(Some(dir.path().to_path_buf()))
+                .programs
+                .is_empty()
+        );
+        assert!(
+            ChatState::read(Some(dir.path().join("none")))
+                .programs
+                .is_empty()
+        );
+        // Writing over it replaces what was not a choice.
+        let mut chat = chat;
+        chat.toggle(1, Some("gemini"));
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "claude\ncodex\ngemini\n"
+        );
+    }
+
+    #[test]
+    fn two_interfaces_never_write_over_each_others_switch() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("interface-chat");
+        // Both started before either switched anything.
+        let mut one = ChatState::read(Some(file.clone()));
+        let mut two = ChatState::read(Some(file.clone()));
+        one.toggle(1, Some("claude"));
+        two.toggle(2, Some("codex"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "claude\ncodex\n");
+        // The first one switching claude off does not take codex with it.
+        one.toggle(1, Some("claude"));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "codex\n");
+        assert!(
+            one.programs.contains("codex"),
+            "it learned what the other wrote"
+        );
+        // No temp file is left behind.
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_scroll_or_a_new_height_does_not_lay_the_chat_out_again() {
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.set_digest(3, digest(numbered(40)));
         chat.render(&[want(3, 10, 4)]);
         assert_eq!(chat.layouts, 1);
@@ -3688,7 +3707,7 @@ mod tests {
         let text = "word ".repeat(4096 / 5);
         let items: Vec<Item> = (0..60).map(|_| agent(&text)).collect();
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.set_digest(3, digest(items));
         chat.render(&[want(3, 100, 30)]);
         let start = Instant::now();
@@ -3703,7 +3722,7 @@ mod tests {
     #[test]
     fn new_rows_arriving_while_scrolled_back_do_not_move_what_is_read() {
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.set_digest(3, digest(numbered(20)));
         chat.render(&[want(3, 10, 5)]);
         chat.scroll_by(3, true, 7);
@@ -3728,7 +3747,7 @@ mod tests {
     #[test]
     fn a_held_selection_keeps_its_text_even_at_the_bottom() {
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.set_digest(3, digest(numbered(20)));
         chat.render(&[want(3, 10, 5)]);
         let before = visible(&chat, 3);
@@ -3745,7 +3764,7 @@ mod tests {
     #[test]
     fn older_items_are_asked_for_at_the_top_and_put_in_front_without_moving_the_reader() {
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         let newest = Digest {
             revision: 9,
             first_seq: 10,
@@ -3792,7 +3811,7 @@ mod tests {
     #[test]
     fn an_older_page_of_another_revision_replaces_everything() {
         let mut chat = ChatState::default();
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.set_digest(
             3,
             Digest {
@@ -3834,7 +3853,7 @@ mod tests {
         chat.typed(3, b"a", t0);
         assert!(!chat.typing(3));
 
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.typed(3, b"a", t0);
         assert!(chat.typing(3));
         // An arrow is an escape sequence, not an Esc.
@@ -3853,9 +3872,11 @@ mod tests {
         assert!(chat.typing(3));
         assert!(chat.expire(t0 + Duration::from_secs(51)));
         assert!(!chat.typing(3));
+        // Never stored with the choice.
+        assert!(chat.programs.is_empty());
 
         chat.typed(3, b"a", t0);
-        chat.toggle(3);
+        chat.toggle(3, None);
         assert!(!chat.typing(3), "a switch ends it");
     }
 
@@ -3887,7 +3908,7 @@ mod tests {
     }
 
     fn on(chat: &mut ChatState, terminal: u32) {
-        chat.toggle(terminal);
+        chat.toggle(terminal, None);
     }
 
     fn page(revision: u64, items: Vec<Item>) -> Digest {
@@ -4307,7 +4328,7 @@ mod tests {
         assert!(chat.plan(now + Duration::from_secs(5)).is_empty());
         assert!(chat.plan(now + Duration::from_secs(11)).is_empty());
         assert_eq!(chat.plan(now + Duration::from_secs(14)).len(), 1);
-        chat.toggle(3);
+        chat.toggle(3, None);
         assert!(chat.plan(now + Duration::from_secs(60)).is_empty());
         assert_eq!(chat.wake_at(now), None);
     }
@@ -4461,8 +4482,10 @@ mod tests {
                 "this session is too large for chat, use the terminal",
             ),
         ] {
-            let mut chat = ChatState::default();
-            chat.toggle(3);
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("interface-chat");
+            let mut chat = ChatState::read(Some(file.clone()));
+            chat.toggle(3, Some("claude"));
             chat.plan(t0);
             assert_eq!(chat.refused(3, false, reason, t0), Some(said), "{reason}");
             assert!(!chat.wants_digest(3) && chat.is_refused(3), "{reason}");
@@ -4470,8 +4493,14 @@ mod tests {
                 chat.plan(t0 + Duration::from_secs(60)).is_empty(),
                 "{reason}"
             );
+            // The program's memory is the person's choice, not the daemon's.
+            assert_eq!(
+                std::fs::read_to_string(&file).unwrap(),
+                "claude\n",
+                "{reason}"
+            );
             // The person asking again is a fresh try.
-            chat.toggle(3);
+            chat.toggle(3, Some("claude"));
             assert!(!chat.is_refused(3) && chat.wants_digest(3));
         }
     }
@@ -4537,7 +4566,7 @@ mod tests {
         let mut chat = ChatState::default();
         on(&mut chat, 3);
         chat.plan(t0);
-        chat.toggle(3);
+        chat.toggle(3, None);
         chat.answered(3, false, false, page(1, numbered(2)), t0);
         assert!(!chat.has_view(3) && chat.digests.is_empty());
     }
@@ -4731,7 +4760,7 @@ mod tests {
     fn a_tab_that_blinks_keeps_its_chat_and_asks_for_nothing() {
         let t0 = Instant::now();
         let mut chat = ChatState::default();
-        chat.set_default(true, None, true);
+        chat.programs.insert("claude".into());
         chat.adopt(&[row(5, "claude")], t0);
         chat.plan(t0);
         chat.answered(5, false, false, page(1, numbered(3)), t0);

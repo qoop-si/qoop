@@ -6,7 +6,6 @@ qoop needs no configuration. For the few things worth changing there is one file
 ```toml
 prefix = "ctrl-a"   # ctrl- and one of a b e f g k l n o p r t u v w x y
 theme = "auto"      # auto | dark | light
-agent_view = "chat" # chat | terminal: how a new agent tab opens
 icons = "auto"      # auto | on | off: icons where they were seen to draw, plain elsewhere
 [notify]
 desktop = true
@@ -23,7 +22,6 @@ auto = true               # update this computer and the ones it connects to on 
 |---|---|---|
 | `prefix` | `"ctrl-a"` | the key before every command. `ctrl-b` suits tmux hands. `c d h i j m q s z` are refused: they are commands, backspace, tab, enter, detach or job control |
 | `theme` | `"auto"` | `auto` asks the terminal for its background and follows it, including when it switches between light and dark; `dark` and `light` fix it |
-| `agent_view` | `"chat"` | how a new agent tab opens: `chat` shows its conversation, `terminal` its screen. `ctrl-a t` flips one tab and nothing else. A tab that waits on a menu or a permission still shows its terminal |
 | `notify.desktop` | `true` | desktop notifications, see [Notifications](#notifications) |
 | `notify.sound` | `false` | a sound with each notification |
 | `sleep.idle_minutes` | `30` | a tab idle and unwatched this many minutes sleeps by itself; `0` is never. See [Sleep](#sleep) |
