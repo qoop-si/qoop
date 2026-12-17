@@ -1834,6 +1834,17 @@ pub fn paint(frame: &Frame) -> String {
     // is. Never empty: a blank row is a row that has to be explained.
     // qass's own idling and finishing is not the owner's to see to: only what he watches.
     let (_, watched) = sidebar::shown(frame.spaces, frame.rows);
+    // What the row has for the next line, past the park label and the zoom note it may share
+    // it with.
+    let label = match &park {
+        Some((_, ParkSpot::Notice(_, label))) => width::width(label),
+        _ => 0,
+    };
+    let zoom = match frame.chrome.zoomed {
+        true => width::width(&zoomed_note()) + 5,
+        false => 0,
+    };
+    let room = (frame.cols as usize).saturating_sub(label + zoom);
     let (notice, notice_role) = match (
         message,
         triage(
@@ -1842,6 +1853,7 @@ pub fn paint(frame: &Frame) -> String {
             frame.focused,
             frame.seen,
             frame.unseen,
+            room,
         ),
     ) {
         (Some(message), _) => (
@@ -2140,6 +2152,7 @@ fn triage(
     focused: u32,
     seen: &sidebar::Seen,
     unseen: &sidebar::Unseen,
+    room: usize,
 ) -> Option<String> {
     let row = *sidebar::queue(rows, focused, seen, unseen).first()?;
     let space = spaces
@@ -2154,9 +2167,15 @@ fn triage(
     } else {
         crate::sidebar::shown_state(row)
     };
-    Some(crate::keys::named(&format!(
-        "next: {space}/{} is {word}  ctrl-a tab",
-        crate::palette::label(row),
+    // Named as the inbox names it, by its conversation: several tabs of a space run `claude`,
+    // and that word alone reads as whichever of them is on screen. A long one gives way to the
+    // state and the key.
+    let line =
+        |name: &str| crate::keys::named(&format!("next: {space}/{name} is {word}  ctrl-a tab"));
+    let room = room.saturating_sub(width::width(&line("")));
+    Some(line(&sidebar::shorten_middle(
+        &sidebar::session_name(row),
+        room,
     )))
 }
 
@@ -7919,12 +7938,42 @@ mod tests {
         failed.state = "failed".to_string();
         let rows = [blocked_row(1, "codex"), failed];
         let (seen, unseen) = (sidebar::Seen::new(), sidebar::Unseen::new());
-        let words = triage(&rows, &spaces(), 1, &seen, &unseen).expect("one waits");
+        let words = triage(&rows, &spaces(), 1, &seen, &unseen, 80).expect("one waits");
         assert!(words.contains("claude is failed"), "{words}");
         assert_eq!(waiting(&rows, 1, &seen, &unseen), Some(theme::Role::Failed));
         // Nothing but the focused agent waits: nothing is next.
-        assert_eq!(triage(&rows[..1], &spaces(), 1, &seen, &unseen), None);
+        assert_eq!(triage(&rows[..1], &spaces(), 1, &seen, &unseen, 80), None);
         assert_eq!(waiting(&rows[..1], 1, &seen, &unseen), None);
+    }
+
+    /// Two agents of one space both run `claude`, the one on screen at work and the other done:
+    /// the line names the done one by its conversation, as the inbox does, never `app/claude`.
+    /// A long title gives way to the state and the key.
+    #[test]
+    fn the_next_line_names_the_agent_by_its_conversation() {
+        let mut here = blocked_row(1, "claude");
+        here.state = "working".to_string();
+        let mut done = blocked_row(2, "claude");
+        done.state = "idle".to_string();
+        done.status = Some("done".to_string());
+        done.agent_title = Some("Meeting notes".to_string());
+        let (seen, unseen) = (sidebar::Seen::new(), sidebar::Unseen::new());
+        let said = |rows: &[AgentRow], cols| {
+            triage(rows, &spaces(), 1, &seen, &unseen, cols).expect("one waits")
+        };
+        let mut rows = [here, done];
+        assert_eq!(
+            said(&rows, 80),
+            crate::keys::named("next: app/Meeting notes is done  ctrl-a tab")
+        );
+
+        rows[1].agent_title = Some("a very long conversation title ".repeat(4));
+        let line = said(&rows, 60);
+        assert_eq!(width::width(&line), 60, "{line}");
+        assert!(
+            line.ends_with(&crate::keys::named("\u{2026} is done  ctrl-a tab")),
+            "{line}"
+        );
     }
 
     /// Triage: one line saying what to do next, while something waits and the keyboard

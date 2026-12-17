@@ -1117,6 +1117,9 @@ struct State {
     cols: u16,
     lines: u16,
     message: Option<String>,
+    /// The last `<agent> is <state>` message and the agent it is about, so it goes when that
+    /// agent moves on, under whatever title it has by then.
+    said_of: Option<(u32, String)>,
     /// A terminal to move to once the loop can write the subscription for it.
     pending_focus: Option<u32>,
     /// Where the keyboard was before it went to qass's space, for `ctrl-a Q` to go back to.
@@ -9430,6 +9433,7 @@ where
         // missing hook is worth more than the word "connecting", which is gone by the time
         // anybody reads it.
         message: Some(CONNECTING.to_string()),
+        said_of: None,
         hint: notice,
         pending_focus: None,
         qass_back: None,
@@ -13902,6 +13906,14 @@ fn say_note(
 /// How long a command has to run before its end is worth a note: Warp's default.
 const COMMAND_NOTE_MS: u64 = 30_000;
 
+/// An agent's news for the notice row: its conversation, as the inbox names it, and what
+/// happened. A title too long for the row gives way to what happened.
+fn named_news(row: &AgentRow, what: &str, cols: u16) -> String {
+    let room = (cols as usize).saturating_sub(crate::width::width(what) + 1);
+    let name = sidebar::shorten_middle(&sidebar::session_name(row), room);
+    format!("{name} {what}")
+}
+
 /// What to tell the desktop about the command that has just finished in `row`, with
 /// whether it failed, or nothing. `before` is when the last command this interface saw
 /// finish there ended, and `None` when the terminal is new to it: a first sighting (a
@@ -17074,7 +17086,17 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                 {
                     state.rung.insert(row.terminal, stop);
                 }
-                if wants_someone && before.as_deref().is_some_and(|b| b != shown) {
+                let moved = before.as_deref().is_some_and(|b| b != shown);
+                // The agent moved on, answered or not: the line that said it needed a
+                // person has nothing left to say, and nothing else would take it down
+                // while the keyboard rests on a quiet pane.
+                if moved
+                    && let Some((_, said)) = state.said_of.take_if(|(of, _)| *of == row.terminal)
+                    && state.message.as_ref() == Some(&said)
+                {
+                    state.message = None;
+                }
+                if wants_someone && moved {
                     let runtime = match shown {
                         "blocked" => AgentRuntimeState::Blocked,
                         "failed" => AgentRuntimeState::Failed,
@@ -17085,16 +17107,9 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                     if !note(state, row, runtime) {
                         state.ring = true;
                     }
-                    state.message = Some(format!("{} is {shown}", sidebar::label(row)));
-                }
-                // The agent moved on, answered or not: the line that said it needed a
-                // person has nothing left to say, and nothing else would take it down
-                // while the keyboard rests on a quiet pane.
-                if let Some(was) = before.as_deref().filter(|b| *b != shown)
-                    && state.message.as_deref()
-                        == Some(format!("{} is {was}", sidebar::label(row)).as_str())
-                {
-                    state.message = None;
+                    let said = named_news(row, &format!("is {shown}"), state.cols);
+                    state.said_of = Some((row.terminal, said.clone()));
+                    state.message = Some(said);
                 }
                 // A screen agent that worked and now sits idle while the
                 // keyboard is elsewhere finished without ever reporting done.
@@ -17117,7 +17132,7 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                         if !note(state, row, AgentRuntimeState::Done) {
                             state.ring = true;
                         }
-                        state.message = Some(format!("{} finished", sidebar::label(row)));
+                        state.message = Some(named_news(row, "finished", state.cols));
                     }
                 }
                 // The one under the keyboard, finishing while the person is in another
@@ -19610,6 +19625,7 @@ mod tests {
             cols: 80,
             lines: 24,
             message: None,
+            said_of: None,
             hint: None,
             pending_focus: None,
             qass_back: None,
@@ -21427,6 +21443,7 @@ mod tests {
             cols: 80,
             lines: 24,
             message: None,
+            said_of: None,
             hint: None,
             pending_focus: None,
             qass_back: None,
@@ -21613,6 +21630,7 @@ mod tests {
             cols: 80,
             lines: 24,
             message: None,
+            said_of: None,
             hint: None,
             pending_focus: None,
             qass_back: None,
@@ -24163,6 +24181,44 @@ mod tests {
         state.message = Some("copied".to_string());
         index(&mut state, "working");
         assert_eq!(state.message.as_deref(), Some("copied"));
+    }
+
+    /// The line names the agent by its conversation and goes when the agent moves on, though
+    /// the conversation got another title meanwhile. A title too long for the row gives way to
+    /// the state.
+    #[test]
+    fn the_blocked_line_names_the_conversation_and_goes_after_a_new_title() {
+        let index = |state: &mut State, word: &str, title: &str| {
+            let mut asking = agent(1, 1, "claude", word);
+            asking.agent_title = Some(title.to_string());
+            apply(
+                state,
+                ControlResponse::Agents {
+                    id: "index".to_string(),
+                    splits: Vec::new(),
+                    agents: vec![asking, agent(2, 1, "claude", "idle")],
+                    qass_checks: None,
+                },
+                &mut 0,
+                &mut false,
+            );
+        };
+        let mut state = bare_state();
+        state.space = Some(1);
+        state.adopted = true;
+        state.focused = 2;
+        state.cols = 80;
+        index(&mut state, "working", "Meeting notes");
+        index(&mut state, "blocked", "Meeting notes");
+        assert_eq!(state.message.as_deref(), Some("Meeting notes is blocked"));
+        index(&mut state, "blocked", "Linear follow up");
+        index(&mut state, "working", "Linear follow up");
+        assert_eq!(state.message, None);
+
+        index(&mut state, "blocked", &"a long title ".repeat(20));
+        let said = state.message.clone().expect("said");
+        assert!(said.ends_with("\u{2026} is blocked"), "{said}");
+        assert_eq!(crate::width::width(&said), 80);
     }
 
     /// The first workspace list parks the bar: a keyboard adopted from
