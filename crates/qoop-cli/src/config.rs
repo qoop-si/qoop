@@ -65,7 +65,6 @@ fn show(json: bool) -> std::io::Result<()> {
                 "prefix": prefix,
                 "theme": c.theme.name(),
                 "icons": c.icons.name(),
-                "agent_view": c.agent_view.name(),
                 "copy_on_select": c.copy_on_select,
                 "notify.desktop": c.desktop,
                 "notify.sound": c.sound,
@@ -88,7 +87,6 @@ fn show(json: bool) -> std::io::Result<()> {
                 "prefix": config::prefixes(),
                 "theme": ["auto", "dark", "light"],
                 "icons": ["auto", "on", "off"],
-                "agent_view": ["chat", "terminal"],
                 "notify.done_sound": config::sounds_here(),
                 "notify.alert_sound": config::sounds_here(),
                 "notify.mute": qoop_runtime::config::MUTES,
@@ -115,7 +113,6 @@ fn show(json: bool) -> std::io::Result<()> {
     );
     println!("prefix = \"{prefix}\"");
     println!("theme = \"{}\"", c.theme.name());
-    println!("agent_view = \"{}\"", c.agent_view.name());
     println!("copy_on_select = {}", c.copy_on_select);
     println!("notify.desktop = {}", c.desktop);
     println!("notify.sound = {}", c.sound);

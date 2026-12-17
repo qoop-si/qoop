@@ -1138,8 +1138,6 @@ struct State {
     typed_at: std::collections::BTreeMap<u32, std::time::Instant>,
     /// The terminal this client showed last time, and where that is kept.
     last: LastFocus,
-    /// The folded spaces, and where they are kept (`shut` is what they are held in).
-    folds: Folds,
     /// Which terminals show their session as Chat instead of the terminal, and what it shows.
     chat: crate::chat_view::ChatState,
     /// A terminal to show once an index lists it, and until when: one `qoop focus` named
@@ -4935,11 +4933,6 @@ impl State {
 
     fn refresh_chat_at(&mut self, now: std::time::Instant) {
         self.chat.expire(now);
-        self.chat.set_default(
-            self.config.agent_view == crate::config::AgentView::Chat,
-            sidebar::qass_space(&self.spaces),
-            !self.spaces.is_empty(),
-        );
         self.chat.adopt(&self.rows, now);
         if let Some(said) = self.chat.take_note(self.focused) {
             self.message = Some(said.to_string());
@@ -8466,8 +8459,8 @@ fn copy_bounds(state: &State) -> crate::copy::Bounds {
 
 const CHAT_WAITS: &str = "chat shows once the agent has a conversation";
 
-/// `ctrl-a t`: show the focused agent's session as Chat, or the terminal as it is. This tab
-/// only: the next tab opens as the "Default agent view" setting says.
+/// `ctrl-a t`: show the focused agent's session as Chat, or the terminal as it is. Remembered
+/// for the agent's program, so its next tab starts the same way.
 fn toggle_chat(state: &mut State) {
     // A chat that is on can always be turned off, whatever the tab has become.
     let Some(row) = state
@@ -8478,8 +8471,8 @@ fn toggle_chat(state: &mut State) {
         state.message = Some("chat is for agent tabs".to_string());
         return;
     };
-    let terminal = row.terminal;
-    let on = state.chat.toggle(terminal);
+    let (terminal, program) = (row.terminal, row.program.clone());
+    let on = state.chat.toggle(terminal, program.as_deref());
     // Rows picked or scrolled to belong to the view that went.
     state.selection = None;
     state.anchor = None;
@@ -9346,96 +9339,6 @@ impl LastFocus {
     }
 }
 
-/// The spaces a person folded in the column, so a restart keeps them folded.
-///
-/// One id per line in `interface-folds`, beside `interface-focus` and read at start into
-/// [`State::shut`]; written whenever the set changes. Only this machine's spaces: a remote's
-/// ids move between runs. Best effort both ways, like [`LastFocus`].
-///
-/// The file is read again before every write and only this client's own change is applied to
-/// it, so two windows never drop each other's folds. A space that is asleep folds by itself
-/// and is not the person's fold: whatever the file says of it stays.
-///
-/// ponytail: keyed by the space's id, which the daemon may hand to a new space once the old
-/// one is gone, and that one then opens folded. Upgrade path: a space uuid on the wire. Two
-/// windows that change the same space at the same moment can still lose one write (read and
-/// rename are not one step), and a window only sees the other's folds at its next start.
-#[derive(Default)]
-struct Folds {
-    file: Option<std::path::PathBuf>,
-    /// This client's own folds as of its last write or read: what its next change is judged
-    /// against.
-    synced: sidebar::Shut,
-}
-
-impl Folds {
-    /// The local spaces `file` holds as folded (none without a file or one that cannot be read).
-    fn held(file: Option<&std::path::Path>) -> sidebar::Shut {
-        file.and_then(|f| std::fs::read_to_string(f).ok())
-            .map(|text| {
-                text.lines()
-                    .filter_map(|line| line.trim().parse::<i64>().ok())
-                    .filter(|id| !crate::mux::is_remote_workspace(*id))
-                    .collect()
-            })
-            .unwrap_or_default()
-    }
-
-    /// The keeper, and the folds `file` holds.
-    fn read(file: Option<std::path::PathBuf>) -> (Folds, sidebar::Shut) {
-        let held = Folds::held(file.as_deref());
-        let folds = Folds {
-            file,
-            synced: held.clone(),
-        };
-        (folds, held)
-    }
-
-    /// Write this client's change to the folds: a space it folded is added to what the file
-    /// holds now, one it opened (or that is gone) is taken out, and the rest is left as the
-    /// file has it. Before the first list nothing is known of any space, so nothing is written.
-    fn keep(&mut self, shut: &sidebar::Shut, spaces: &[qoop_runtime::control::WorkspaceRow]) {
-        if spaces.is_empty() {
-            return;
-        }
-        let local = |w: &&qoop_runtime::control::WorkspaceRow| {
-            !w.asleep && !crate::mux::is_remote_workspace(w.id)
-        };
-        let own: sidebar::Shut = spaces
-            .iter()
-            .filter(local)
-            .filter(|w| shut.contains(&w.id))
-            .map(|w| w.id)
-            .collect();
-        let opened = |id: &i64| match spaces.iter().find(|w| w.id == *id) {
-            Some(w) => local(&w) && !shut.contains(id),
-            None => true,
-        };
-        let removed: Vec<i64> = self.synced.iter().copied().filter(opened).collect();
-        if removed.is_empty() && own.is_subset(&self.synced) {
-            return;
-        }
-        let mut text = Folds::held(self.file.as_deref());
-        let before = text.clone();
-        text.extend(own.iter().copied());
-        for id in &removed {
-            text.remove(id);
-        }
-        if let Some(file) = self.file.as_ref().filter(|_| text != before) {
-            let text: String = text.iter().map(|id| format!("{id}\n")).collect();
-            // Written aside and renamed over, so nobody reads half a file.
-            let temp = file.with_extension(format!("{}", std::process::id()));
-            if std::fs::write(&temp, text).is_ok() {
-                let _ = std::fs::rename(&temp, file);
-            }
-        }
-        // What it knew, less what it let go, and what it folded: a sleeping space's fold stays
-        // known, so it is taken out of the file if the space goes.
-        self.synced.retain(|id| !removed.contains(id));
-        self.synced.extend(own);
-    }
-}
-
 /// The interface over a connection that has already done its handshake: a local socket,
 /// an `ssh` running `qoop relay`, or the mux that puts several daemons behind one stream.
 pub async fn run_stream<S>(
@@ -9475,11 +9378,9 @@ where
 {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (cols, lines) = client::outer_size();
-    let (folds, shut) = Folds::read(
-        last_focus
-            .as_ref()
-            .map(|f| f.with_file_name("interface-folds")),
-    );
+    let chat_file = last_focus
+        .as_ref()
+        .map(|f| f.with_file_name("interface-chat"));
     let mut state = State {
         armed: None,
         drawer: None,
@@ -9542,9 +9443,8 @@ where
             ..Default::default()
         },
         typed_at: Default::default(),
-        chat: crate::chat_view::ChatState::default(),
+        chat: crate::chat_view::ChatState::read(chat_file),
         last: LastFocus::read(last_focus, own_focus),
-        folds,
         show_when_listed: None,
         zoom_asked: None,
         elsewhere: None,
@@ -9572,7 +9472,7 @@ where
         inbox: sidebar::Inbox::default(),
         inbox_drag: None,
 
-        shut,
+        shut: sidebar::Shut::new(),
         doze_open: sidebar::Shut::new(),
         between: sidebar::Betweens::new(),
         closed: Default::default(),
@@ -9943,7 +9843,6 @@ where
             if !state.in_qass() {
                 state.last.keep(state.focused);
             }
-            state.folds.keep(&state.shut, &state.spaces);
             // The questions pane of the tab on screen, settled before the paint, so the frame and a
             // click read the cards it stands over.
             if state.tabq_settle() {
@@ -19721,7 +19620,6 @@ mod tests {
             board: Default::default(),
             typed_at: Default::default(),
             last: LastFocus::default(),
-            folds: Folds::default(),
             chat: Default::default(),
             show_when_listed: None,
             zoom_asked: None,
@@ -19823,12 +19721,7 @@ mod tests {
             click: None,
             gone: Default::default(),
             nowhere: false,
-            // The raw terminal, so a test of the screen starts from it; the default view
-            // has tests of its own.
-            config: crate::config::Config {
-                agent_view: crate::config::AgentView::Terminal,
-                ..crate::config::Config::default()
-            },
+            config: crate::config::Config::default(),
             snapshots: std::collections::BTreeMap::new(),
             last_seen: std::collections::BTreeMap::new(),
             previewing: false,
@@ -21544,7 +21437,6 @@ mod tests {
             board: Default::default(),
             typed_at: Default::default(),
             last: LastFocus::default(),
-            folds: Folds::default(),
             chat: Default::default(),
             show_when_listed: None,
             zoom_asked: None,
@@ -21646,12 +21538,7 @@ mod tests {
             click: None,
             gone: Default::default(),
             nowhere: false,
-            // The raw terminal, so a test of the screen starts from it; the default view
-            // has tests of its own.
-            config: crate::config::Config {
-                agent_view: crate::config::AgentView::Terminal,
-                ..crate::config::Config::default()
-            },
+            config: crate::config::Config::default(),
             closing: None,
             armed: None,
             drawer: None,
@@ -21736,7 +21623,6 @@ mod tests {
             board: Default::default(),
             typed_at: Default::default(),
             last: LastFocus::default(),
-            folds: Folds::default(),
             chat: Default::default(),
             show_when_listed: None,
             zoom_asked: None,
@@ -21838,12 +21724,7 @@ mod tests {
             click: None,
             gone: Default::default(),
             nowhere: false,
-            // The raw terminal, so a test of the screen starts from it; the default view
-            // has tests of its own.
-            config: crate::config::Config {
-                agent_view: crate::config::AgentView::Terminal,
-                ..crate::config::Config::default()
-            },
+            config: crate::config::Config::default(),
         };
         let area = pane_area(&state);
         let mut layout = Layout::single(1);
@@ -23899,76 +23780,6 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&file).expect("read"), "4\n");
         state.last.keep(crate::mux::REMOTE_TERMINAL | 3);
         assert_eq!(std::fs::read_to_string(&file).expect("read"), "4\n");
-    }
-
-    /// A fold survives a restart: what the keeper wrote is what the next start holds folded.
-    /// Remote spaces and spaces that are asleep are left out, and a file that is junk is no fold.
-    #[test]
-    fn folded_spaces_are_kept_across_a_restart_and_remote_ones_are_left_out() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let file = dir.path().join("interface-folds");
-        let remote = (1i64 << 40) | 5;
-        assert!(crate::mux::is_remote_workspace(remote));
-        let spaces = vec![space(2, "api"), space(3, "web"), space(remote, "m:db"), {
-            let mut sleeping = space(4, "old");
-            sleeping.asleep = true;
-            sleeping
-        }];
-
-        let (mut folds, held) = Folds::read(Some(file.clone()));
-        assert!(held.is_empty(), "no file, no fold");
-        let shut: sidebar::Shut = [2, remote, 4].into_iter().collect();
-        folds.keep(&shut, &[]);
-        assert!(!file.exists(), "nothing is known of any space yet");
-        folds.keep(&shut, &spaces);
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), "2\n");
-
-        let (mut next, held) = Folds::read(Some(file.clone()));
-        assert_eq!(held, [2].into_iter().collect::<sidebar::Shut>());
-
-        // Opened again, the file says so; no temporary file is left beside it.
-        next.keep(&sidebar::Shut::new(), &spaces);
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), "");
-        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 1);
-
-        std::fs::write(&file, format!("junk\n3\n{remote}\n\u{0}\n")).expect("write");
-        let (_, held) = Folds::read(Some(file));
-        assert_eq!(
-            held,
-            [3].into_iter().collect::<sidebar::Shut>(),
-            "a remote id and junk are skipped"
-        );
-    }
-
-    /// Two windows on one folds file apply their own changes only: neither drops the other's
-    /// fold, and a space that sleeps stays folded in the file.
-    #[test]
-    fn two_windows_never_drop_each_others_folds_and_a_sleeping_space_stays_folded() {
-        let dir = tempfile::tempdir().expect("a directory");
-        let file = dir.path().join("interface-folds");
-        let mut spaces = vec![space(2, "api"), space(3, "web"), space(4, "old")];
-        let shut = |ids: &[i64]| ids.iter().copied().collect::<sidebar::Shut>();
-
-        // Both started before either folded anything.
-        let (mut one, _) = Folds::read(Some(file.clone()));
-        let (mut two, _) = Folds::read(Some(file.clone()));
-        one.keep(&shut(&[2]), &spaces);
-        two.keep(&shut(&[3]), &spaces);
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), "2\n3\n");
-
-        // The first opens its space: the second's fold stays.
-        one.keep(&shut(&[]), &spaces);
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), "3\n");
-
-        // The second's space falls asleep (it folds by itself there): the file still has it.
-        spaces[1].asleep = true;
-        two.keep(&shut(&[3]), &spaces);
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), "3\n");
-        // And a space that is gone is taken out.
-        spaces.remove(1);
-        two.keep(&shut(&[]), &spaces);
-        assert_eq!(std::fs::read_to_string(&file).expect("read"), "");
-        assert_eq!(std::fs::read_dir(dir.path()).expect("dir").count(), 1);
     }
 
     /// Two windows come back after a move with one focus file between them, holding what the
@@ -30469,7 +30280,7 @@ mod tests {
         state
             .asks
             .take(vec![ask_about_nothing(1, "korea")], Vec::new());
-        state.chat.toggle(5);
+        state.chat.toggle(5, Some("claude"));
         asks_toggle(&mut state);
         let Some((terminal, line)) = asks_keys(&mut state, b"o", 1).paste else {
             panic!("pasted")
@@ -31780,7 +31591,7 @@ mod tests {
     }
 
     fn switch_on(s: &mut State, terminal: u32, first: &str) {
-        s.chat.toggle(terminal);
+        s.chat.toggle(terminal, Some("claude"));
         s.chat.set_digest(terminal, chat_digest(first));
         s.refresh_chat();
     }
@@ -31847,6 +31658,20 @@ mod tests {
         assert!(plain(&screen::paint(&s.frame())).contains("fix the build"));
     }
 
+    /// Nobody switched anything to chat: every agent tab, the ones a start finds and the ones
+    /// opened later, is its terminal.
+    #[test]
+    fn an_agent_tab_opens_as_its_terminal() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = chat_single();
+        s.chat = crate::chat_view::ChatState::read(Some(dir.path().join("interface-chat")));
+        s.refresh_chat();
+        s.rows.push(agent(7, 2, "claude", "idle"));
+        s.refresh_chat();
+        assert_eq!(s.chat.wanting().count(), 0);
+        assert!(plain(&screen::paint(&s.frame())).contains("PTYTEXT"));
+    }
+
     #[test]
     fn a_shell_never_switches_and_the_choice_is_refused_in_words() {
         let mut s = chat_single();
@@ -31857,27 +31682,21 @@ mod tests {
     }
 
     #[test]
-    fn the_default_agent_view_decides_how_a_new_tab_opens_and_a_switch_is_that_tab_only() {
+    fn the_switch_is_remembered_for_the_program_and_the_next_tab_starts_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("interface-chat");
         let mut s = chat_single();
-        s.config.agent_view = crate::config::AgentView::Chat;
-        s.rows.push(agent(7, 2, "claude", "idle"));
-        s.refresh_chat();
-        assert!(s.chat.wants_digest(2) && s.chat.wants_digest(7));
-
-        // The switch on tab 2 turns off that tab alone, and a new tab still opens in chat.
-        s.focused = 2;
+        s.chat = crate::chat_view::ChatState::read(Some(file.clone()));
         toggle_chat(&mut s);
-        s.rows.push(agent(8, 2, "claude", "idle"));
-        s.refresh_chat();
-        assert!(!s.chat.wants_digest(2));
-        assert!(s.chat.wants_digest(7) && s.chat.wants_digest(8));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "claude\n");
 
-        // A change of the setting reaches the tabs opened after it.
-        s.config.agent_view = crate::config::AgentView::Terminal;
-        s.rows.push(agent(9, 2, "codex", "idle"));
-        s.refresh_chat();
-        assert!(!s.chat.wants_digest(9));
-        assert!(s.chat.wants_digest(8), "a tab already open keeps its view");
+        let mut next = chat_single();
+        next.chat = crate::chat_view::ChatState::read(Some(file));
+        next.rows.push(agent(7, 2, "claude", "idle"));
+        next.rows.push(agent(8, 2, "codex", "idle"));
+        next.refresh_chat();
+        assert!(next.chat.wants_digest(2) && next.chat.wants_digest(7));
+        assert!(!next.chat.wants_digest(8));
     }
 
     #[test]
@@ -32340,7 +32159,7 @@ mod tests {
         assert_eq!(copy_row(&s, 2).as_deref(), Some("on it"));
         leave_copy(&mut s);
 
-        s.chat.toggle(2);
+        s.chat.toggle(2, Some("claude"));
         assert!(s.pane_wants_mouse(), "the terminal's mouse is back");
         assert_eq!(s.live_behind(), 50);
         assert_eq!(window_rows(&s)[0], "PTYTEXT");
@@ -32349,7 +32168,7 @@ mod tests {
     #[test]
     fn the_chat_scrolls_from_the_bottom_and_says_so() {
         let mut s = chat_single();
-        s.chat.toggle(2);
+        s.chat.toggle(2, Some("claude"));
         let items = (0..40)
             .map(|n| qoop_parsed::Item::Agent {
                 seq: n,
@@ -32474,7 +32293,7 @@ mod tests {
 
         // A digest arrives: the terminal turns into a chat.
         let mut s = chat_single();
-        s.chat.toggle(2);
+        s.chat.toggle(2, Some("claude"));
         s.refresh_chat();
         held(&mut s);
         s.chat.set_digest(2, chat_digest("fix the build"));
@@ -32538,7 +32357,7 @@ mod tests {
     #[test]
     fn a_chat_that_is_on_can_be_turned_off_whatever_the_tab_has_become() {
         let mut s = chat_single();
-        s.chat.toggle(2);
+        s.chat.toggle(2, None);
         s.rows[1].agent = false;
         toggle_chat(&mut s);
         assert!(!s.chat.wants_digest(2));
@@ -32548,7 +32367,7 @@ mod tests {
     #[test]
     fn rows_arriving_under_a_selection_do_not_move_the_text_it_covers() {
         let mut s = chat_single();
-        s.chat.toggle(2);
+        s.chat.toggle(2, Some("claude"));
         s.chat.set_digest(2, numbered_digest(30));
         s.refresh_chat();
         let before = window_rows(&s);
@@ -32642,7 +32461,7 @@ mod tests {
     /// A chat showing in place of the terminal: the person's line on row 0, a tool on row 2.
     fn chat_with_tool() -> State {
         let mut s = chat_single();
-        s.chat.toggle(2);
+        s.chat.toggle(2, Some("claude"));
         let mut page = chat_digest("go");
         page.items.truncate(1);
         page.items.push(chat_tool("t1", "make"));
@@ -33015,7 +32834,7 @@ mod tests {
         let mut s = tiled_state();
         s.palette = None;
         let (mut request, mut dirty) = (0, false);
-        s.chat.toggle(2);
+        s.chat.toggle(2, Some("claude"));
         asked_chat(&mut s);
         // The keyboard is on terminal 1; the refusal is about 2.
         apply(
@@ -33039,7 +32858,7 @@ mod tests {
         // The old daemon's notice is kept per tab the same way.
         let mut s = tiled_state();
         s.palette = None;
-        s.chat.toggle(2);
+        s.chat.toggle(2, Some("claude"));
         asked_chat(&mut s);
         apply(
             &mut s,
@@ -33133,7 +32952,7 @@ mod tests {
         s.palette = None;
         s.rows.push(agent(9, 5, "claude", "idle"));
         for terminal in [1, 2, 9] {
-            s.chat.toggle(terminal);
+            s.chat.toggle(terminal, None);
             s.chat.set_digest(terminal, chat_digest("fix"));
         }
         let now = std::time::Instant::now();
