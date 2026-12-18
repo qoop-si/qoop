@@ -8,7 +8,7 @@
 //! Asserted over the registered handlers rather than over a list somebody maintains: a list
 //! stops covering the surface the first time an action is added.
 
-use qoop_runtime::control::{ControlRequest, ScheduleOp};
+use qoop_runtime::control::{ConnectionChange, ControlRequest, ScheduleOp};
 
 /// What the client can do, and the protocol method behind each one.
 ///
@@ -212,6 +212,35 @@ fn actions() -> Vec<Action> {
                     id: "a".into(),
                     workspace: 1,
                     dir: "/tmp".into(),
+                })
+            },
+        },
+        Action {
+            name: "choose what a space's agents may use",
+            method: || {
+                Method::Control(ControlRequest::SetSpaceConnection {
+                    id: "a".into(),
+                    workspace: 1,
+                    connection: "c1".into(),
+                    label: "gh".into(),
+                    provider: "github".into(),
+                    account: Some("qoopsy".into()),
+                    change: ConnectionChange::Read,
+                })
+            },
+        },
+        Action {
+            name: "see which connections an agent gets",
+            method: || Method::Control(ControlRequest::McpScope { id: "a".into() }),
+        },
+        Action {
+            name: "say how a space's connection is doing",
+            method: || {
+                Method::Control(ControlRequest::ConnectionHealth {
+                    id: "a".into(),
+                    workspace: 1,
+                    connection: "c1".into(),
+                    health: qoop_runtime::control::Health::Unreachable,
                 })
             },
         },
@@ -1143,6 +1172,22 @@ fn every_control_method_is_reachable_from_some_action() {
             workspace: 0,
             dir: String::new(),
         },
+        ControlRequest::SetSpaceConnection {
+            id: String::new(),
+            workspace: 0,
+            connection: String::new(),
+            label: String::new(),
+            provider: String::new(),
+            account: None,
+            change: ConnectionChange::Remove,
+        },
+        ControlRequest::McpScope { id: String::new() },
+        ControlRequest::ConnectionHealth {
+            id: String::new(),
+            workspace: 0,
+            connection: String::new(),
+            health: qoop_runtime::control::Health::Ready,
+        },
         ControlRequest::MoveWorkspace {
             id: String::new(),
             workspace: 0,
@@ -1358,6 +1403,9 @@ fn every_control_method_is_reachable_from_some_action() {
             | ControlRequest::SetWorkspaceInk { .. }
             | ControlRequest::SetSpaceGoal { .. }
             | ControlRequest::SetSpaceDir { .. }
+            | ControlRequest::SetSpaceConnection { .. }
+            | ControlRequest::McpScope { .. }
+            | ControlRequest::ConnectionHealth { .. }
             | ControlRequest::MoveWorkspace { .. }
             | ControlRequest::SetKeepAwake { .. }
             | ControlRequest::SetQassSkip { .. }

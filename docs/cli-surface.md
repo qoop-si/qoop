@@ -64,7 +64,7 @@ a claim nobody has to keep.
 | `qoop schedule runs <id\|name> [--limit N] [--json]` | its runs, newest first (10, or `--limit` 1 to 100): a line each with when it started, what became of it (`done in 12m`, `running for 1h 5m`, `starting`, a skip or start failure as its result says) and its tab, and its report (the agent's last message) under it, indented; `<name> has not run yet` when none; `--json` prints the runs. A run is `done` once its turn ended, nothing runs in the background and it stayed so 15 s (2 hours after its turn end whatever still runs); a `done` run of a schedule with no `--to` closes the tab it opened a minute later unless the agent worked again, failed, was looked at, runs something, has an open question, ended its last turn asking you something or has a task waiting on a human, so this is where its report stays | no |
 | `qoop schedule edit <id\|name> [--name NAME] [--cron "<m h dom mon dow>" \| --at <time> \| --watch "<command>"] [--every ...] [--quiet ...] [--to TAB] [--agent NAME] [--cwd DIR] [--space NAME] [-- <prompt>]` | change a schedule in place: what is given replaces what it has, checked as `add` checks it, and its id and its run history stay. A new timing (one of `--cron`, `--at`, `--watch`) starts from now, so nothing of the old one is caught up; a run that is going still reports to its own row. A watch whose command changed starts over with nothing seen. `--to ""` and `--quiet ""` clear them; `--every` and `--quiet` on a schedule that is not a watch are refused. Prints `changed <id> <name>: <when>, next <time>`, and with a `to` where runs go now | no |
 | `qoop schedule pause\|resume\|rm\|run <id\|name>` | stop one firing; let it fire again from now on (what came due while paused is not caught up); forget it; or start it now, as a run of its own that leaves its next time alone | no |
-| `qoop doctor [--json] [--new <file>]` | whether the board, qass's questions and the agents tell one truth, read-only: one line per thing that does not hold (I1 an item closed in the last day still has a task that claimed done or whose tab is gone or asleep; I4 an agent at rest waiting on the owner with no live card; I6 a live card whose tab closed, or with no tab while qass has none), nothing when all hold. Exit 0 clean, 1 findings, 3 when a read could not be made, each skipped check named. `--new` prints only findings whose id is not in the file, its exit code counting only those, and keeps the current ids there | no |
+| `qoop doctor [--json] [--new <file>]` | whether the board, qass's questions and the agents tell one truth, read-only: one line per thing that does not hold (I1 an item closed in the last day still has a task that claimed done or whose tab is gone or asleep; I4 an agent at rest waiting on the owner with no live card; I6 a live card whose tab closed, or with no tab while qass has none), and, in the qoop app build, T1 an agent on this computer without the `qoop` MCP entry (or with a server of its own by that name, or a configuration that cannot be read) and T2 OpenCode running as a shared service, whose agents get no connections; nothing when all hold. Exit 0 clean, 1 findings, 3 when a read could not be made, each skipped check named. `--new` prints only findings whose id is not in the file, its exit code counting only those, and keeps the current ids there | no |
 | `qoop send <terminal> [--paste] <text>` | type into another terminal, over the addressed terminal channel; after `--` every word is text, dashes included. `--paste` sends the text as a paste, inside the bracketed paste markers when the program asked for them, and `--enter` 300 ms after it. Text and keys are refused while a person is at that terminal (their keys from the interface, the phone, the browser or `qoop attach` since their last Enter, in the last 180 s: an unsent draft; a line already sent, and a dialog answered from a card or the phone, hold nothing), naming the second it frees | no |
 | `qoop send <terminal> --key <name>` | press named keys in another terminal, one frame each: `enter esc tab shift-tab backspace space up down left right home end pageup pagedown ctrl-a..ctrl-z`; arrows follow the program's cursor key mode | no |
 | `qoop read <terminal> [--lines N] [--json] [--watch]` | print another terminal's current screen; `--json` prints it as styled runs (`{"cols","cursor","behind","alt","rows":[[{"t","fg","bg","b",...}]]}`, colours as hex), `--watch` again on each change, at most about every 150 ms, without sending a size | no |
@@ -101,8 +101,8 @@ a claim nobody has to keep.
 | `qoop park [--off]` | the agent in this terminal (`QOOP_TERMINAL`) sets itself aside to answer later, or takes that back with `--off`. Run it inside the agent's own turn: the row reads working until the turn ends and parked after. Refused with `only an agent can be saved` in a terminal that is no agent; without `QOOP_TERMINAL` it says so and starts no daemon | no |
 | `qoop reload-manifests` | re-read the agent-detection overrides without restarting the daemon | no |
 | `qoop hooks status` | which agents' hooks are installed, and whether they are current | no |
-| `qoop hooks install [agent...]` | write an agent's hook and register it in that agent's own configuration, beside whatever is already there | no |
-| `qoop hooks uninstall [agent...]` | take out exactly what was installed | no |
+| `qoop hooks install [agent...]` | write an agent's hook and register it in that agent's own configuration, beside whatever is already there; in the qoop app build also the `qoop` MCP server (`qoop mcp`) in Claude Code, Codex, Gemini CLI and OpenCode, never over a server of the person's own with that name. The daemon adds both by itself for an agent installed later | no |
+| `qoop hooks uninstall [agent...]` | take out exactly what was installed, the `qoop` MCP server with it; OpenCode's file is its own and is not edited, so for OpenCode it prints the line to delete | no |
 | `qoop skills status` | which agents' skills are installed, and whether they are current | no |
 | `qoop skills install [agent...]` | teach an agent what qoop is for, beside whatever skills it already has; with no agent named, only the ones on this machine | no |
 | `qoop skills uninstall [agent...]` | take out exactly what was installed | no |
@@ -149,6 +149,11 @@ a claim nobody has to keep.
 | `qoop devices ls` | the phones paired with this computer, with their key fingerprints | no |
 | `qoop devices rm <name>` | unpair a phone, by its name or its key fingerprint; the running bridge closes its open streams at once | no |
 | `qoop bridge` | the phones' end of this machine, in the foreground: one outbound connection to the hub, piping each paired phone to this machine's qoop while it runs; `qoop bridge reload` puts the installed bridge service back on the binary now on disk (nothing when there is none), after a replaced binary | yes |
+| `qoop connect` | open the account's connections page (`/connect` on the hub this computer signed in to, qoop.si by default) in the browser, and print its address for a computer reached over ssh: GitHub, Slack and Linear are connected there, once per account | yes |
+| `qoop connect ls [--space <space>]` | the account's connections (label, service, account), or with `--space` the ones that space gets and whether each is read only or read and write | yes |
+| `qoop connect use <label> --space <space> [--write]` | give a space one of the account's connections, read only unless `--write`; its agents get the tools through the `qoop` MCP server, Claude Code and OpenCode within seconds, Codex and Gemini at their next start. From inside a qoop tab, giving a new connection is refused with where to do it instead (the phone, or a terminal outside qoop), and so is a switch from read to write (the TUI or the phone): a guardrail against an agent widening its own space, not a sandbox | yes |
+| `qoop connect drop <label> --space <space>` | take a connection away from a space; allowed from anywhere, a tab too | no |
+| `qoop mcp` | the `qoop` MCP server, started by an agent on stdin and stdout, never by a person: it serves the tools of the connections the agent's space gets, found from the process tree of the asking agent and not from its environment, read-only tools only unless the space has the connection for writing. An agent outside a qoop tab, or under OpenCode's shared service (`opencode serve --service`), gets none; OpenCode run `--standalone` gets them. `qoop hooks install` puts it in Claude Code, Codex, Gemini CLI and OpenCode | yes |
 | `qoop update [--check]` | ask qoop.si for the newest release for this computer (macOS or Linux, arm64 or x86_64) and replace this one with it, then ask this computer's daemon and each saved remote's to move onto it (a working agent or a running command is never ended: a daemon that can hand its tabs over keeps them running and waits for nothing, any other moves once nothing there is working, then ends idle tabs and restores them, agents resumed in their conversations); `--check` only notes what is newest; a release build's daemon also runs it as `--auto` every six hours, saved remotes included, unless `[update] auto = false` ([docs/update.md](update.md#updating-on-its-own)) | yes |
 | `qoop uninstall [--yes]` | take qoop off this computer: the steps of the Uninstall docs page in order (the notch on a Mac, `hooks uninstall`, `skills uninstall`, `icons uninstall` on a Mac, `logout`, `stop`, the config, data, cache and logs directories, `~/.cache/qoop` on a Mac, `~/.local/bin/qoro`, the `qoop` on PATH that is running). It lists them and asks first, `--yes` skips the question. Refused, with nothing touched, inside a qoop tab, when the running binary is not the `qoop` on PATH, when a directory is the root, the home or too shallow, and in a build without the phone part on a computer that has an account key. It stops at the first step that fails, and when a bridge service is left (a phone is still paired) it says to `qoop devices rm` first | no |
 | `qoop --handoff-formats` | the handover layout this build takes over from, which a daemon about to move onto it asks first; a build from before it fails the question | no |
@@ -175,12 +180,17 @@ nonzero.
 
 The phone and account commands (pair, devices, bridge, login and logout) are part of the
 release, not of this repository: a build from source says it has no phone support for them,
-and a bridge reload does nothing.
+and a bridge reload does nothing. So are `qoop connect` and `qoop mcp`: a build from source
+says they need the qoop app, and writes no `qoop` MCP server into any agent.
 
 The rows that say yes are each the point of their row: `qoop update` reaches qoop.si for the
 releases, and `qoop pair`, `qoop bridge`, `qoop login` and `qoop logout` reach the hub, and
 only once a person has asked for a phone or an account; `qoop report send`, `delete` and
-`inbox` reach the hub this machine signed in to, and only when asked for one note. Two
+`inbox` reach the hub this machine signed in to, and only when asked for one note;
+`qoop connect` reaches that hub for the account's connections, and `qoop mcp` reaches it for
+a short-lived token per connection and then the provider's own MCP server (GitHub, Slack or
+Linear) for the tools, only for the connections the agent's space was given; the tool calls
+never pass through the hub. Two
 things a release build's daemon does on its own: it starts `qoop update --auto` every few
 hours (ADR-019), and it sends the day's usage counts to qoop.si (ADR-023, `qoop telemetry off`
 stops it). Nothing else touches the network: no control plane, and a machine that never
@@ -192,7 +202,9 @@ The gate skips the rows that say yes: with the network blackholed `qoop update` 
 closed with "cannot reach the releases" and `qoop pair` fails naming the hub it could
 not reach, leaving no key, device list or service behind; both are the failure a person
 without a network gets, and asserting byte-identical output for them would be asserting
-that the network is reachable.
+that the network is reachable. `qoop connect` and `qoop mcp` are skipped the same way: with
+the hub out of reach `qoop connect ls` fails with the error, and `qoop mcp` offers no tools and
+says why on its stderr, which the agent keeps in its log.
 
 ## What "the same result" means
 
