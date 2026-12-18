@@ -382,7 +382,8 @@ pub fn with_descendants(
 /// main turn over the tab reads idle: a sleep would end the agent's work with it. Claude
 /// draws a panel below the prompt box while any exist: a footer line that ends
 /// `↓ to manage` (`↓ to resume subagent` once one is stopped, `enter to view tasks` while the
-/// person is in the panel, cut to `…` in a narrow tab), then the lead's own row
+/// person is in the panel, `↑/↓ to select` or `enter to view · x to stop` from 2.1.351 with the
+/// selected row starting `❯ `, cut to `…` in a narrow tab), then the lead's own row
 /// (`⏺ main`), then one `◯` row per agent. With only a workflow running the lead row is
 /// left out. A running agent's row has its counter (`4s · ↓ 35.8k tokens`), last or
 /// followed by a note (`· ⚠ Large workflow`); a finished
@@ -393,7 +394,7 @@ pub fn with_descendants(
 /// required, and the lead row unless every row below the footer is a `◯` row, so a panel
 /// quoted in an answer (a `qoop read` of another tab, with the real prompt and footer below
 /// it) is not mistaken for one; a cut footer is only taken with the lead row under it.
-/// Measured on Claude Code 2.1.284 and 2.1.346. Pure, so the measured screens are its tests.
+/// Measured on Claude Code 2.1.284, 2.1.346 and 2.1.351. Pure, so the measured screens are its tests.
 pub fn running_background_agents(screen: &[String]) -> usize {
     background_agent_rows(screen)
         .into_iter()
@@ -446,10 +447,14 @@ fn background_agent_rows(screen: &[String]) -> Vec<&str> {
         row.ends_with("↓ to manage")
             || row.ends_with("↓ to resume subagent")
             || row.ends_with("enter to view tasks")
+            // A row selected (2.1.351): the whole footer is `↑/↓ to select` on the lead row,
+            // `enter to view · x to stop` on an agent's.
+            || row.trim_start() == "↑/↓ to select"
+            || row.ends_with("enter to view · x to stop")
     };
     // A footer cut in a narrow tab, which a panel row cut the same way is not.
     let cut = |row: &String| {
-        let row = row.trim();
+        let row = row.trim().trim_start_matches("❯ ");
         row.ends_with('…') && row.contains(" · ") && !row.starts_with(['◯', '⏺', '●'])
     };
     let (footer, was_cut) = match screen.iter().rposition(whole) {
@@ -461,7 +466,8 @@ fn background_agent_rows(screen: &[String]) -> Vec<&str> {
     };
     let rows: Vec<&str> = screen[footer + 1..]
         .iter()
-        .map(|row| row.trim())
+        // The selected row starts `❯ ` (2.1.351).
+        .map(|row| row.trim().trim_start_matches("❯ "))
         .filter(|row| !row.is_empty())
         .collect();
     // Claude Code draws its record mark `⏺` on macOS and `●` elsewhere (seen on Linux).
@@ -1404,6 +1410,55 @@ mod tests {
         // A line of an answer cut like a footer, over a quoted row: no lead row follows it.
         let prose = screen(&["see a · b…", "  ◯ x  y    4s · ↓ 1k tokens"]);
         assert_eq!(running_background_agents(&prose), 0);
+    }
+
+    #[test]
+    fn a_panel_with_a_selected_row_still_counts() {
+        // Measured: Claude Code 2.1.351 in an 80 column qoop tab, a background sub-agent
+        // running `sleep 240`. One `↓` selects the lead row and the whole footer becomes
+        // `↑/↓ to select`; a second `↓` selects the agent's row and the footer reads
+        // `enter to view · x to stop`. The selected row starts `❯ `. The task description is
+        // put in other words of the same length.
+        let lead = screen(&[
+            "✻ Waiting for 1 background agent to finish",
+            "",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "❯\u{a0}is the agent done",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  ↑/↓ to select",
+            "",
+            "❯ ⏺ main",
+            "  ◯ general-purpose  Running a shell command: sleep… 1m 8s · ↓ 30.0k tokens",
+        ]);
+        assert_eq!(running_background_agents(&lead), 1);
+        let agent = screen(&[
+            "✻ Waiting for 1 background agent to finish",
+            "",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "❯\u{a0}is the agent done",
+            "────────────────────────────────────────────────────────────────────────────────",
+            "  enter to view · x to stop",
+            "",
+            "  ⏺ main",
+            "❯ ◯ general-purpose  Running a shell command: sleep… 1m 5s · ↓ 30.0k tokens",
+        ]);
+        assert_eq!(running_background_agents(&agent), 1);
+        // In a narrow tab a selected row cut like the footer is still a row, not the footer
+        // (not measured: built from the two screens above and the cut stopped one below).
+        let narrow = screen(&[
+            "  enter to view · x to…",
+            "  ⏺ main",
+            "❯ ◯ general-purpose  Running a she… stopped · 42s · ↓ 31.9k…",
+        ]);
+        assert_eq!(stopped_background_agents(&narrow), 1);
+        // The same words in an answer, with the real prompt and footer below: no panel.
+        let quoted = screen(&[
+            "  ↑/↓ to select",
+            "❯ ◯ general-purpose  Running a shell command: sleep… 1m 5s · ↓ 30.0k tokens",
+            "❯",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]);
+        assert_eq!(running_background_agents(&quoted), 0);
     }
 
     #[test]
