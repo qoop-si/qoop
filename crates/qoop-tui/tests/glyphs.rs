@@ -37,7 +37,8 @@ const MATCHED: &[(&str, &str)] = &[
         "qoop-cli/src/watch.rs",
         "\u{2028}\u{2029}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2069}\u{feff}",
     ),
-    ("qoop-runtime/src/idle.rs", "⏺◯"),
+    // Claude Code's background panel: its lead and agent marks and the selected row's pointer.
+    ("qoop-runtime/src/idle.rs", "⏺◯❯"),
     // A task's letters folded to a branch name's ASCII: compared, never drawn.
     ("qoop-tui/src/answers.rs", "İçğıíìîïöóòôõşßüúùûáàâäãéèêëñ"),
     // The trust menu's pointers, looked for on an agent's screen, never drawn.
