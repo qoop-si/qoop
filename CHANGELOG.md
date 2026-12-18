@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.2](https://github.com/qoop-si/qoop/compare/v0.33.1...v0.33.2) (2026-12-18)
+
+
+### Fixed
+
+* **runtime:** read Claude's background panel while a row is selected ([0ecacb4](https://github.com/qoop-si/qoop/commit/0ecacb41b15f2a715821e4a72f9fa3c6d2ed843a))
+
 ## [0.33.1](https://github.com/qoop-si/qoop/compare/v0.33.0...v0.33.1) (2026-12-17)
 
 
