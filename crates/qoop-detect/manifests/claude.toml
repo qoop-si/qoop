@@ -61,7 +61,11 @@ line_regex = '^\s*(↑/↓ to navigate · Enter to select · ←/→ to switch �
 
 # The folder trust dialog at startup: `Accessing workspace:`, the path, the safety
 # paragraph, then `No, exit` and `Yes, I trust this folder` (or
-# `No, continue without these permissions`), in the dialog frame.
+# `No, continue without these permissions`), in the dialog frame. Since 2.1.353 the title is
+# a question, `Trust this folder?` (measured), `Trust this repository?` or `Trust this
+# repository and your home folder?`, and the option names what is trusted:
+# `Yes, I trust this repository and my home folder`, `Yes, I trust this folder and its
+# repository` (from the binary).
 [[rules]]
 id = "trust_folder"
 state = "blocked"
@@ -69,10 +73,10 @@ priority = 300
 region = "after_last_horizontal_rule"
 visible_blocker = true
 setup_gate = true
-accept = "Yes, I trust this folder"
+accept = "Yes, I trust this"
 all = [
-  { line_regex = '^\s*Accessing workspace:' },
-  { contains = "Yes, I trust this folder" },
+  { line_regex = '^\s*(Accessing workspace:|Trust this (folder|repository)\b.*\?\s*$)' },
+  { contains = "Yes, I trust this" },
 ]
 
 # Startup that could not reach the network for the organization's settings, read from a real
