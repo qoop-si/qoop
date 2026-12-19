@@ -811,6 +811,17 @@ async fn g13_10_a_session_only_report_is_recorded_without_touching_the_belief() 
         .as_str()
         .to_string();
     let mut client = d.attach("hook-session").await;
+    // The shell's prompt is read first: the belief moving from unknown to idle as the shell
+    // starts, or a first foreground look starting a fresh one, is not the report's doing, and
+    // read before it, it would look like it.
+    d.shell_read(terminal).await;
+    assert!(
+        until(|| d
+            .agent(terminal)
+            .is_some_and(|a| a.belief.state == qoop_domain::AgentRuntimeState::Idle))
+        .await,
+        "the shell's prompt was never seen"
+    );
     let before = d
         .agent(terminal)
         .expect("the terminal is tracked")
