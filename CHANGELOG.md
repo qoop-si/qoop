@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.3](https://github.com/qoop-si/qoop/compare/v0.33.2...v0.33.3) (2026-12-19)
+
+
+### Fixed
+
+* **detect:** read Claude Code 2.1.353's folder trust question ([e16a049](https://github.com/qoop-si/qoop/commit/e16a049d6172134ef1a61af8d5859a1cb7f766ee))
+
 ## [0.33.2](https://github.com/qoop-si/qoop/compare/v0.33.1...v0.33.2) (2026-12-18)
 
 
