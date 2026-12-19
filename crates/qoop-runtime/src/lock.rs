@@ -92,24 +92,32 @@ mod tests {
             "a second acquire must not succeed while the first is held"
         );
         drop(held);
+        assert!(freed_soon(&path), "the lock must be free once released");
+    }
 
-        // Retried, and the reason is a fork in another thread rather than a lock that did
-        // not release. `flock` belongs to the open file description, a `fork` copies it, and
-        // the copy holds the lock until the child's `exec` closes it: this crate's own tests
-        // spawn processes, so a fork landing between the acquire above and the drop here
-        // keeps the file locked for as long as that child takes to exec. Observed once in a
-        // full parallel workspace run and never in twelve runs of this binary alone, which
-        // is the shape of a window that only opens on a loaded machine.
-        //
-        // Still an assertion, not a sleep: a lock that is genuinely stuck stays stuck for
-        // two seconds and fails.
+    /// Whether the lock is free, or comes free within two seconds.
+    ///
+    /// Retried, and the reason is a fork in another thread rather than a lock that did not
+    /// release. `flock` belongs to the open file description, a `fork` copies it, and the
+    /// copy holds the lock until the child's `exec` closes it: this crate's own tests spawn
+    /// processes, so a fork landing while the lock is held keeps the file locked for as long
+    /// as that child takes to exec. Observed once in a full parallel workspace run and never
+    /// in twelve runs of this binary alone, which is the shape of a window that only opens on
+    /// a loaded machine.
+    ///
+    /// Still an assertion, not a sleep: a lock that is genuinely stuck stays stuck for two
+    /// seconds and fails.
+    fn freed_soon(path: &Path) -> bool {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
-        let mut freed = StartupLock::try_acquire(&path).unwrap().is_some();
-        while !freed && std::time::Instant::now() < deadline {
+        loop {
+            if StartupLock::try_acquire(path).unwrap().is_some() {
+                return true;
+            }
+            if std::time::Instant::now() >= deadline {
+                return false;
+            }
             std::thread::sleep(std::time::Duration::from_millis(20));
-            freed = StartupLock::try_acquire(&path).unwrap().is_some();
         }
-        assert!(freed, "the lock must be free once released");
     }
 
     #[test]
@@ -118,9 +126,11 @@ mod tests {
         let path = dir.path().join("qoopd.lock");
         let held = StartupLock::acquire(&path).unwrap();
         // What an `exec` does to a descriptor that is not close-on-exec: the same open file,
-        // at a number of its own, in whatever becomes of the process.
-        // SAFETY: dup of a live descriptor, owned by nothing else once taken.
-        let passed = unsafe { libc::dup(held.as_raw_fd()) };
+        // at a number of its own, in whatever becomes of the process. Made close-on-exec
+        // here, as the daemon makes it once it takes it: a plain `dup` would hand the lock
+        // to every child another test spawns meanwhile, for as long as that child lives.
+        // SAFETY: a copy of a live descriptor, owned by nothing else once taken.
+        let passed = unsafe { libc::fcntl(held.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
         assert!(passed >= 0);
         drop(held);
         // SAFETY: `passed` was just made for this lock and nothing else owns it.
@@ -130,7 +140,7 @@ mod tests {
             "the lock was not held across the hand over"
         );
         drop(taken);
-        assert!(StartupLock::try_acquire(&path).unwrap().is_some());
+        assert!(freed_soon(&path), "the lock must be free once let go");
     }
 
     #[test]
