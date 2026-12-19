@@ -252,6 +252,58 @@ fn the_trust_dialog_is_a_setup_gate() {
     assert_no_blocker("claude", &quoted);
 }
 
+/// The real screen of a new tab in an untrusted folder on Claude Code 2.1.353, which dropped
+/// `Accessing workspace:` for a question: read as idle before.
+#[test]
+fn the_2_1_353_trust_dialog_is_a_setup_gate() {
+    let screen = [
+        "",
+        RULE,
+        " Trust this folder?",
+        "",
+        " /private/tmp/qv.aYIush/proj",
+        "",
+        " Files here can run code without asking. Learn more",
+        "",
+        " ❯ No, exit",
+        "   Yes, I trust this folder",
+        "",
+        " enter to confirm · esc to cancel",
+    ];
+    assert_rule("claude", &screen, "trust_folder", Blocked);
+    assert!(verdict("claude", &screen).is_some_and(|v| v.setup_gate));
+    let manifest = qoop_detect::rules_for("claude").expect("the claude manifest");
+    let accept = manifest
+        .accept_of("trust_folder")
+        .expect("an option to accept");
+    assert!(screen.iter().any(|l| l.contains(accept)));
+
+    // The same dialog for a repository and the home folder, in the wording the 2.1.353
+    // binary carries: the option to accept names them, not the folder.
+    let repository = [
+        RULE,
+        " Trust this repository and your home folder?",
+        "",
+        " /home/me",
+        "",
+        " Files here can run code without asking. Learn more",
+        "",
+        " ❯ No, exit",
+        "   Yes, I trust this repository and my home folder",
+    ];
+    assert_rule("claude", &repository, "trust_folder", Blocked);
+    assert!(repository.iter().any(|l| l.contains(accept)));
+
+    let quoted = idle_under(&[
+        "● It asked Trust this folder? and I chose Yes, I trust this folder.",
+        "  Trust this folder?",
+        "  Yes, I trust this folder",
+        "",
+    ]);
+    assert_not_rule("claude", &quoted, "trust_folder");
+    assert_no_blocker("claude", &quoted);
+}
+
 /// The real screen of a tab started during a DNS outage (2.1.331): read as idle before, which
 /// left it there for days.
 #[test]
