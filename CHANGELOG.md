@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.4](https://github.com/qoop-si/qoop/compare/v0.33.3...v0.33.4) (2026-12-20)
+
+
+### Fixed
+
+* **detect:** read Antigravity's needs-you counter and background tasks ([69ee26c](https://github.com/qoop-si/qoop/commit/69ee26cfffb020ba5ddf0039131a90e5652244d1))
+
 ## [0.33.3](https://github.com/qoop-si/qoop/compare/v0.33.2...v0.33.3) (2026-12-19)
 
 
