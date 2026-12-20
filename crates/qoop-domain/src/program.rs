@@ -123,6 +123,12 @@ pub fn identify(executable: &str, argv: &[String]) -> Program {
             agent: true,
         };
     }
+    if agy_swap_run(base, argv) {
+        return Program {
+            name: "antigravity".to_string(),
+            agent: true,
+        };
+    }
     let program = from_path(executable, false);
     if program.agent {
         return program;
@@ -148,6 +154,18 @@ pub fn identify(executable: &str, argv: &[String]) -> Program {
 fn grok_host(base: &str) -> bool {
     base.strip_prefix("agent-host-")
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+}
+
+/// `agy-swap run ...`: the account switcher agy-swap running Antigravity CLI in a terminal of
+/// its own and drawing its screen. Its `agy` shim execs it, keeping the pid, so the tab's
+/// process is `agy-swap` once the shim has run. Its other commands manage accounts. Only a
+/// first argument `run`, as the shim writes it: a flag's value (`--switch-to run`) is no command.
+fn agy_swap_run(base: &str, argv: &[String]) -> bool {
+    base == "agy-swap"
+        && argv
+            .iter()
+            .find(|arg| basename(arg) != "agy-swap")
+            .is_some_and(|command| command == "run")
 }
 
 /// Runtimes whose first non flag argument is the program a person means.
@@ -802,5 +820,32 @@ mod tests {
         // A program called `agent-host` without the version is someone else's.
         assert!(!identify("/opt/x/agent-host", &argv(&["agent-host"])).agent);
         assert!(!identify("/opt/x/agent-host-daemon", &argv(&["agent-host-daemon"])).agent);
+    }
+
+    /// agy-swap (an account switcher for Antigravity CLI, 3.1.2) installs `~/.local/bin/agy` as
+    /// a shell script that, with its auto swap on, execs `agy-swap run --auto-swap -- <args>`,
+    /// which runs agy in a terminal of its own and draws agy's screen. Measured 2026-12-20: the
+    /// tab's process (its pid kept through the exec) read `agy-swap`, so no agy rule applied.
+    #[test]
+    fn agy_swap_running_agy_is_antigravity() {
+        let swap = "/Users/pat/.local/bin/agy-swap";
+        for args in [
+            &["/Users/pat/.local/bin/agy-swap", "run", "--auto-swap", "--"][..],
+            &["agy-swap", "run", "--", "--conversation=abc"],
+            &["run", "--auto-swap", "--"],
+        ] {
+            let agy = identify(swap, &argv(args));
+            assert_eq!(agy.name, "antigravity", "{args:?}");
+            assert!(agy.agent, "{args:?}");
+        }
+        // Its other commands manage accounts: no agent runs.
+        for args in [
+            &["agy-swap", "list"][..],
+            &["agy-swap"],
+            &["agy-swap", "--status"],
+            &["agy-swap", "--switch-to", "run"],
+        ] {
+            assert!(!identify(swap, &argv(args)).agent, "{args:?}");
+        }
     }
 }
