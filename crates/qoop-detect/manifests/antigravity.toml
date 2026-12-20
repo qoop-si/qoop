@@ -58,6 +58,20 @@ visible_working = true
 line_regex = '(?i)(^\s*esc to cancel(\s{2,}\S.*)?\s*$|\(enter/esc to cancel\)\s*$)'
 not = [{ regex = '\? for shortcuts[^\n]*(\n[^\n]*){0,2}\z' }]
 
+# Something else waits on the person while the editor is at rest: since 1.6.0 the status line
+# counts it, `⚑ 1 needs you` (`⚑ %d need you`), e.g. a background sub-agent's approval, whose
+# card (`self: <name> needs approval for Bash`, `ctrl+k approve · alt+j manage`) sits over the
+# editor and whose panel row reads `Blocked`. Measured on 1.6.1 (2026-12-20); qoop read it idle
+# before. Under `esc to cancel` the turn still runs and reads working (the lower priority).
+# Read only from the status line, the screen's last row.
+[[rules]]
+id = "needs_you"
+state = "blocked"
+priority = 150
+region = "bottom_non_empty_lines(1)"
+visible_blocker = true
+line_regex = '^\s*\? for shortcuts\s{2,}.*\s⚑ \d+ needs? you(\s·|\s*$)'
+
 # The status line at rest: `? for shortcuts`.
 [[rules]]
 id = "shortcuts_hint"
