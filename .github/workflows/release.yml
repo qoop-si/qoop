@@ -20,7 +20,8 @@ name: release
 #   ASC_KEY_ID            App Store Connect API key id, for notarytool
 #   ASC_ISSUER_ID         its issuer id
 #   ASC_KEY_P8            the key itself (.p8 text)
-# Without MAC_P12_B64 the desktop app is built and checked only: no zip goes out.
+# Without MAC_P12_B64 the desktop app is built and checked only: no zip goes out. A dry run also keeps
+# the ad hoc app as the workflow artifact desktop-adhoc-<triple> for 3 days.
 #
 # No cache anywhere here: a pull request's run can read main's caches, and these jobs compile
 # private code. A failed run is finished with "Re-run failed jobs" on the same run. That rerun builds the
@@ -426,6 +427,20 @@ jobs:
           mkdir -p dist
           ditto -c -k --keepParent "$RUNNER_TEMP/out/qoop.app" "dist/qoop-desktop-$TRIPLE.zip"
           (cd dist && shasum -a 256 "qoop-desktop-$TRIPLE.zip" > "qoop-desktop-$TRIPLE.zip.sha256")
+      # A dry run without the signing secrets keeps the ad hoc app for 3 days as a workflow artifact,
+      # never a release asset: `publish` only runs on push, so nothing here can reach a release.
+      - name: Zip the ad hoc app
+        if: env.HAS_SIGNING != 'true' && github.event_name == 'workflow_dispatch'
+        run: |
+          mkdir -p adhoc
+          ditto -c -k --keepParent "$RUNNER_TEMP/out/qoop.app" "adhoc/qoop-adhoc-$TRIPLE.zip"
+      - if: env.HAS_SIGNING != 'true' && github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-adhoc-${{ matrix.triple }}
+          path: adhoc/qoop-adhoc-*.zip
+          retention-days: 3
+          if-no-files-found: error
       - name: Forget the keys
         if: always()
         run: |
