@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.5](https://github.com/qoop-si/qoop/compare/v0.33.4...v0.33.5) (2026-12-20)
+
+
+### Fixed
+
+* **domain:** name agy-swap running Antigravity CLI as antigravity ([31a9827](https://github.com/qoop-si/qoop/commit/31a9827a860bad7c871f3e1dd063f022c16dc22f))
+
 ## [0.33.4](https://github.com/qoop-si/qoop/compare/v0.33.3...v0.33.4) (2026-12-20)
 
 
