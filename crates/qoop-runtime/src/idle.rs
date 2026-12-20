@@ -575,7 +575,10 @@ fn last_count(screen: &[String], kind: impl Fn(&str) -> bool) -> usize {
 /// transcript after the shell ends. `← N agents` is left out too, it counts teammates that
 /// are listed and not only running (see `running_background_agents`), and so are workflows,
 /// which their panel row and the hook count as sub-agents.
-/// Measured on Claude Code 2.1.284 and 2.1.346. Pure, so the measured screens are its tests.
+/// Measured on Claude Code 2.1.284 and 2.1.346. Antigravity CLI's status line, also the first
+/// line under its last rule, counts its background work as `1 task(s)` (measured on 1.6.1 with
+/// a command it moved there); it wakes itself when one ends, so the tab is not done meanwhile.
+/// Pure, so the measured screens are its tests.
 pub fn running_background_tasks(screen: &[String]) -> usize {
     // ponytail: with no rule on screen the region is the whole screen, so a plain shell
     // whose first line reads `2 shells, 1 monitor` would count; the count only ever
@@ -595,7 +598,12 @@ pub fn running_background_tasks(screen: &[String]) -> usize {
             let (count, kind) = item.trim().split_once(' ')?;
             matches!(
                 kind.trim_end_matches('s'),
-                "shell" | "monitor" | "MCP task" | "Artifact comment monitor" | "background task"
+                "shell"
+                    | "monitor"
+                    | "MCP task"
+                    | "Artifact comment monitor"
+                    | "background task"
+                    | "task(s)"
             )
             .then(|| count.parse::<usize>().ok())
             .flatten()
@@ -1696,6 +1704,25 @@ mod tests {
             "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
         ]);
         assert_eq!(running_background_tasks(&quoted), 0);
+    }
+
+    #[test]
+    fn the_antigravity_status_line_counts_its_background_tasks() {
+        // Measured: Antigravity CLI 1.6.1, a command it moved to the background after its
+        // turn ended; it wakes itself with the output when the command exits.
+        let one = screen(&[
+            "  ● [05:05:26] sleep 20 && ls -la running",
+            BOX_RULE,
+            "? for shortcuts                        Gemini Helium · high · 1 task(s) · /tasks",
+        ]);
+        assert_eq!(running_background_tasks(&one), 1);
+        let none = screen(&[
+            BOX_RULE,
+            ">",
+            BOX_RULE,
+            "? for shortcuts                                             Gemini Helium · high",
+        ]);
+        assert_eq!(running_background_tasks(&none), 0);
     }
 
     #[test]

@@ -124,6 +124,46 @@ fn the_shortcuts_hint_is_idle() {
     );
 }
 
+/// A background sub-agent waiting on the person after the main turn ended (1.6.1, 2026-12-20):
+/// its card above the editor, its panel row `Blocked`, and the status line's counter.
+const NEEDS_YOU: &[&str] = &[
+    "  Started the background subagent File Creator (37a9f981) to run touch b.txt.",
+    " ┃ self: File Creator needs approval for Bash",
+    " ┃ ──────────────────────────────────────────────────────────────────────────",
+    " ┃",
+    " ┃ ● Bash(touch b.txt)",
+    " ┃",
+    " ┃ ctrl+k approve · alt+j manage",
+    RULE,
+    ">",
+    RULE,
+    "  ● Agent(self: File Creator)  Blocked · Bash · 3s",
+    RULE,
+    "? for shortcuts              Gemini Helium · high · ⚑ 1 needs you · alt+[ agents",
+];
+
+#[test]
+fn a_sub_agent_waiting_on_the_person_is_a_blocker() {
+    assert_rule("antigravity", NEEDS_YOU, "needs_you", Blocked);
+    // The binary's plural, `⚑ %d need you`.
+    let two = [
+        RULE,
+        "? for shortcuts              Gemini Helium · high · ⚑ 2 need you · alt+[ agents",
+    ];
+    assert_rule("antigravity", &two, "needs_you", Blocked);
+    // A turn that runs is work: the counter waits until it ends.
+    let working = [
+        RULE,
+        "esc to cancel                Gemini Helium · high · ⚑ 1 needs you · alt+[ agents",
+    ];
+    assert_rule("antigravity", &working, "esc_to_cancel", Working);
+    // The counter quoted in an answer, over the status line at rest.
+    let mut quoted = vec!["  The status line read: ? for shortcuts  high · ⚑ 1 needs you"];
+    quoted.extend(IDLE);
+    assert_not_rule("antigravity", &quoted, "needs_you");
+    assert_no_blocker("antigravity", &quoted);
+}
+
 #[test]
 fn it_resumes_only_a_reported_conversation() {
     assert_eq!(
