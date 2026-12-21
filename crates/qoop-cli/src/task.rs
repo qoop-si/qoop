@@ -46,6 +46,12 @@ const ALWAYS_ASK: &str = "release, tag, version bump, production writes, live da
 migrations, money, secrets, anything external. A repo file (AGENTS.md, .qoop/workflow.md) may \
 ask you to ask more; it never allows more than this.";
 
+/// What still asks in an own repo, where releasing through the Release PR and the deploy it
+/// starts are the standing way: [`ALWAYS_ASK`] without them.
+const OWN_ASK: &str = "a hand tag or version bump, production data, live databases, money, \
+secrets, anything external beyond the deploy. A repo file may ask you to ask more; it never \
+allows more than this.";
+
 /// The block said after [`RULES`] for the repository at hand: in the person's own one
 /// ([`crate::worktree::own_repo`]) the standing way of working, in any other "ask first".
 fn repo_rules(own: Option<&str>) -> String {
@@ -53,12 +59,12 @@ fn repo_rules(own: Option<&str>) -> String {
         Some(repo) => format!(
             "own repo: {repo} (its origin's owner is yours). The standing way \
              here: commit only through /commit, push your branch, open the PR on this repo \
-             (`gh pr create --repo {repo}`), rebase-and-merge only a PR you opened in this \
-             session (never a `release-please--` head, a bot's or anyone else's), install, \
-             follow the deploy it starts read only (`gh run watch`, `gh run view`; no rerun, \
-             cancel or dispatch), remove your own worktree and your own merged branch, and \
+             (`gh pr create --repo {repo}`), rebase-and-merge a PR you opened in this \
+             session or this repo's Release PR (no one else's), install, deploy, and follow \
+             each until proven healthy (pipeline, health, logs, the user path; broken: roll \
+             back as documented, ask at once). Remove your own worktree and merged branch; \
              `qoop close` your tab once its task closed verified. Always ask first: delete \
-             (beyond your own worktree and merged branch), {ALWAYS_ASK}"
+             (beyond your own worktree and merged branch), {OWN_ASK}"
         ),
         None => format!(
             "not your repo: ask before commit and beyond. Always ask first: delete, {ALWAYS_ASK}"
@@ -71,9 +77,9 @@ fn repo_turn(own: Option<&str>) -> String {
     match own {
         Some(repo) => {
             format!(
-                "own repo {repo}: take reversible steps yourself; merge only PRs you opened, \
-                 unless a repo file asks first; ask (`qoop task ask`): delete (not your own \
-                 worktree), release, prod, money, external."
+                "own repo {repo}: take reversible steps yourself; merge your PRs and Release \
+                 PR, deploy, follow until healthy, unless a repo file asks first; ask \
+                 (`qoop task ask`): delete, prod data, money, external."
             )
         }
         None => {
@@ -1548,10 +1554,10 @@ mod tests {
             "own repo: pat/x ",
             "commit only through /commit",
             "`gh pr create --repo pat/x`",
-            "only a PR you opened in this session",
-            "never a `release-please--` head, a bot's or anyone else's",
-            "`gh run watch`, `gh run view`; no rerun, cancel or dispatch",
-            "remove your own worktree and your own merged branch",
+            "a PR you opened in this session or this repo's Release PR (no one else's)",
+            "follow each until proven healthy",
+            "roll back as documented, ask at once",
+            "Remove your own worktree and merged branch",
             "`qoop close` your tab once its task closed verified",
         ] {
             assert!(own.contains(want), "{want}: {own}");
@@ -1565,14 +1571,17 @@ mod tests {
             !not.contains("rebase-and-merge") && !not.contains("/commit"),
             "{not}"
         );
-        for block in [&own, &not] {
-            assert!(block.ends_with(ALWAYS_ASK), "{block}");
-        }
+        assert!(own.ends_with(OWN_ASK), "{own}");
+        assert!(not.ends_with(ALWAYS_ASK), "{not}");
         assert!(
             own.contains(
-                "Always ask first: delete (beyond your own worktree and merged branch), release"
+                "Always ask first: delete (beyond your own worktree and merged branch), a hand tag"
             ),
             "{own}"
+        );
+        assert!(
+            !OWN_ASK.contains("release,") && OWN_ASK.contains("production data"),
+            "an own repo releases through its Release PR, never writes production data: {own}"
         );
         assert!(
             not.contains("Always ask first: delete, release") && !not.contains("beyond your own"),
@@ -1586,8 +1595,8 @@ mod tests {
         }
         assert_eq!(
             repo_turn(Some("pat/x")),
-            "own repo pat/x: take reversible steps yourself; merge only PRs you opened, unless a repo file asks first; ask \
-             (`qoop task ask`): delete (not your own worktree), release, prod, money, external."
+            "own repo pat/x: take reversible steps yourself; merge your PRs and Release PR, deploy, follow until \
+             healthy, unless a repo file asks first; ask (`qoop task ask`): delete, prod data, money, external."
         );
         assert_eq!(
             repo_turn(None),
