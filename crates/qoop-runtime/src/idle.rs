@@ -563,7 +563,8 @@ fn last_count(screen: &[String], kind: impl Fn(&str) -> bool) -> usize {
 }
 
 /// How many background shells, monitors, MCP tasks and generic background tasks (`3 background
-/// tasks`) Claude Code says it is running in this tab, its sub-agents' own included.
+/// tasks`) Claude Code says it is running in this tab, its sub-agents' own included, the
+/// sub-agents themselves not.
 ///
 /// The footer under the prompt box counts them while any exist, the kinds in one segment
 /// joined by commas (`⏵⏵ bypass permissions on · 2 shells, 1 monitor · ← 5 agents`; up to
@@ -596,17 +597,16 @@ pub fn running_background_tasks(screen: &[String]) -> usize {
         .flat_map(|segment| segment.split(", "))
         .filter_map(|item| {
             let (count, kind) = item.trim().split_once(' ')?;
-            matches!(
-                kind.trim_end_matches('s'),
-                "shell"
-                    | "monitor"
-                    | "MCP task"
-                    | "Artifact comment monitor"
-                    | "background task"
-                    | "task(s)"
-            )
-            .then(|| count.parse::<usize>().ok())
-            .flatten()
+            let count = count.parse::<usize>().ok()?;
+            match kind.trim_end_matches('s') {
+                "shell" | "monitor" | "MCP task" | "Artifact comment monitor" | "task(s)" => {
+                    Some(count)
+                }
+                // Claude's word for a mix with sub-agents in it: its number holds the running
+                // ones, which the panel and the hooks count (measured on 2.1.354).
+                "background task" => Some(count.saturating_sub(running_background_agents(screen))),
+                _ => None,
+            }
         })
         .sum()
 }
@@ -1704,6 +1704,48 @@ mod tests {
             "  ⏵⏵ bypass permissions on (shift+tab to cycle)",
         ]);
         assert_eq!(running_background_tasks(&quoted), 0);
+    }
+
+    #[test]
+    fn a_mix_with_sub_agents_counts_each_job_once() {
+        // Measured: Claude Code 2.1.354. One shell of its own, one of a sub-agent that waits on
+        // it, one sub-agent running: the footer's 3 is the two shells and the running one.
+        let mixed = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ auto mode on · 3 background tasks · ← 5 agents · ↓ to manage",
+            "",
+            "  ⏺ main",
+            "  ◯ general-purpose  waiting on 1 shell · Start background sleep 50 · since …",
+            "  ◯ general-purpose  Run foreground sleep 30              10s · ↓ 19.2k tokens",
+        ]);
+        assert_eq!(running_background_agents(&mixed), 1);
+        assert_eq!(running_background_tasks(&mixed), 2);
+        // The same in the turn, the footer cut to the tab: two shells, two sub-agents.
+        let cut = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ auto mode on · 4 background tasks · esc to interrupt · ← 5 agents · ↓ to…",
+            "",
+            "  ⏺ main",
+            "  ◯ general-purpose  Start background sleep 50             1s · ↓ 19.2k tokens",
+            "  ◯ general-purpose  Run foreground sleep 30               1s · ↓ 19.2k tokens",
+        ]);
+        assert_eq!(running_background_agents(&cut), 2);
+        assert_eq!(running_background_tasks(&cut), 2);
+        // Once no sub-agent runs the footer names the kinds, which hold no sub-agent.
+        let shells = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ⏵⏵ auto mode on · 2 shells · /tasks to see subagents · ← 5 agents · ↓ to ma…",
+            "",
+            "  ⏺ main",
+            "  ◯ general-purpose  waiting on 1 shell · Start background sleep 50 · since …",
+        ]);
+        assert_eq!(running_background_tasks(&shells), 2);
     }
 
     #[test]
