@@ -4268,6 +4268,7 @@ version = "0.33.7"
 dependencies = [
  "bytes",
  "qoop-attention",
+ "qoop-detect",
  "qoop-domain",
  "qoop-history",
  "qoop-parsed",

@@ -33,6 +33,7 @@ use qoop_domain::AgentRuntimeState;
 pub use region::OscContext;
 pub use region::Region;
 use region::RegionView;
+pub use region::{is_horizontal_rule, prompt_box_top};
 
 /// The most screen lines any rule may look at.
 ///
