@@ -1,6 +1,6 @@
 [package]
 name = "spike-runtime"
-version = "0.33.5"
+version = "0.33.6"
 edition = "2024"
 publish = false
 

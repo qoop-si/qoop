@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.33.6](https://github.com/qoop-si/qoop/compare/v0.33.5...v0.33.6) (2026-12-22)
+
+
+### Fixed
+
+* **runtime:** count sub-agents beside other background jobs once ([9be66c0](https://github.com/qoop-si/qoop/commit/9be66c0f2cf4c00ae4b57f019bf3bd385a186266))
+* **task:** let an own repo release and deploy without asking ([e4ad1f5](https://github.com/qoop-si/qoop/commit/e4ad1f5d6d490b9a82fb3cd782f008aaf2dc4d1b))
+
 ## [0.33.5](https://github.com/qoop-si/qoop/compare/v0.33.4...v0.33.5) (2026-12-20)
 
 
