@@ -56,6 +56,9 @@ impl Machine {
             .env_remove("QORO_TOKEN")
             .env_remove("QOOP_TERMINAL")
             .env_remove("QORO_TERMINAL")
+            // The agents' own homes, which `hooks uninstall` takes the qoop MCP entry out of.
+            .env_remove("CLAUDE_CONFIG_DIR")
+            .env_remove("CODEX_HOME")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         c

@@ -2640,6 +2640,8 @@ fn waiting_daemon(mut stream: std::os::unix::net::UnixStream) {
                     "ListWorkspaces" => ControlResponse::Workspaces {
                         id,
                         workspaces: vec![WorkspaceRow {
+                            connections: Vec::new(),
+                            keeps_connections: false,
                             dir: None,
                             keep_awake: false,
                             qass_skip: false,

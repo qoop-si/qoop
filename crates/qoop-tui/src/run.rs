@@ -1191,6 +1191,9 @@ struct State {
     done: bool,
     /// The open naming box, when a person is being asked what to call something.
     prompt: Option<Prompt>,
+    /// What the daemon refused of the last save of a space's connections, one `label: reason`
+    /// each, so a second refusal adds to the line rather than hiding the first.
+    conn_failures: Vec<String>,
     /// The open menu, and which of its items is selected.
     menu: Option<usize>,
     /// Which list the menu box shows while `menu` is open.
@@ -6107,6 +6110,9 @@ pub struct Prompt {
     /// when the box opened, and what it is now. Not asked of qass's own space, which the daemon
     /// never skips.
     pub skip: Option<SkipPick>,
+    /// A space's connections, in its settings box and nowhere else: each as it was when the
+    /// box opened, what is staged for it, and the row the keys act on. Saved with the rest.
+    pub conns: Option<ConnPick>,
     /// The command an agent's name box starts. Held here so a cancel leaves nothing
     /// behind: it goes with the box.
     pub command: Option<String>,
@@ -6114,8 +6120,9 @@ pub struct Prompt {
     /// for the next read.
     pub(crate) held: Vec<u8>,
     /// Where the keyboard is in a space's settings box: the name (0), the colour (1, left and
-    /// right move it) or qass's watch (2, space turns it); tab steps between them, so the
-    /// keys a name field reads (the arrows, readline's ctrl-e) stay the field's.
+    /// right move it), qass's watch (2, space turns it) or the connections (3, up and down
+    /// pick one, `w` and `x` stage a change); tab steps between them in the order they are
+    /// drawn, so the keys a name field reads (the arrows, readline's ctrl-e) stay the field's.
     pub(crate) stop: u8,
 }
 
@@ -6129,10 +6136,109 @@ impl Prompt {
             ink: None,
             machine: None,
             skip: None,
+            conns: None,
             command: None,
             held: Vec::new(),
             stop: 0,
         }
+    }
+}
+
+/// A space's connections as its settings box holds them, and the one the keys act on.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnPick {
+    pub rows: Vec<ConnRow>,
+    pub at: usize,
+    /// When the space list was last asked for while the box is open: the phone or `qoop
+    /// connect` can change a connection, and `qoop mcp` its health, with nothing said here.
+    pub asked: Option<std::time::Instant>,
+    /// That list asked for and not answered yet: no second one goes behind it.
+    pub pending: bool,
+    /// Whether the space's machine keeps connections at all: one from before them lists none
+    /// because it cannot.
+    pub kept: bool,
+}
+
+/// One connection in a space's settings box: as the daemon has it, and what is staged.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConnRow {
+    pub conn: qoop_runtime::control::SpaceConnection,
+    /// Read and write, as it will be saved.
+    pub write: bool,
+    /// Taken from the space on save.
+    pub remove: bool,
+}
+
+impl ConnRow {
+    fn changed(&self) -> bool {
+        self.remove || self.write != self.conn.write
+    }
+}
+
+impl ConnPick {
+    fn changed(&self) -> bool {
+        self.rows.iter().any(ConnRow::changed)
+    }
+
+    /// The space's connections as the daemon has them now, each keeping what is staged on it
+    /// and the keyboard staying on the one it was on. The labels of connections that went
+    /// away with a change staged on them, which goes with them.
+    fn refresh(&mut self, fresh: &[qoop_runtime::control::SpaceConnection]) -> Vec<String> {
+        let gone: Vec<String> = self
+            .rows
+            .iter()
+            .filter(|r| r.changed())
+            .filter(|r| !fresh.iter().any(|c| c.connection == r.conn.connection))
+            .map(|r| r.conn.label.clone())
+            .collect();
+        let on = self.rows.get(self.at).map(|r| r.conn.connection.clone());
+        self.rows = fresh
+            .iter()
+            .map(|conn| {
+                let held = self
+                    .rows
+                    .iter()
+                    .find(|r| r.conn.connection == conn.connection);
+                ConnRow {
+                    write: held
+                        .filter(|r| r.write != r.conn.write)
+                        .map_or(conn.write, |r| r.write),
+                    remove: held.is_some_and(|r| r.remove),
+                    conn: conn.clone(),
+                }
+            })
+            .collect();
+        self.at = on
+            .and_then(|id| self.rows.iter().position(|r| r.conn.connection == id))
+            .unwrap_or(0)
+            .min(self.rows.len().saturating_sub(1));
+        gone
+    }
+}
+
+/// How often an open space settings box asks for its connections again.
+const CONNS_AGAIN: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How long an unanswered list keeps the next one from going: one lost on a link that dropped
+/// would otherwise stop the box following for good.
+const CONNS_PATIENCE: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// What the box says when the daemon refuses to widen a space because this interface runs
+/// inside a qoop tab (or cannot be placed): the daemon's own hint points back here.
+const CONNS_IN_A_TAB: &str = "qoop here runs inside a qoop tab; to add or allow writing, use the phone or run qoop outside a qoop tab";
+
+/// The connection a `conn-<request>-<n>-<label>` answer is about.
+fn conn_label(id: &str) -> Option<&str> {
+    id.strip_prefix("conn-")?.splitn(3, '-').nth(2)
+}
+
+/// A provider as a person names it, `github` as GitHub.
+pub(crate) fn provider_name(provider: &str) -> &str {
+    match provider {
+        "github" => "GitHub",
+        "slack" => "Slack",
+        "linear" => "Linear",
+        other => other,
     }
 }
 
@@ -6181,10 +6287,27 @@ fn space_settings(state: &State, space: i64) -> Prompt {
         was: skipped,
         now: skipped,
     });
+    let conns = ConnPick {
+        rows: row
+            .map(|s| s.connections.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .map(|conn| ConnRow {
+                write: conn.write,
+                remove: false,
+                conn,
+            })
+            .collect(),
+        at: 0,
+        asked: None,
+        pending: false,
+        kept: row.is_some_and(|s| s.keeps_connections),
+    };
     Prompt {
         ink: Some(InkPick { was: ink, now: ink }),
         machine,
         skip,
+        conns: Some(conns),
         ..Prompt::new(Naming::SpaceSettings(space), name)
     }
 }
@@ -6386,7 +6509,44 @@ fn answer_prompt(
                     on: skip.now,
                 }
             });
-            rename.into_iter().chain(ink).chain(skip).collect()
+            // Each staged connection change, on the space's own machine (the mux routes it):
+            // narrowing from here always applies, and the TUI is outside every tab, so a
+            // switch to write does too.
+            let conns = prompt
+                .conns
+                .iter()
+                .flat_map(|pick| &pick.rows)
+                .filter(|row| row.changed())
+                .enumerate()
+                .map(|(n, row)| {
+                    use qoop_runtime::control::ConnectionChange;
+                    ControlRequest::SetSpaceConnection {
+                        id: format!("conn-{request}-{n}-{}", row.conn.label),
+                        workspace,
+                        connection: row.conn.connection.clone(),
+                        label: row.conn.label.clone(),
+                        provider: row.conn.provider.clone(),
+                        account: None,
+                        change: if row.remove {
+                            ConnectionChange::Remove
+                        } else if row.write {
+                            ConnectionChange::Write
+                        } else {
+                            ConnectionChange::Read
+                        },
+                    }
+                })
+                .collect::<Vec<_>>();
+            // A new save: what the last one was refused is no longer news.
+            state.conn_failures.clear();
+            // The staged remove's notice was about the box that just closed.
+            state.message = None;
+            rename
+                .into_iter()
+                .chain(ink)
+                .chain(skip)
+                .chain(conns)
+                .collect()
         }
         Naming::Terminal => vec![ControlRequest::CreateTerminal {
             id: format!("new-{request}"),
@@ -6473,10 +6633,14 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
     let Some(prompt) = state.prompt.as_mut() else {
         return PromptOutcome::Passthrough(bytes.to_vec());
     };
-    let colours = crate::screen::prompt_colours(cols, lines, prompt);
+    let left = crate::screen::left_for(cols, state.collapsed, state.sidebar_width);
+    let colours = crate::screen::prompt_colours(cols, lines, left, prompt);
     // A watch the box has no room to draw is not a stop: tab passes it and space types.
-    let watch = crate::screen::prompt_watch(cols, lines, prompt);
-    if prompt.stop == 2 && !watch {
+    let watch = crate::screen::prompt_watch(cols, lines, left, prompt);
+    // The connections are a stop only where the box draws them and there is one to pick.
+    let list = crate::screen::prompt_sheet(cols, lines, left, prompt)
+        && prompt.conns.as_ref().is_some_and(|c| !c.rows.is_empty());
+    if (prompt.stop == 2 && !watch) || (prompt.stop == 3 && !list) {
         prompt.stop = 0;
     }
     let input = [std::mem::take(&mut prompt.held).as_slice(), bytes].concat();
@@ -6506,6 +6670,22 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
                     at += len;
                     continue;
                 }
+                // Up and down pick a connection, while the connections have the keyboard.
+                ModeKey::Up | ModeKey::Down => {
+                    if prompt.stop == 3
+                        && let Some(pick) = prompt.conns.as_mut()
+                    {
+                        // The note about the last row's staged remove belongs to that row.
+                        state.message = None;
+                        let last = pick.rows.len().saturating_sub(1);
+                        pick.at = match key {
+                            ModeKey::Up => pick.at.saturating_sub(1),
+                            _ => (pick.at + 1).min(last),
+                        };
+                    }
+                    at += len;
+                    continue;
+                }
                 // Split across the read. Held rather than passed on, so half a report
                 // cannot land in a name, and half an arrow still moves the colour.
                 ModeKey::Partial => {
@@ -6522,6 +6702,7 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
                             crate::screen::prompt_click(
                                 cols,
                                 lines,
+                                left,
                                 prompt,
                                 usize::from(row).saturating_sub(1),
                                 usize::from(col).saturating_sub(1),
@@ -6533,6 +6714,9 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
                         // Cancel closes here: typed ahead of what followed, an escape
                         // could read as the start of a sequence.
                         Some(crate::screen::BoxClick::Key(0x1b)) => {
+                            if prompt.conns.is_some() {
+                                state.message = None;
+                            }
                             state.prompt = None;
                             return PromptOutcome::Closed;
                         }
@@ -6548,6 +6732,13 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
                         Some(crate::screen::BoxClick::Pick(now)) => {
                             if let Some(pick) = prompt.ink.as_mut() {
                                 pick.now = now;
+                            }
+                        }
+                        // A connection's row: the keys act on it from here.
+                        Some(crate::screen::BoxClick::Row(row)) => {
+                            if let Some(pick) = prompt.conns.as_mut() {
+                                pick.at = row;
+                                prompt.stop = 3;
                             }
                         }
                         None => {}
@@ -6574,10 +6765,14 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
                     pick.now = pick.was;
                 }
                 let picked = prompt.ink.is_some_and(|pick| pick.now != pick.was)
-                    || prompt.skip.is_some_and(|skip| skip.now != skip.was);
+                    || prompt.skip.is_some_and(|skip| skip.now != skip.was)
+                    || prompt.conns.as_ref().is_some_and(ConnPick::changed);
                 // Nothing typed over a name keeps it, the same as esc, unless a colour was
                 // picked: that is still an answer. The keys after the enter still run.
                 if text.is_empty() && !prompt.was.is_empty() && !picked {
+                    if prompt.conns.is_some() {
+                        state.message = None;
+                    }
                     state.prompt = None;
                     return PromptOutcome::Passthrough(bytes[at + 1..].to_vec());
                 }
@@ -6594,6 +6789,9 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
             // are read whole above, and waiting for a next read that may never come would
             // swallow the one key that closes it.
             0x1b => {
+                if prompt.conns.is_some() {
+                    state.message = None;
+                }
                 state.prompt = None;
                 return PromptOutcome::Closed;
             }
@@ -6606,14 +6804,51 @@ fn prompt_key(state: &mut State, bytes: &[u8]) -> PromptOutcome {
                 state.prompt = None;
                 return PromptOutcome::Passthrough(bytes[at..].to_vec());
             }
-            // Tab steps the settings box's stops: the name, the colour, qass's watch.
+            // Tab steps the settings box's stops in the order they are drawn: the name, the
+            // colour, the connections, qass's watch.
             b'\t' if colours && prompt.ink.is_some() => {
-                let last = if prompt.skip.is_some() && watch { 2 } else { 1 };
-                prompt.stop = if prompt.stop >= last {
-                    0
+                let stops: Vec<u8> = [0, 1]
+                    .into_iter()
+                    .chain(list.then_some(3))
+                    .chain((prompt.skip.is_some() && watch).then_some(2))
+                    .collect();
+                let here = stops.iter().position(|s| *s == prompt.stop).unwrap_or(0);
+                prompt.stop = stops[(here + 1) % stops.len()];
+            }
+            // On a connection, `w` turns read into write and back, staged until the save.
+            b'w' if prompt.stop == 3 => {
+                if let Some(row) = prompt
+                    .conns
+                    .as_mut()
+                    .and_then(|pick| pick.rows.get_mut(pick.at))
+                    .filter(|row| !row.remove)
+                {
+                    row.write = !row.write;
+                }
+            }
+            // `x` marks the connection to go on save, and again keeps it. Said on the notice row,
+            // since the account itself stays connected and only this space lets go of it.
+            b'x' if prompt.stop == 3 => {
+                let space = if prompt.machine.is_some() {
+                    crate::sidebar::machine_of(&prompt.was).1
                 } else {
-                    prompt.stop + 1
-                };
+                    prompt.was.as_str()
+                }
+                .to_string();
+                if let Some(row) = prompt
+                    .conns
+                    .as_mut()
+                    .and_then(|pick| pick.rows.get_mut(pick.at))
+                {
+                    row.remove = !row.remove;
+                    state.message = row.remove.then(|| {
+                        format!(
+                            "{} leaves {space} when you save; the {} account stays connected",
+                            row.conn.label,
+                            provider_name(&row.conn.provider)
+                        )
+                    });
+                }
             }
             // Space on qass's watch: leaving the space alone, or watching it again, saved with
             // the rest.
@@ -9459,6 +9694,7 @@ where
         was: std::collections::BTreeMap::new(),
         ring: false,
         prompt: None,
+        conn_failures: Vec::new(),
         menu: None,
         collapsed: false,
         focus: false,
@@ -10122,6 +10358,24 @@ where
                     earlier_again(&mut state);
                     if sidebar::refresh_files() {
                         dirty = true;
+                    }
+                    // A space's settings open: its connections asked for again every few
+                    // seconds, so one changed elsewhere, or a problem `qoop mcp` found, shows.
+                    if let Some(pick) = state.prompt.as_mut().and_then(|p| p.conns.as_mut())
+                        && pick.asked.is_none_or(|at| {
+                            at.elapsed() >= if pick.pending { CONNS_PATIENCE } else { CONNS_AGAIN }
+                        })
+                    {
+                        pick.asked = Some(std::time::Instant::now());
+                        pick.pending = true;
+                        request += 1;
+                        wr.write_all(&client::encode_control_seq(
+                            &ControlRequest::ListWorkspaces {
+                                id: format!("spaces-{request}"),
+                            },
+                            &mut control_seq,
+                        )?)
+                        .await?;
                     }
                     if state.qass_header() && state.qass_ui.refresh(sidebar::now_unix()) {
                         dirty = true;
@@ -16628,6 +16882,28 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
             let first_list = state.spaces.is_empty();
             between_on_spaces(state, &workspaces);
             state.spaces = workspaces;
+            // An open settings box follows the space's connections, keeping what is staged.
+            if let Some(prompt) = state.prompt.as_mut()
+                && let Naming::SpaceSettings(space) = prompt.what
+                && let Some(pick) = prompt.conns.as_mut()
+                && let Some(row) = state.spaces.iter().find(|s| s.id == space)
+            {
+                pick.pending = false;
+                pick.kept = row.keeps_connections;
+                // The machine's link too: a drop while the box is open says so on its line.
+                if let Some(link) = row.link
+                    && let Some((_, shown)) = prompt.machine.as_mut()
+                {
+                    *shown = link;
+                }
+                let gone = pick.refresh(&row.connections);
+                if !gone.is_empty() {
+                    state.message = Some(format!(
+                        "{} went from this space elsewhere; the change staged on it is dropped",
+                        gone.join(", ")
+                    ));
+                }
+            }
             sidebar::qass_last(&mut state.spaces, &mut state.rows);
             // The index came first and the client opened before it knew which space is
             // qass's: an interface never opens inside it on its own.
@@ -17535,6 +17811,22 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
             if id.starts_with("space-") {
                 state.creating = state.creating.saturating_sub(1);
             }
+            // A connection a save was refused: named, and with every other refusal of the
+            // same save, so one does not hide another. A widening refused because this
+            // interface runs inside a qoop tab says what to do from here.
+            if let Some(label) = conn_label(&id) {
+                // The daemon's other refusal ("... could not be read in time, so the space's
+                // connections were not widened") has nothing to do with a tab: left as it is.
+                let reason = if reason.contains("not widened from inside a qoop tab") {
+                    CONNS_IN_A_TAB.to_string()
+                } else {
+                    reason
+                };
+                state.conn_failures.push(format!("{label}: {reason}"));
+                state.message = Some(state.conn_failures.join("; "));
+                *dirty = true;
+                return;
+            }
             // An agent tab that never opened types nothing: its line goes with it.
             // The refusal itself is shown below, like any other.
             take_agent_command(state, &id);
@@ -17946,6 +18238,8 @@ mod tests {
 
     fn space(id: i64, name: &str) -> WorkspaceRow {
         WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -19647,6 +19941,7 @@ mod tests {
             was: std::collections::BTreeMap::new(),
             ring: false,
             prompt: None,
+            conn_failures: Vec::new(),
             menu: None,
             collapsed: false,
             focus: false,
@@ -20829,14 +21124,331 @@ mod tests {
         (state.cols, state.lines) = (100, 24);
         open(&mut state);
         prompt_key(&mut state, b"ab");
-        let reset =
-            crate::screen::prompt_button(100, 24, state.prompt.as_ref().expect("open"), 0x12)
-                .expect("a reset button");
+        let reset = crate::screen::prompt_button(
+            100,
+            24,
+            crate::screen::left_for(100, state.collapsed, state.sidebar_width),
+            state.prompt.as_ref().expect("open"),
+            0x12,
+        )
+        .expect("a reset button");
         let click = format!("\x1b[<0;{};{}M", reset.1 + 1, reset.0 + 1);
         assert!(matches!(
             prompt_key(&mut state, click.as_bytes()),
             PromptOutcome::Confirm(p, None, _) if p.what == Naming::RenameTerminal(1)
         ));
+    }
+
+    /// Space 1 with the connections the drawing shows, its settings box open at 120x36.
+    fn with_connections() -> State {
+        let mut s = state();
+        (s.cols, s.lines) = (120, 36);
+        let conn =
+            |id: &str, label: &str, provider: &str, write| qoop_runtime::control::SpaceConnection {
+                connection: id.into(),
+                label: label.into(),
+                provider: provider.into(),
+                write,
+                account: None,
+                health: None,
+            };
+        if let Some(space) = s.spaces.iter_mut().find(|w| w.id == 1) {
+            space.keeps_connections = true;
+            space.connections = vec![
+                conn("c1", "gh", "github", false),
+                conn("c2", "work", "slack", true),
+            ];
+        }
+        s.prompt = Some(space_settings(&s, 1));
+        s
+    }
+
+    /// An open settings box follows the space's connections as they change elsewhere: a new
+    /// one appears, one gone leaves, a problem shows, and what was staged and the row with the
+    /// keyboard stay.
+    #[test]
+    fn an_open_settings_box_follows_its_connections() {
+        let mut s = with_connections();
+        prompt_key(&mut s, b"\t\t\x1b[Bw");
+        let mut fresh = s.spaces[0].connections.clone();
+        fresh.remove(0);
+        fresh[0].health = Some(qoop_runtime::control::HealthNote {
+            state: qoop_runtime::control::Health::Expired,
+            since: 1,
+        });
+        fresh.push(qoop_runtime::control::SpaceConnection {
+            connection: "c9".into(),
+            label: "linear".into(),
+            provider: "linear".into(),
+            write: false,
+            account: None,
+            health: None,
+        });
+        let pick = s
+            .prompt
+            .as_mut()
+            .and_then(|p| p.conns.as_mut())
+            .expect("held");
+        assert!(pick.refresh(&fresh).is_empty(), "nothing staged went");
+        let labels: Vec<_> = pick.rows.iter().map(|r| r.conn.label.as_str()).collect();
+        assert_eq!(labels, ["work", "linear"]);
+        assert_eq!(pick.at, 0, "still on work");
+        assert!(!pick.rows[0].write, "the staged switch to read stays");
+        assert!(pick.rows[0].conn.health.is_some(), "its problem shows");
+        // The one with a staged switch goes elsewhere: said, and the switch with it.
+        assert_eq!(pick.refresh(&fresh[1..]), ["work"]);
+        assert!(!pick.changed());
+    }
+
+    /// A save of two connection changes, one refused because this interface runs in a qoop
+    /// tab and one applied: the refusal names its connection and says what to do instead,
+    /// and a second refusal joins the first rather than hiding it.
+    #[test]
+    fn a_refused_connection_change_is_named_with_the_way_round() {
+        let mut s = with_connections();
+        let mut request = 0;
+        let mut dirty = false;
+        s.message = Some("saved".into());
+        apply(
+            &mut s,
+            ControlResponse::Failed {
+                id: "conn-4-0-gh".into(),
+                reason: "a space's connections are not widened from inside a qoop tab: switch it \
+                         in the TUI or on the phone"
+                    .into(),
+            },
+            &mut request,
+            &mut dirty,
+        );
+        apply(
+            &mut s,
+            ControlResponse::Renamed {
+                id: "conn-4-1-work".into(),
+            },
+            &mut request,
+            &mut dirty,
+        );
+        assert_eq!(
+            s.message.as_deref(),
+            Some(format!("gh: {CONNS_IN_A_TAB}").as_str())
+        );
+        apply(
+            &mut s,
+            ControlResponse::Failed {
+                id: "conn-4-2-linear".into(),
+                reason: "the connection was not saved: disk full".into(),
+            },
+            &mut request,
+            &mut dirty,
+        );
+        assert_eq!(
+            s.message.as_deref(),
+            Some(
+                format!("gh: {CONNS_IN_A_TAB}; linear: the connection was not saved: disk full")
+                    .as_str()
+            )
+        );
+        assert_eq!(conn_label("conn-4-2-linear"), Some("linear"));
+        assert_eq!(conn_label("rename-4"), None);
+    }
+
+    /// The box's note about a staged remove goes with what it was about: the row picked
+    /// changes, the remove is undone, or the box closes.
+    #[test]
+    fn the_staged_remove_note_goes_when_it_no_longer_applies() {
+        for keys in [&b"\x1b[A"[..], b"x", b"\x1b"] {
+            let mut s = with_connections();
+            prompt_key(&mut s, b"\t\t\x1b[Bx");
+            assert!(s.message.is_some(), "said");
+            prompt_key(&mut s, keys);
+            assert_eq!(s.message, None, "{keys:?}");
+        }
+    }
+
+    /// Saving closes the box, and the note about the remove it staged goes with it, also when
+    /// the save has nothing to send (which is not followed by the "saved" line).
+    #[test]
+    fn saving_a_settings_box_clears_the_staged_remove_notice() {
+        let mut s = with_connections();
+        prompt_key(&mut s, b"\t\t\x1b[Bx");
+        assert!(s.message.is_some(), "said");
+        let PromptOutcome::Confirm(prompt, name, _) = prompt_key(&mut s, b"\r") else {
+            panic!("a staged change is an answer");
+        };
+        answer_prompt(&mut s, *prompt, name, &mut 0);
+        assert!(
+            s.message.as_deref().is_none_or(|m| !m.contains("leaves")),
+            "{:?}",
+            s.message
+        );
+        // Nothing to send: the old note is gone and nothing replaces it.
+        let mut s = with_connections();
+        s.message = Some("work leaves app when you save".into());
+        let open = space_settings(&s, 1);
+        assert!(answer_prompt(&mut s, open, None, &mut 0).is_empty());
+        assert_eq!(s.message, None);
+    }
+
+    /// Only the refusal about a qoop tab is rewritten to say what to do from here: the
+    /// daemon's other one (the process table could not be read) keeps its own words.
+    #[test]
+    fn only_the_in_tab_refusal_is_rewritten() {
+        let mut s = with_connections();
+        let reason = "the process table could not be read in time, so the space's connections \
+                      were not widened: switch it in the TUI or on the phone";
+        apply(
+            &mut s,
+            ControlResponse::Failed {
+                id: "conn-4-0-gh".into(),
+                reason: reason.into(),
+            },
+            &mut 0,
+            &mut false,
+        );
+        assert_eq!(s.message, Some(format!("gh: {reason}")));
+    }
+
+    /// An open box on another machine's space follows that machine's link: a drop shows on
+    /// its line.
+    #[test]
+    fn an_open_settings_box_follows_its_machines_link() {
+        use qoop_runtime::control::LinkState;
+        let mut s = with_connections();
+        s.spaces[0].name = "devbox:app".to_string();
+        s.spaces[0].link = Some(LinkState::Up);
+        s.prompt = Some(space_settings(&s, 1));
+        let mut down = s.spaces.clone();
+        down[0].link = Some(LinkState::Down);
+        apply(
+            &mut s,
+            ControlResponse::Workspaces {
+                id: "spaces".into(),
+                workspaces: down,
+            },
+            &mut 0,
+            &mut false,
+        );
+        assert_eq!(
+            s.prompt.as_ref().and_then(|p| p.machine.clone()),
+            Some(("devbox".to_string(), LinkState::Down))
+        );
+    }
+
+    /// In a space's settings tab reaches the connections after the colour, the arrows pick
+    /// one, `w` and `x` stage a change and say a remove on the notice row, and the save sends
+    /// each staged change, routed by the space, with nothing for one left as it was.
+    #[test]
+    fn a_space_settings_box_stages_its_connection_changes_until_save() {
+        use qoop_runtime::control::ConnectionChange;
+        let mut s = with_connections();
+        prompt_key(&mut s, b"\t\t");
+        assert_eq!(
+            s.prompt.as_ref().map(|p| p.stop),
+            Some(3),
+            "name, colour, connections"
+        );
+        prompt_key(&mut s, b"w");
+        prompt_key(&mut s, b"\x1b[B");
+        prompt_key(&mut s, b"x");
+        assert_eq!(
+            s.message.as_deref(),
+            Some("work leaves app when you save; the Slack account stays connected")
+        );
+        // `w` on a connection staged to go changes nothing.
+        prompt_key(&mut s, b"w");
+        let pick = s
+            .prompt
+            .as_ref()
+            .and_then(|p| p.conns.clone())
+            .expect("held");
+        assert!(pick.rows[0].write && !pick.rows[0].remove);
+        assert!(pick.rows[1].write && pick.rows[1].remove);
+        let PromptOutcome::Confirm(prompt, name, _) = prompt_key(&mut s, b"\r") else {
+            panic!("a staged change is an answer");
+        };
+        let mut request = 0;
+        let asks = answer_prompt(&mut s, *prompt, name, &mut request);
+        let changes: Vec<_> = asks
+            .iter()
+            .filter_map(|ask| match ask {
+                ControlRequest::SetSpaceConnection {
+                    workspace,
+                    connection,
+                    change,
+                    ..
+                } => Some((*workspace, connection.as_str(), *change)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            changes,
+            [
+                (1, "c1", ConnectionChange::Write),
+                (1, "c2", ConnectionChange::Remove)
+            ]
+        );
+        // Esc drops what was staged: nothing is sent.
+        let mut s = with_connections();
+        prompt_key(&mut s, b"\t\tw");
+        assert!(matches!(prompt_key(&mut s, b"\x1b"), PromptOutcome::Closed));
+        // `x` keeps a connection again, and the note goes with it.
+        let mut s = with_connections();
+        prompt_key(&mut s, b"\t\txx");
+        assert_eq!(s.message, None);
+        assert!(matches!(
+            prompt_key(&mut s, b"\r"),
+            PromptOutcome::Passthrough(_)
+        ));
+    }
+
+    /// The settings box with its connections never draws into the left column: the column's
+    /// cells are the ones it has with no box open.
+    #[test]
+    fn the_space_settings_box_leaves_the_column_alone() {
+        let mut s = with_connections();
+        let left = screen::left_for(s.cols, s.collapsed, s.sidebar_width);
+        let rows = s.lines as usize - screen::STATUS;
+        let column = |s: &State| -> Vec<String> {
+            cells_of(
+                &screen::paint(&s.frame()),
+                s.cols as usize,
+                s.lines as usize,
+            )
+            .into_iter()
+            .take(rows)
+            .map(|row| row[..left - 1].iter().collect())
+            .collect()
+        };
+        let open = column(&s);
+        s.prompt = None;
+        assert_eq!(column(&s), open);
+        // Narrow, where the box starts right at the column's edge, and with the column folded:
+        // the column and its separator are the same with the box open.
+        for (cols, lines, collapsed) in [(80u16, 24u16, false), (120, 36, true), (80, 24, true)] {
+            let mut s = with_connections();
+            (s.cols, s.lines, s.collapsed) = (cols, lines, collapsed);
+            s.prompt = Some(space_settings(&s, 1));
+            let left = screen::left_for(s.cols, s.collapsed, s.sidebar_width);
+            assert!(
+                screen::prompt_sheet(cols, lines, left, s.prompt.as_ref().expect("open")),
+                "{cols}x{lines} {collapsed}"
+            );
+            let rows = lines as usize - screen::STATUS;
+            let column = |s: &State| -> Vec<String> {
+                cells_of(
+                    &screen::paint(&s.frame()),
+                    s.cols as usize,
+                    s.lines as usize,
+                )
+                .into_iter()
+                .take(rows)
+                .map(|row| row[..left].iter().collect())
+                .collect()
+            };
+            let open = column(&s);
+            s.prompt = None;
+            assert_eq!(column(&s), open, "{cols}x{lines} {collapsed}");
+        }
     }
 
     /// The pick in the settings box of space 1, if it is open.
@@ -20953,9 +21565,14 @@ mod tests {
         (s.cols, s.lines) = (100, 30);
         s.prompt = Some(space_settings(&s, 1));
         for want in [Some(3), None] {
-            let (row, col) =
-                crate::screen::prompt_swatch(100, 30, s.prompt.as_ref().expect("open"), want)
-                    .expect("swatches");
+            let (row, col) = crate::screen::prompt_swatch(
+                100,
+                30,
+                crate::screen::left_for(100, s.collapsed, s.sidebar_width),
+                s.prompt.as_ref().expect("open"),
+                want,
+            )
+            .expect("swatches");
             let click = format!("\x1b[<0;{};{}M", col + 2, row + 1);
             assert!(matches!(
                 prompt_key(&mut s, click.as_bytes()),
@@ -21469,6 +22086,7 @@ mod tests {
             adopted_resize: false,
             done: false,
             prompt: None,
+            conn_failures: Vec::new(),
             menu: None,
             collapsed: false,
             focus: false,
@@ -21657,6 +22275,7 @@ mod tests {
             creating: 0,
             done: false,
             prompt: None,
+            conn_failures: Vec::new(),
             menu: None,
             collapsed: false,
             focus: false,
@@ -22853,6 +23472,8 @@ mod tests {
         state.cols = 100;
         state.lines = 30;
         state.spaces = vec![qoop_runtime::control::WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -25752,7 +26373,8 @@ mod tests {
         // the state.
         assert!(plain(&screen::paint(&s.frame())).contains("qass watches"));
         prompt_key(&mut s, b"\t\t");
-        assert!(plain(&screen::paint(&s.frame())).contains("\u{25b8} qass watches"));
+        let shown = plain(&screen::paint(&s.frame()));
+        assert!(shown.contains("\u{25b8} qass watches"), "{shown}");
         prompt_key(&mut s, b" ");
         assert!(plain(&screen::paint(&s.frame())).contains("qass skips"));
         let PromptOutcome::Confirm(prompt, name, _) = prompt_key(&mut s, b"\r") else {

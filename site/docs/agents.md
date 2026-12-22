@@ -66,6 +66,11 @@ stay quiet there, so a Grok tab is reported once, as Grok. Crush reports through
 when each tab runs its own Crush: in client-server mode one shared server runs every tab's
 hooks, and the screen carries the state.
 
+Not in a release yet: Claude Code, Codex, Gemini CLI and OpenCode also get the `qoop` MCP
+server, through which a space's GitHub, Slack and Linear connections reach its agents.
+OpenCode gets them only when run as `opencode --standalone`. See
+[Hooks and skills](#hooks).
+
 Anything else is read by the generic rules, and a shell reads as a shell.
 
 ## Names that other programs use
