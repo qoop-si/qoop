@@ -39,6 +39,9 @@ const MATCHED: &[(&str, &str)] = &[
     ),
     // Claude Code's background panel: its lead and agent marks and the selected row's pointer.
     ("qoop-runtime/src/idle.rs", "⏺◯❯"),
+    // The prompt mark of an agent's message box, looked for on its screen: compared, never
+    // drawn by qoop.
+    ("qoop-tui/src/chat_view.rs", "\u{276f}"),
     // A task's letters folded to a branch name's ASCII: compared, never drawn.
     ("qoop-tui/src/answers.rs", "İçğıíìîïöóòôõşßüúùûáàâäãéèêëñ"),
     // The trust menu's pointers, looked for on an agent's screen, never drawn.

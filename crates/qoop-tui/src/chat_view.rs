@@ -12,6 +12,7 @@
 //! agent's text plain at the full width, reasoning and tool calls folded to one row each.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -1094,6 +1095,201 @@ pub fn snapshot(rows: &[StyledRow], cols: usize) -> SnapshotWire {
     }
 }
 
+/// How long a box that went is still drawn: a redraw is not a picker.
+const BOX_GONE: Duration = Duration::from_millis(300);
+
+/// A state that says no turn is running.
+fn at_rest(state: &str) -> bool {
+    matches!(state, "idle" | "done" | "failed" | "background")
+}
+
+/// Whether `program`'s message box can be found on its screen (`agent_box`).
+pub fn has_box_rule(program: Option<&str>) -> bool {
+    matches!(program, Some("claude" | "codex"))
+}
+
+/// A line that only a list to pick from prints, where the box would be.
+fn picker_hint(line: &str) -> bool {
+    let line = line.to_lowercase();
+    [
+        "enter to select",
+        "enter to confirm",
+        "esc to cancel",
+        "enter continue",
+        "esc to go back",
+    ]
+    .iter()
+    .any(|hint| line.contains(hint))
+}
+
+/// The rows of an agent's screen that are its message box: the box itself, the footer under
+/// it and, while a `/` or `@` is being completed, the menu over it. `None` when what stands
+/// at the foot is not the box (a picker, a dialog, another program).
+pub fn agent_box(program: &str, screen: &[String]) -> Option<Range<usize>> {
+    let end = screen.iter().rposition(|l| !l.trim().is_empty())? + 1;
+    let screen = &screen[..end];
+    // `typed` is the box's rows that hold the draft, `draft` its first one past the mark.
+    let (mut start, typed, draft) = match program {
+        // Between the last two rules, opening on the prompt's mark.
+        "claude" => {
+            let top = qoop_detect::prompt_box_top(screen)?;
+            let close = screen
+                .iter()
+                .rposition(|l| qoop_detect::is_horizontal_rule(l))?;
+            let rows = &screen[top + 1..close];
+            let draft = rows.first()?.strip_prefix(['\u{276f}', '>', '!', '#'])?;
+            if screen[close + 1..].iter().any(|l| picker_hint(l)) {
+                return None;
+            }
+            (top, rows, draft)
+        }
+        // The last `\u{203a}` row. A list of choices ends on its hint, or numbers on under it.
+        "codex" => {
+            let at = screen.iter().rposition(|l| l.starts_with('\u{203a}'))?;
+            let rows = &screen[at..];
+            let typed = rows.split(|l| l.trim().is_empty()).next()?;
+            let draft = typed.first()?.strip_prefix('\u{203a}')?;
+            let choices = draft.trim_start().starts_with("1. ")
+                && typed.iter().any(|l| l.trim_start().starts_with("2. "));
+            if choices || picker_hint(rows.last()?) {
+                return None;
+            }
+            (at, typed, draft)
+        }
+        _ => return None,
+    };
+    let draft = draft.trim();
+    let command = typed.len() == 1 && draft.starts_with('/') && !draft.contains(' ');
+    let path = typed
+        .iter()
+        .rev()
+        .find_map(|l| l.split_whitespace().last())
+        .is_some_and(|word| word.starts_with('@'));
+    if command || path {
+        let mut top = start;
+        // Codex leaves a blank row between its menu and the composer.
+        while program == "codex" && top > 0 && screen[top - 1].trim().is_empty() {
+            top -= 1;
+        }
+        while top > 0 && !screen[top - 1].trim().is_empty() {
+            top -= 1;
+        }
+        // A menu is indented or opens on its pointer, and a command menu lists commands. What
+        // the agent said opens on a mark of its own.
+        let first = screen[top].as_str();
+        let item = first.trim_start_matches([' ', '\u{276f}', '\u{203a}']);
+        if item.len() < first.len() && (!command || item.starts_with('/')) {
+            start = top;
+        }
+    }
+    Some(start..end)
+}
+
+/// The rows `range` of a terminal's screen as a screen of their own. Its cursor shows only
+/// when the program shows one and it stands on those rows.
+fn cut_out(screen: &SnapshotWire, range: Range<usize>) -> SnapshotWire {
+    let inside = range.contains(&screen.cursor.0);
+    SnapshotWire {
+        cols: screen.cols,
+        rows: range.len(),
+        cursor: (screen.cursor.0.saturating_sub(range.start), screen.cursor.1),
+        lines: screen.lines[range.clone()].to_vec(),
+        styles: range
+            .map(|at| screen.styles.get(at).cloned().unwrap_or_default())
+            .collect(),
+        links: screen.links.clone(),
+        modes: ModesWire {
+            cursor_visible: inside && screen.modes.cursor_visible,
+            ..ModesWire::default()
+        },
+        behind: 0,
+        title: String::new(),
+    }
+}
+
+/// `program`'s message box on `screen`, for a tile `rows` high. One that leaves the chat
+/// under three rows is none.
+pub fn find_box(program: &str, screen: &SnapshotWire, rows: usize) -> Option<SnapshotWire> {
+    let range =
+        agent_box(program, &screen.lines).filter(|range| range.len().saturating_add(3) <= rows)?;
+    Some(cut_out(screen, range))
+}
+
+/// `under` put below `over`, its links renumbered and its cursor, if it shows one, taken.
+pub fn stack(mut over: SnapshotWire, under: &SnapshotWire) -> SnapshotWire {
+    let links = over.links.len() as u32;
+    if under.modes.cursor_visible {
+        over.cursor = (over.rows + under.cursor.0, under.cursor.1);
+        over.modes.cursor_visible = true;
+    }
+    over.styles.resize(over.lines.len(), Vec::new());
+    over.styles.extend(under.styles.iter().map(|row| {
+        row.iter()
+            .cloned()
+            .map(|mut span| {
+                span.link = span.link.map(|at| at + links);
+                span
+            })
+            .collect()
+    }));
+    over.lines.extend(under.lines.iter().cloned());
+    over.links.extend(under.links.iter().cloned());
+    over.rows += under.rows;
+    over
+}
+
+/// The live row under the chat while the agent works: the working mark, what it does and for
+/// how long. One row, wrapped onto more only where the pane is too narrow for it.
+pub fn live_row(mark: &str, activity: Option<&str>, ms: Option<u64>, cols: usize) -> SnapshotWire {
+    let words = match activity.map(str::trim).filter(|a| !a.is_empty()) {
+        Some("thinking") => "thinking".to_string(),
+        Some(activity) => crate::sidebar::humanize(activity),
+        None => "working".to_string(),
+    };
+    let tail = ms.map_or(String::new(), |ms| format!(" \u{b7} {}", took(ms)));
+    let mark = format!("{} ", mark.trim_end());
+    let mut row = cells(&mark, style(Role::Working));
+    row.extend(cells(&one_line(&words), style(Role::Detail)));
+    row.extend(cells(&tail, style(Role::Detail)));
+    let rows: Vec<StyledRow> = wrap(&row, cols).iter().map(|row| row_of(row)).collect();
+    snapshot(&rows, cols)
+}
+
+/// The foot drawn while rows are held: the new one if it is no taller than the old one,
+/// padded to its height, else the old one.
+fn held_foot(
+    old: Option<&SnapshotWire>,
+    new: Option<&SnapshotWire>,
+    cols: usize,
+) -> Option<SnapshotWire> {
+    let old = old?;
+    let used = new.map_or(0, |new| new.rows);
+    if used > old.rows {
+        return Some(old.clone());
+    }
+    let blank: Vec<StyledRow> = (used..old.rows).map(|_| row_of(&[])).collect();
+    let blank = snapshot(&blank, cols);
+    Some(match new {
+        Some(new) => stack(blank, new),
+        None => blank,
+    })
+}
+
+/// The chat's rows over its foot (the live row and the message box).
+fn draw(
+    all: &[StyledRow],
+    rows: usize,
+    scroll: usize,
+    cols: usize,
+    foot: Option<&SnapshotWire>,
+) -> SnapshotWire {
+    let chat = snapshot(&window(all, rows, scroll), cols);
+    match foot {
+        Some(foot) => stack(chat, foot),
+        None => chat,
+    }
+}
+
 /// How long typing keeps a tab on its terminal when no Enter or Esc comes.
 const TYPING_FOR: Duration = Duration::from_secs(30);
 /// The first page and the least a refresh asks for; the most is `MAX_PAGE`, so history the
@@ -1213,6 +1409,10 @@ pub struct ChatState {
     refused: BTreeSet<u32>,
     /// What each chat has open, and what was read for it.
     opened: BTreeMap<u32, Opened>,
+    /// The message box last found on a terminal's screen, and since when it is gone.
+    boxes: BTreeMap<u32, (SnapshotWire, Option<Instant>)>,
+    /// Each agent's last state, and when this interface saw its turn start.
+    turns: BTreeMap<u32, (String, Option<Instant>)>,
     #[cfg(test)]
     layouts: usize,
 }
@@ -1264,8 +1464,11 @@ struct Shown {
     keys: Vec<u64>,
     /// For each row, the key of the group or tool it opens and closes (`laid_out`).
     heads: Vec<Option<String>>,
-    /// The height and scroll `snapshot` was drawn for.
+    /// The chat's height and scroll `snapshot` was drawn for.
     drawn: Option<(usize, usize)>,
+    /// The tile's height, and what `snapshot` has under the chat's rows.
+    tile: usize,
+    foot: Option<SnapshotWire>,
     snapshot: SnapshotWire,
     max: usize,
 }
@@ -1277,6 +1480,8 @@ pub struct Want {
     pub cols: usize,
     pub rows: usize,
     pub held: bool,
+    /// What goes under the chat's rows, within `rows`.
+    pub foot: Option<SnapshotWire>,
 }
 
 impl ChatState {
@@ -1386,6 +1591,7 @@ impl ChatState {
             self.forget(gone);
         }
         for row in rows {
+            self.saw_turn(row, now);
             let was = self.seen.get(&row.terminal).cloned();
             // A program that cannot be read for the moment is not a different program.
             let changed = was.as_ref().is_some_and(|(agent, program)| {
@@ -1424,6 +1630,77 @@ impl ChatState {
         }
     }
 
+    /// Keep when `row`'s turn started, for as long as it is seen to go on. A prompt or a
+    /// state nobody could read on the way is the same turn; a turn already running at first
+    /// sight has no start here.
+    fn saw_turn(&mut self, row: &AgentRow, now: Instant) {
+        let was = self.turns.get(&row.terminal);
+        let since = was.and_then(|(_, since)| *since);
+        let rested = was.is_some_and(|(state, _)| at_rest(state));
+        let since = match row.state.as_str() {
+            "working" if rested => Some(now),
+            state if at_rest(state) => None,
+            _ => since,
+        };
+        self.turns.insert(row.terminal, (row.state.clone(), since));
+    }
+
+    /// How long `terminal`'s turn has run, in milliseconds: from when it was seen to start,
+    /// else from the prompt that opened it, unless a notice (a turn somebody else woke)
+    /// came after that. `None` rather than a wrong time.
+    pub fn elapsed(&self, terminal: u32, now: Instant) -> Option<u64> {
+        if let Some((_, Some(since))) = self.turns.get(&terminal) {
+            return u64::try_from(now.saturating_duration_since(*since).as_millis()).ok();
+        }
+        let (_, digest) = self.digests.get(&terminal)?;
+        let at = digest
+            .items
+            .iter()
+            .rev()
+            .take_while(|item| !matches!(item, Item::Notice { .. }))
+            .find_map(|item| match item {
+                Item::User {
+                    ts, queued: false, ..
+                } => Some(*ts),
+                _ => None,
+            })??;
+        let wall = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .ok()?;
+        u64::try_from(i64::try_from(wall.as_millis()).ok()? - at).ok()
+    }
+
+    /// Take what `find_box` found for a terminal. A box that went is kept for `BOX_GONE`.
+    pub fn see_box(
+        &mut self,
+        terminal: u32,
+        program: Option<&str>,
+        found: Option<SnapshotWire>,
+        now: Instant,
+    ) {
+        if !has_box_rule(program) {
+            self.boxes.remove(&terminal);
+            return;
+        }
+        if let Some(found) = found {
+            self.boxes.insert(terminal, (found, None));
+        } else if let Some((_, gone)) = self.boxes.get_mut(&terminal)
+            && now.saturating_duration_since(*gone.get_or_insert(now)) >= BOX_GONE
+        {
+            self.boxes.remove(&terminal);
+        }
+    }
+
+    /// The message box to draw under `terminal`'s chat.
+    pub fn message_box(&self, terminal: u32) -> Option<&SnapshotWire> {
+        self.boxes.get(&terminal).map(|(found, _)| found)
+    }
+
+    /// How many rows of `terminal`'s window are chat, over its foot.
+    pub fn height(&self, terminal: u32) -> Option<usize> {
+        self.shown.get(&terminal)?.drawn.map(|(rows, _)| rows)
+    }
+
     fn known(&self) -> impl Iterator<Item = u32> + '_ {
         self.seen.keys().copied().chain(self.on.iter().copied())
     }
@@ -1442,6 +1719,8 @@ impl ChatState {
         self.changing.remove(&terminal);
         self.notes.remove(&terminal);
         self.opened.remove(&terminal);
+        self.boxes.remove(&terminal);
+        self.turns.remove(&terminal);
     }
 
     /// Flip the switch of `terminal` and remember it for its program. Answers the new state.
@@ -1455,6 +1734,7 @@ impl ChatState {
         self.typing.remove(&terminal);
         self.feeds.remove(&terminal);
         self.refused.remove(&terminal);
+        self.boxes.remove(&terminal);
         if let Some(program) = program {
             self.remember(program, on);
         }
@@ -1524,6 +1804,11 @@ impl ChatState {
         feeds
             .flatten()
             .chain(self.changing.values().map(|since| *since + FLAP))
+            .chain(
+                self.boxes
+                    .values()
+                    .filter_map(|(_, gone)| gone.map(|at| at + BOX_GONE)),
+            )
             .min()
     }
 
@@ -1722,6 +2007,7 @@ impl ChatState {
         self.typing.remove(&terminal);
         self.feeds.remove(&terminal);
         self.opened.remove(&terminal);
+        self.boxes.remove(&terminal);
         self.refused.insert(terminal);
         said
     }
@@ -1802,13 +2088,30 @@ impl ChatState {
     pub fn render(&mut self, wanted: &[Want]) {
         self.shown
             .retain(|t, _| wanted.iter().any(|w| w.terminal == *t));
-        for &Want {
+        for Want {
             terminal,
             cols,
-            rows,
+            rows: tile,
             held,
+            foot,
         } in wanted
         {
+            let (terminal, cols, tile, held) = (*terminal, *cols, *tile, *held);
+            // Rows under a selection or copy mode keep their place: the chat keeps its height.
+            let foot = match self.shown.get(&terminal) {
+                Some(old) if held && old.tile == tile && old.cols == cols => {
+                    held_foot(old.foot.as_ref(), foot.as_ref(), cols)
+                }
+                _ => foot.clone(),
+            };
+            // The chat's height before this draw, when only the foot can have changed it.
+            let before = self
+                .shown
+                .get(&terminal)
+                .filter(|old| old.tile == tile && old.cols == cols)
+                .and_then(|old| old.drawn)
+                .map(|(rows, _)| rows);
+            let rows = tile.saturating_sub(foot.as_ref().map_or(0, |f| f.rows));
             let Some((stamp, digest)) = self.digests.get(&terminal) else {
                 continue;
             };
@@ -1848,6 +2151,8 @@ impl ChatState {
                         keys,
                         heads,
                         drawn: None,
+                        tile,
+                        foot: None,
                         snapshot: snapshot(&[], cols),
                         max: 0,
                     },
@@ -1858,10 +2163,16 @@ impl ChatState {
             };
             shown.max = max_scroll(&shown.all, rows);
             let scroll = self.scroll.entry(terminal).or_default();
+            // A chat scrolled back keeps its top row when the foot grows or goes.
+            if let Some(before) = before.filter(|_| *scroll > 0) {
+                *scroll = (*scroll + before).saturating_sub(rows);
+            }
             *scroll = (*scroll).min(shown.max);
-            if shown.drawn != Some((rows, *scroll)) {
-                shown.snapshot = snapshot(&window(&shown.all, rows, *scroll), cols);
+            if shown.drawn != Some((rows, *scroll)) || shown.foot != foot {
+                shown.snapshot = draw(&shown.all, rows, *scroll, cols, foot.as_ref());
                 shown.drawn = Some((rows, *scroll));
+                shown.tile = tile;
+                shown.foot = foot;
             }
         }
     }
@@ -1977,7 +2288,7 @@ impl ChatState {
         let scroll = self.scroll.get(&terminal).copied().unwrap_or(0);
         shown.stamp = *stamp;
         shown.max = max_scroll(&all, rows);
-        shown.snapshot = snapshot(&window(&all, rows, scroll), shown.cols);
+        shown.snapshot = draw(&all, rows, scroll, shown.cols, shown.foot.as_ref());
         shown.drawn = Some((rows, scroll.min(shown.max)));
         shown.all = all;
         shown.owner = owner;
@@ -3545,6 +3856,102 @@ mod tests {
             cols,
             rows,
             held: false,
+            foot: None,
+        }
+    }
+
+    /// Screens as Claude Code 2.1.356 and Codex 0.167.0 draw them.
+    fn boxed(program: &str, screen: &str) -> Option<Vec<String>> {
+        let lines: Vec<String> = screen.lines().map(str::to_string).collect();
+        let range = agent_box(program, &lines)?;
+        Some(lines[range].to_vec())
+    }
+
+    const RULE: &str = "\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}\u{2500}";
+
+    #[test]
+    fn claudes_box_is_cut_from_its_rules_down_with_the_menu_over_it() {
+        let found = |above: &str, draft: &str| {
+            let screen = format!(
+                "\u{23fa} Running ping \u{b7} 30s\n\n{above}{RULE}\n\u{276f} {draft}\n{RULE}\n  esc to interrupt\n\n"
+            );
+            boxed("claude", &screen)
+        };
+        assert_eq!(found("", "half typed").unwrap().len(), 4);
+        let menu = "\n  \u{276f} /commit    Complete commit\n    /ui-ux     Use this skill\n";
+        assert_eq!(found(menu, "/").unwrap().len(), 6);
+        assert_eq!(found("\n    + crates/\n", "look at @cra").unwrap().len(), 5);
+        // A named session labels the upper rule.
+        let named = format!("{RULE} fix-build \u{2500}\n\u{276f} \n{RULE}\n");
+        assert_eq!(boxed("claude", &named).unwrap().len(), 3);
+    }
+
+    #[test]
+    fn a_list_to_pick_from_is_not_a_box() {
+        let model = format!(
+            "  Select model\n  \u{276f} 5.  Haiku\n\n  enter to save \u{b7} esc to cancel\n{RULE}"
+        );
+        assert_eq!(boxed("claude", &model), None);
+        let dialog = format!(
+            "{RULE}\n\u{276f} Sonnet\n  Opus\n{RULE}\n Enter to select \u{b7} Esc to cancel"
+        );
+        assert_eq!(boxed("claude", &dialog), None);
+        for picker in [
+            "\u{203a} 1. Update now\n  2. Skip\n\n  enter continue \u{b7} esc skip",
+            "\u{203a} 1. Yes, proceed (y)\n  3. No (esc)\n\n  Press enter to confirm or esc to cancel",
+            "  Select Approval Mode\n\u{203a} Read Only\n\n  Press enter to confirm or esc to go back",
+        ] {
+            assert_eq!(boxed("codex", picker), None, "{picker}");
+        }
+        assert_eq!(boxed("zsh", "\u{203a} hi"), None);
+    }
+
+    #[test]
+    fn codexs_box_is_its_composer_and_footer_with_the_menu_over_it() {
+        let idle = "\u{2022} an answer\n\n\u{203a} Ask Codex to do anything\n\n  GPT default\n  ? for shortcuts\n";
+        assert_eq!(boxed("codex", idle).unwrap().len(), 4);
+        let menu = "\u{2022} an answer\n\n\u{203a} /model    choose\n  /fast     2x\n\n\u{203a} /\n\n  GPT default\n";
+        assert_eq!(boxed("codex", menu).unwrap().len(), 6);
+    }
+
+    #[test]
+    fn text_over_the_box_is_not_a_menu_unless_one_is_being_completed() {
+        let claude = |above: &str, draft: &str| {
+            boxed(
+                "claude",
+                &format!("{above}\n{RULE}\n\u{276f} {draft}\n{RULE}\n  auto"),
+            )
+            .unwrap()
+            .len()
+        };
+        assert_eq!(claude("\u{273b} Crunched for 3s", "mail foo@bar.com"), 4);
+        assert_eq!(
+            claude("\u{273b} Crunched for 3s", "/compact keep the plan"),
+            4
+        );
+        assert_eq!(claude("\u{273b} Crunched for 3s", "see @cra"), 4);
+        let codex = |draft: &str, footer: &str| {
+            let screen =
+                format!("\u{2022} an answer\n  more of it\n\n\u{203a} {draft}\n\n  {footer}");
+            boxed("codex", &screen).map(|rows| rows.len())
+        };
+        assert_eq!(codex("explain @src/main.rs please", "GPT"), Some(3));
+        assert_eq!(codex("see @cra", "GPT"), Some(3));
+        assert_eq!(codex("", "GPT \u{b7} ~/a@b"), Some(3));
+        assert_eq!(
+            codex("1. fix the failing tests", "? for shortcuts"),
+            Some(3)
+        );
+        assert_eq!(codex("why does esc to cancel fail", "GPT"), Some(3));
+    }
+
+    #[test]
+    fn a_narrow_pane_wraps_the_live_row_and_cuts_nothing() {
+        let row = live_row("*", Some("Bash cargo test -p qoop-tui"), Some(33_000), 16);
+        assert!(row.lines.len() > 1);
+        let said = row.lines.join(" ");
+        for word in ["cargo", "test", "qoop-tui", "33"] {
+            assert!(said.contains(word), "{said}");
         }
     }
 

@@ -188,7 +188,7 @@ fn is_prompt_marker(line: &str) -> bool {
 }
 
 /// The index of the prompt box's top border: the second horizontal rule from the bottom.
-fn prompt_box_top(screen: &[String]) -> Option<usize> {
+pub fn prompt_box_top(screen: &[String]) -> Option<usize> {
     screen
         .iter()
         .enumerate()
@@ -202,7 +202,7 @@ fn prompt_box_top(screen: &[String]) -> Option<usize> {
 /// nothing but that or carries a label after at least three of them (Claude Code writes a
 /// label into its rule, `──── WINDOWS ─`). A box border starts with a corner, not a
 /// rule, so a box-drawn composer is not mistaken for one.
-fn is_horizontal_rule(line: &str) -> bool {
+pub fn is_horizontal_rule(line: &str) -> bool {
     let trimmed = line.trim();
     let dashes = trimmed.chars().take_while(|&c| c == '─').count();
     if dashes == 0 {

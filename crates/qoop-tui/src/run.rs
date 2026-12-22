@@ -4872,7 +4872,67 @@ impl State {
     /// a start or a failure, the terminal has what the person needs). A plain shell or a
     /// terminal the daemon sent no digest for never switches.
     fn chat_shows(&self, terminal: u32) -> bool {
-        self.chat.has_view(terminal) && !self.chat.typing(terminal) && self.chat_state_ok(terminal)
+        // An agent whose box is drawn under the chat is typed into there; one whose box
+        // cannot be found is typed into on its terminal.
+        let typed_in_chat = if crate::chat_view::has_box_rule(self.program_of(terminal)) {
+            self.chat.message_box(terminal).is_some()
+        } else {
+            !self.chat.typing(terminal)
+        };
+        self.chat.has_view(terminal) && typed_in_chat && self.chat_state_ok(terminal)
+    }
+
+    fn program_of(&self, terminal: u32) -> Option<&str> {
+        let row = self.rows.iter().find(|r| r.terminal == terminal)?;
+        row.program.as_deref()
+    }
+
+    /// The terminal's own screen as it would be drawn without the chat.
+    fn screen_of(&self, terminal: u32) -> Option<&SnapshotWire> {
+        if terminal == self.focused {
+            self.snapshot.as_ref().or_else(|| self.preview())
+        } else {
+            self.snapshots
+                .get(&terminal)
+                .or_else(|| self.last_seen.get(&terminal))
+        }
+    }
+
+    /// Whether a chat on screen has a live row, which moves and counts.
+    fn chat_live(&self) -> bool {
+        self.rows.iter().any(|r| {
+            r.state == "working"
+                && self.chat_shows(r.terminal)
+                && self.tile_rect_of(r.terminal).is_some()
+        })
+    }
+
+    /// What goes under `terminal`'s chat: the live row while its agent works, and its box.
+    fn chat_foot(
+        &self,
+        terminal: u32,
+        rect: layout::Rect,
+        now: std::time::Instant,
+    ) -> Option<SnapshotWire> {
+        let room = rect
+            .rows
+            .saturating_sub(3 + self.chat.message_box(terminal).map_or(0, |b| b.rows));
+        let live = self
+            .rows
+            .iter()
+            .find(|r| r.terminal == terminal && r.state == "working")
+            .and_then(|r| {
+                let mark = sidebar::state_mark(crate::theme::Role::Working, true, self.tick, false);
+                let ms = self.chat.elapsed(terminal, now);
+                [r.activity.as_deref(), None]
+                    .into_iter()
+                    .map(|words| crate::chat_view::live_row(&mark, words, ms, rect.cols))
+                    .find(|row| row.rows <= room)
+            });
+        match (live, self.chat.message_box(terminal)) {
+            (Some(live), Some(found)) => Some(crate::chat_view::stack(live, found)),
+            (live, found) => live.or_else(|| found.cloned()),
+        }
     }
 
     fn chat_state_ok(&self, terminal: u32) -> bool {
@@ -4912,6 +4972,12 @@ impl State {
         let terminal = self.focused;
         if self.chat.has_view(terminal) && self.prompt_waits(terminal) {
             Some("a prompt is waiting here, chat comes back after it")
+        } else if self.chat.has_view(terminal)
+            && self.chat_state_ok(terminal)
+            && crate::chat_view::has_box_rule(self.program_of(terminal))
+            && self.chat.message_box(terminal).is_none()
+        {
+            Some("chat needs the agent's message box on screen and room over it")
         } else if self.chat_shows(terminal) && self.chat.scrolled(terminal) > 0 {
             Some("scrolled back in chat, type to come down")
         } else {
@@ -4939,6 +5005,16 @@ impl State {
         self.chat.adopt(&self.rows, now);
         if let Some(said) = self.chat.take_note(self.focused) {
             self.message = Some(said.to_string());
+        }
+        for terminal in self.chat.wanting().collect::<Vec<_>>() {
+            let Some(rect) = self.tile_rect_of(terminal) else {
+                continue;
+            };
+            let program = self.program_of(terminal).map(str::to_string);
+            let found = program.as_deref().and_then(|program| {
+                crate::chat_view::find_box(program, self.screen_of(terminal)?, rect.rows)
+            });
+            self.chat.see_box(terminal, program.as_deref(), found, now);
         }
         let shows: std::collections::BTreeSet<u32> = self
             .chat
@@ -4970,6 +5046,7 @@ impl State {
                     cols: rect.cols,
                     rows: rect.rows,
                     held: held && t == self.focused,
+                    foot: self.chat_foot(t, rect, now),
                 })
             })
             .collect();
@@ -8499,11 +8576,15 @@ fn enter_copy(state: &mut State) {
         ));
         return;
     };
+    let at = match state.chat.height(state.focused) {
+        Some(rows) if state.chat_shows(state.focused) => (rows.saturating_sub(1), 0),
+        _ => snapshot.cursor,
+    };
     let total = state.live_behind();
     let bounds = copy_bounds(state);
     let (top, cursor) = match state.anchor {
         Some(top) => (top, (top + bounds.page as u64 - 1, 0)),
-        None => (total, (total + snapshot.cursor.0 as u64, snapshot.cursor.1)),
+        None => (total, (total + at.0 as u64, at.1)),
     };
     let mut copy = crate::copy::Copy::open(state.focused, cursor, top, state.anchor);
     copy.follow(bounds);
@@ -10031,7 +10112,10 @@ where
             // so nothing is armed. See `sidebar::wants_tick`.
             // A working agent on a drawn column arms the next animation frame; nothing
             // working disarms it, and the column stops on whatever frame it was on.
-            let moving = if motion && screen::left_for(state.cols, state.collapsed, state.sidebar_width) > 0 {
+            let chat_live = state.chat_live();
+            let moving = if motion && chat_live {
+                Some(sidebar::Motion::Spin)
+            } else if motion && screen::left_for(state.cols, state.collapsed, state.sidebar_width) > 0 {
                 let rows = sidebar::moves(&state.column(0, 0));
                 if state.drawer_moving() || state.qass_working() { Some(sidebar::Motion::Spin) } else { rows }
             } else {
@@ -10053,6 +10137,7 @@ where
                 .flatten()
                 .into_iter()
                 .chain(tabs::typing_ends(&state.rows, now_wall))
+                .chain((chat_live && !motion).then_some(now_wall + 1))
                 .chain(state.between.values().map(|b| b.until))
                 .min()
                 .and_then(|at| {
@@ -31642,6 +31727,9 @@ mod tests {
     fn chat_single() -> State {
         let mut s = state();
         s.palette = None;
+        // An agent with no message box rule, at rest: the chat alone.
+        s.rows[1].program = Some("gemini".into());
+        s.rows[1].state = "idle".into();
         s.snapshot = Some(pty_screen("PTYTEXT"));
         s
     }
@@ -31743,11 +31831,13 @@ mod tests {
         let file = dir.path().join("interface-chat");
         let mut s = chat_single();
         s.chat = crate::chat_view::ChatState::read(Some(file.clone()));
+        s.rows[1].program = Some("claude".into());
         toggle_chat(&mut s);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "claude\n");
 
         let mut next = chat_single();
         next.chat = crate::chat_view::ChatState::read(Some(file));
+        next.rows[1].program = Some("claude".into());
         next.rows.push(agent(7, 2, "claude", "idle"));
         next.rows.push(agent(8, 2, "codex", "idle"));
         next.refresh_chat();
@@ -31759,6 +31849,10 @@ mod tests {
     fn tiled_panes_draw_the_chat_in_their_own_tile_and_the_others_stay_terminals() {
         let mut s = tiled_state();
         s.palette = None;
+        // Agents with no message box rule: the chat alone, over their screens.
+        for row in &mut s.rows {
+            row.program = Some("gemini".into());
+        }
         s.snapshot.as_mut().unwrap().lines = vec!["PTYONE".into()];
         s.snapshots.get_mut(&2).unwrap().lines = vec!["PTYTWO".into()];
         s.refresh_chat();
@@ -31800,6 +31894,10 @@ mod tests {
         assert!(s.on_qass_screen());
         s.snapshot = Some(pty_screen("PTYTEXT"));
         let (_, inner) = qass_cells(&s);
+        // Agents with no message box rule: the chat alone, over their screens.
+        for row in &mut s.rows {
+            row.program = Some("gemini".into());
+        }
         switch_on(&mut s, 5, "what is blocked");
         let painted = screen::paint(&s.frame());
         let shown = plain(&painted);
@@ -32336,6 +32434,214 @@ mod tests {
         assert!(s.chat.expire(now + std::time::Duration::from_secs(31)));
         s.refresh_chat();
         assert!(s.chat_shows(2));
+    }
+
+    /// Claude Code's foot of the screen, under some of its answer.
+    fn claude_screen(draft: &str) -> SnapshotWire {
+        let rule = "\u{2500}".repeat(60);
+        SnapshotWire {
+            lines: vec![
+                "PTYTEXT".into(),
+                String::new(),
+                rule.clone(),
+                format!("\u{276f} {draft}"),
+                rule,
+                "  \u{23f5}\u{23f5} auto mode on".into(),
+                String::new(),
+            ],
+            cursor: (3, 2 + draft.len()),
+            ..pty_screen("PTYTEXT")
+        }
+    }
+
+    fn boxed() -> State {
+        let mut s = chat_single();
+        s.rows[1].program = Some("claude".into());
+        s.snapshot = Some(claude_screen(""));
+        switch_on(&mut s, 2, "fix the build");
+        s
+    }
+
+    fn drawn(s: &State) -> String {
+        plain(&screen::paint(&s.frame()))
+    }
+
+    #[test]
+    fn the_agents_message_box_stays_at_the_foot_of_the_chat() {
+        let mut s = boxed();
+        let now = std::time::Instant::now();
+        let painted = drawn(&s);
+        assert!(painted.contains("fix the build"), "{painted}");
+        assert!(painted.contains("auto mode on"), "{painted}");
+        assert!(!painted.contains("PTYTEXT"), "only the box is cut out");
+
+        // A key shows in the box, and the chat stays.
+        s.chat.typed(2, b"l", now);
+        s.snapshot = Some(claude_screen("l"));
+        s.refresh_chat_at(now);
+        let painted = drawn(&s);
+        assert!(painted.contains("fix the build"), "{painted}");
+        assert!(painted.contains("\u{276f} l"), "{painted}");
+    }
+
+    #[test]
+    fn a_screen_with_no_message_box_shows_the_terminal() {
+        let mut s = boxed();
+        let now = std::time::Instant::now();
+        // A picker stands where the box was: what is typed there must be seen.
+        s.snapshot = Some(pty_screen("PTYTEXT picker"));
+        s.refresh_chat_at(now);
+        assert!(s.chat_shows(2), "a redraw is not a picker yet");
+        assert!(chat_wake(&s).is_some());
+        s.refresh_chat_at(now + std::time::Duration::from_millis(400));
+        assert!(!s.chat_shows(2));
+        assert!(drawn(&s).contains("PTYTEXT picker"));
+        s.snapshot = Some(claude_screen(""));
+        s.refresh_chat_at(now + std::time::Duration::from_secs(1));
+        assert!(s.chat_shows(2));
+    }
+
+    #[test]
+    fn one_live_row_says_what_the_agent_does_and_for_how_long_until_the_turn_ends() {
+        let now = std::time::Instant::now();
+        let after = |secs| now + std::time::Duration::from_secs(secs);
+        for program in ["claude", "gemini"] {
+            let mut s = chat_single();
+            s.rows[1].program = Some(program.into());
+            s.snapshot = Some(claude_screen(""));
+            switch_on(&mut s, 2, "fix the build");
+            s.refresh_chat_at(now);
+            s.rows[1].state = "working".into();
+            s.rows[1].activity = Some("Bash cargo test".into());
+            s.refresh_chat_at(now);
+            s.refresh_chat_at(after(33));
+            let painted = drawn(&s);
+            assert!(
+                painted.contains("cargo test \u{b7} 33 s"),
+                "{program}: {painted}"
+            );
+            // A prompt on the way does not start the turn over.
+            s.rows[1].state = "blocked".into();
+            s.refresh_chat_at(after(40));
+            s.rows[1].state = "working".into();
+            s.rows[1].activity = None;
+            s.refresh_chat_at(after(41));
+            assert!(drawn(&s).contains("working \u{b7} 41 s"), "{program}");
+            s.rows[1].state = "idle".into();
+            s.refresh_chat_at(after(42));
+            assert!(!drawn(&s).contains("\u{b7} 4"), "{program}");
+        }
+    }
+
+    #[test]
+    fn a_turn_nobody_saw_start_takes_its_time_from_the_prompt_or_says_none() {
+        let now = std::time::Instant::now();
+        let ago = i64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap()
+            - 90_000;
+        for (ts, said) in [
+            (Some(ago), "thinking \u{b7} 1 min 30 s"),
+            (None, "thinking"),
+        ] {
+            let mut s = chat_single();
+            s.rows[1].state = "working".into();
+            s.rows[1].activity = Some("thinking".into());
+            s.chat.toggle(2, None);
+            let mut digest = chat_digest("fix the build");
+            if let qoop_parsed::Item::User { ts: at, .. } = &mut digest.items[0] {
+                *at = ts;
+            }
+            s.chat.set_digest(2, digest);
+            s.refresh_chat_at(now);
+            let painted = drawn(&s);
+            assert!(painted.contains(said), "{painted}");
+            assert_eq!(
+                painted.contains("thinking \u{b7}"),
+                ts.is_some(),
+                "{painted}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_small_tile_loses_the_live_rows_words_before_a_row_of_the_box() {
+        let now = std::time::Instant::now();
+        let mut s = boxed();
+        s.lines = 12;
+        s.rows[1].state = "working".into();
+        s.rows[1].activity = Some("Bash ".to_string() + &"word ".repeat(100));
+        s.refresh_chat_at(now);
+        let shown = s.chat.shown(2).unwrap();
+        let tile = s.tile_rect_of(2).unwrap();
+        assert_eq!(shown.lines.len(), tile.rows, "{:?}", shown.lines);
+        assert!(shown.lines.last().is_some_and(|l| l.contains("auto mode")));
+    }
+
+    #[test]
+    fn a_selection_keeps_the_chats_rows_in_place_but_not_a_live_row_after_the_turn() {
+        let now = std::time::Instant::now();
+        let mut s = boxed();
+        s.rows[1].state = "working".into();
+        s.refresh_chat_at(now);
+        let before = s.chat.height(2);
+        s.selection = Some(crate::selection::Selection::covering((0, 0), (0, 4)));
+        s.rows[1].state = "idle".into();
+        s.refresh_chat_at(now);
+        assert_eq!(s.chat.height(2), before);
+        assert!(!drawn(&s).contains("working"), "{}", drawn(&s));
+    }
+
+    #[test]
+    fn a_turn_running_past_an_unknown_state_is_not_counted_from_zero() {
+        let now = std::time::Instant::now();
+        let mut s = boxed();
+        for state in ["unknown", "working"] {
+            s.rows[1].state = state.into();
+            s.refresh_chat_at(now);
+        }
+        assert_eq!(s.chat.elapsed(2, now), None);
+    }
+
+    #[test]
+    fn the_box_stays_while_the_chat_scrolls_and_copy_mode_opens_above_it() {
+        let mut s = boxed();
+        let mut digest = chat_digest("fix the build");
+        for n in 0..60 {
+            digest.items.push(qoop_parsed::Item::Agent {
+                seq: 2 + n,
+                ts: None,
+                text: format!("line {n}"),
+                model: None,
+            });
+        }
+        s.chat.set_digest(2, digest);
+        s.refresh_chat();
+        s.chat.scroll_by(2, true, 20);
+        s.refresh_chat();
+        let painted = drawn(&s);
+        assert!(!painted.contains("line 59"), "{painted}");
+        assert!(painted.contains("auto mode on"), "{painted}");
+
+        s.chat.to_newest(2);
+        s.refresh_chat();
+        let view = s.view().unwrap().clone();
+        let footer = view
+            .lines
+            .iter()
+            .position(|l| l.contains("auto mode"))
+            .unwrap();
+        enter_copy(&mut s);
+        let copy = s.modes.copy.as_ref().unwrap();
+        let row = (copy.cursor.0 - copy.top) as usize;
+        assert!(
+            row < footer - 2,
+            "the cursor opens on the chat, not in the box: {row}"
+        );
     }
 
     #[test]
