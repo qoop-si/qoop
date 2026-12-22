@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.33.7](https://github.com/qoop-si/qoop/compare/v0.33.6...v0.33.7) (2026-12-22)
+
+
+### Fixed
+
+* **notch:** start the notch at once after an update ([7c8ab80](https://github.com/qoop-si/qoop/commit/7c8ab80e148a1d1f3f768bf8536683978224b38d))
+
 ## [0.33.6](https://github.com/qoop-si/qoop/compare/v0.33.5...v0.33.6) (2026-12-22)
 
 
