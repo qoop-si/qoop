@@ -29,6 +29,7 @@ const BOOKKEEPING: &[&str] = &[
     "artifact-comment-monitor",
     "atis-latch",
     "bridge-session",
+    "call-started",
     "configuration_update",
     "cost-state",
     "custom-title",
@@ -2240,6 +2241,8 @@ mod tests {
                 other("data-flow-records", serde_json::json!({"records": []})),
                 other("api-request-route", serde_json::json!({"provider": "x"})),
                 other("additional_tools", serde_json::json!({"tools": []})),
+                // Claude Code 2.1.356 writes one as each call starts; the call has its own row.
+                other("call-started", serde_json::json!({"name": "Bash"})),
             ],
         ));
         assert_eq!(
