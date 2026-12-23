@@ -35,6 +35,7 @@ const BOOKKEEPING: &[&str] = &[
     "custom-title",
     "data-flow-incomplete",
     "data-flow-records",
+    "declined-call",
     "derived-from",
     "encrypted_content",
     "file-history-delta",
