@@ -327,6 +327,14 @@ fn bookkeeping_records_and_the_hooks_context_of_codex_get_no_row() {
     {
         lines.push(line(json!({"type": kind, "sessionId": CLAUDE_ID, "uuid": format!("b{n}"), "timestamp": "2026-10-12T09:00:05.000Z"})));
     }
+    // Claude Code 2.1.354 to 2.1.356, a real record with its command cut: the parent's file keeps
+    // a sub-agent's declined call too, and a call of its own has its row.
+    lines.push(line(
+        json!({"type": "declined-call", "sessionId": CLAUDE_ID, "call": {
+        "id": "toolu_01MpDkEvjJhWYf4tZrwPpMU9", "name": "Bash", "fromHost": false,
+        "madeElsewhere": true, "at": "2026-12-23T00:31:16.708Z",
+        "input": {"command": "cd /work/demo"}}}),
+    ));
     assert!(notices(&items(&write(dir.path(), "b.jsonl", &lines))).is_empty());
 
     let hook = json!({"payload": {"type": "message", "id": "msg_hc", "role": "developer",
