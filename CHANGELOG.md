@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.34.0](https://github.com/qoop-si/qoop/compare/v0.33.7...v0.34.0) (2026-12-23)
+
+
+### New
+
+* **tui:** keep the message box and a live row under the chat view ([a528343](https://github.com/qoop-si/qoop/commit/a528343ea7a408bf64ce743de4185e757582e301)), closes [#297](https://github.com/qoop-si/qoop/issues/297)
+
+
+### Fixed
+
+* **chat:** give call-started records no row ([65890ed](https://github.com/qoop-si/qoop/commit/65890ed244661b7d1d85a111d8108a8977967c61))
+* **chat:** give declined-call records no row ([3ab5ec2](https://github.com/qoop-si/qoop/commit/3ab5ec276444da93775ab1981c2125efc497a8c7))
+
 ## [0.33.7](https://github.com/qoop-si/qoop/compare/v0.33.6...v0.33.7) (2026-12-22)
 
 
