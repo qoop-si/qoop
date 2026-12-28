@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.35.0](https://github.com/qoop-si/qoop/compare/v0.34.0...v0.35.0) (2026-12-28)
+
+
+### New
+
+* **remote:** run qass on another computer, lighten remote links ([7576522](https://github.com/qoop-si/qoop/commit/75765223ac254b8cef7966d8d1fc5c325d22f7dd))
+
+
+### Fixed
+
+* **remote:** compress remote links again and hear a computer that was asleep ([7576522](https://github.com/qoop-si/qoop/commit/75765223ac254b8cef7966d8d1fc5c325d22f7dd))
+* **tui:** list a space made by qass, the CLI or another window at once ([7576522](https://github.com/qoop-si/qoop/commit/75765223ac254b8cef7966d8d1fc5c325d22f7dd))
+
 ## [0.34.0](https://github.com/qoop-si/qoop/compare/v0.33.7...v0.34.0) (2026-12-23)
 
 
