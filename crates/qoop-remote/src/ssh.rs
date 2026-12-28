@@ -94,11 +94,14 @@ impl SshTransport {
             argv.push("-o".into());
             argv.push(format!("ServerAliveCountMax={KEEPALIVE_MISSES}"));
         }
-        // Screens cross as JSON, which shrinks about twenty times in one zlib stream
-        // (measured on a remote `top`: 124.7 KB to 6.2 KB), and the first screen of a tab
-        // is waited on. A control master keeps the setting it was opened with, so one
-        // already open stays as it was until it ends. Nothing fills `user_set` yet, so
-        // like the keepalives this wins over a `Compression no` in the person's config.
+        // Lists and screens cross as JSON. An OpenSSH from before the end of 2026 shrinks it
+        // about twenty times; a newer one has the dictionary off (CVE-2026-106582) and does
+        // about one and a half, which is why the relay deflates its own stream
+        // (`relay --deflate`). Still asked for: it is what is left for a relay from before
+        // that, and for what goes the other way. A control master keeps the setting it was
+        // opened with, so one already open stays as it was until it ends. Nothing fills
+        // `user_set` yet, so like the keepalives this wins over a `Compression no` in the
+        // person's config.
         if !self.user_set.iter().any(|n| n == "Compression") {
             argv.push("-o".into());
             argv.push("Compression=yes".into());

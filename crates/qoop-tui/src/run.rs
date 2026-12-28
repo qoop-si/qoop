@@ -370,6 +370,13 @@ fn focus_ask(state: &mut State, terminal: u32) -> FocusAsk {
     }
 }
 
+/// Whether `ctrl-a Q` asked for a qass that was not up, so recently that it is still coming.
+fn qass_asked(state: &State) -> bool {
+    state
+        .qass_asked
+        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(15))
+}
+
 /// How long the terminal under the keyboard is waited for after it went from the index. A
 /// remote daemon moving onto a newer qoop ends its tabs and brings them back with the same
 /// numbers a few seconds later, and the keyboard goes back to the same one rather than to
@@ -10206,6 +10213,8 @@ where
                     drain_pending_focus(&mut state, &mut control_seq, &mut seqs, &mut wr, &mut dirty).await?;
                     earlier_again(&mut state);
                     if sidebar::refresh_files() {
+                        // Where qass runs can have changed, and with it which space is last.
+                        sidebar::qass_last(&mut state.spaces, &mut state.rows);
                         dirty = true;
                     }
                     if state.qass_header() && state.qass_ui.refresh(sidebar::now_unix()) {
@@ -12722,6 +12731,9 @@ where
                             },
                             // The board's news: its count on qass's right column is read again.
                             Incoming::Event(EventMessage::TasksChanged) => state.board.stale = true,
+                            // A space made, closed or changed by somebody else: the CLI, the
+                            // phone, qass or another window.
+                            Incoming::Event(EventMessage::SpacesChanged) => refresh_spaces = true,
                             // A result shown: nothing the index draws.
                             Incoming::Event(EventMessage::ShowsChanged) => {}
                             // qass's message to the owner's phone: the bridge pushes it, nothing here draws it.
@@ -13204,6 +13216,10 @@ where
                         Ok(()) if matches!(state.message.as_deref(), Some(QASS_OPENING | QASS_ON_ITS_WAY)) => {
                             state.message = None;
                             dirty = true;
+                            // Started: a computer further off still has to list it.
+                            if qass_asked(&state) {
+                                state.qass_asked = Some(std::time::Instant::now());
+                            }
                         }
                         Ok(()) => {}
                     },
@@ -16223,18 +16239,8 @@ fn qass_toggle(
         };
         return enter_space(state, space, control_seq, seqs).map(QassStep::Moved);
     }
-    // Its agent, awake, a pane under the board or a tab of its own. A shell left in its space
-    // is not qass, and a sleeping tab is woken by `qoop qass`, which finds qass by its folder.
-    let qass = sidebar::qass_space(&state.spaces);
-    let tab = state
-        .rows
-        .iter()
-        .find(|r| Some(r.workspace) == qass && r.agent && r.state != "sleeping")
-        .map(|r| r.terminal);
-    let asked = state
-        .qass_asked
-        .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(15));
-    if let Some(tab) = tab {
+    let asked = qass_asked(state);
+    if let Some(tab) = qass_tab(state) {
         // Without the board in its tab, `qoop qass` puts it back.
         let lacks = !asked && !board_over(state, tab);
         let moved = focus(state, tab, control_seq, seqs)?;
@@ -16251,6 +16257,29 @@ fn qass_toggle(
     state.qass_asked = Some(std::time::Instant::now());
     state.message = Some(QASS_OPENING.to_string());
     Ok(QassStep::Start)
+}
+
+/// qass's agent, awake, a pane under the board or a tab of its own. A shell left in its space
+/// is not qass, and a sleeping tab is woken by `qoop qass`, which finds qass by its folder.
+fn qass_tab(state: &State) -> Option<u32> {
+    let qass = sidebar::qass_space(&state.spaces);
+    state
+        .rows
+        .iter()
+        .find(|r| Some(r.workspace) == qass && r.agent && r.state != "sleeping")
+        .map(|r| r.terminal)
+}
+
+/// After a new list: a qass on another computer that `ctrl-a Q` asked for has come up, so the
+/// keyboard goes to it. The daemon here says that with a `Focus`; one over there may say it
+/// before this interface is linked to it.
+fn qass_came(state: &mut State, was: Option<u32>) {
+    if was.is_none()
+        && qass_asked(state)
+        && let Some(tab) = qass_tab(state).filter(|t| crate::mux::is_remote_terminal(*t))
+    {
+        state.pending_focus = Some(tab);
+    }
 }
 
 /// Whether qass's terminal `qass` has the board in its tab: a pane named so in the tree it
@@ -16712,8 +16741,10 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                     .any(|w| Some(w.id) == state.space && w.asleep);
             let first_list = state.spaces.is_empty();
             between_on_spaces(state, &workspaces);
+            let had_qass = qass_tab(state);
             state.spaces = workspaces;
             sidebar::qass_last(&mut state.spaces, &mut state.rows);
+            qass_came(state, had_qass);
             // The index came first and the client opened before it knew which space is
             // qass's: an interface never opens inside it on its own.
             if first_list
@@ -17267,8 +17298,10 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                 &agents,
                 sidebar::now_unix(),
             );
+            let had_qass = qass_tab(state);
             state.rows = agents;
             sidebar::qass_last(&mut state.spaces, &mut state.rows);
+            qass_came(state, had_qass);
             follow_adopted(state);
             name_sessions(state, request);
             // A space being closed waits for this: the daemon counts store rows and the
@@ -26959,6 +26992,37 @@ mod tests {
         ));
         assert_eq!(state.message.as_deref(), Some("qass is on its way"));
         assert_eq!(state.focused, 1);
+    }
+
+    /// A qass on another computer, asked for with `ctrl-a Q`, gets the keyboard when a list
+    /// first shows it awake; one nobody asked for never does, and leaving it again within the
+    /// wait is not undone by the next list.
+    #[test]
+    fn a_moved_qass_that_was_asked_for_gets_the_keyboard_once() {
+        let remote = crate::mux::REMOTE_TERMINAL | (1 << 24) | 5;
+        let index = |state: &str| ControlResponse::Agents {
+            id: "index".into(),
+            agents: vec![
+                agent(1, 1, "claude", "idle"),
+                agent(remote, 9, "claude", state),
+            ],
+            splits: Vec::new(),
+            qass_checks: None,
+        };
+        let (mut request, mut dirty) = (0u64, false);
+        let mut s = qass_state();
+        apply(&mut s, index("sleeping"), &mut request, &mut dirty);
+        apply(&mut s, index("idle"), &mut request, &mut dirty);
+        assert_eq!(s.pending_focus, None, "nobody asked");
+
+        apply(&mut s, index("sleeping"), &mut request, &mut dirty);
+        s.qass_asked = Some(std::time::Instant::now());
+        apply(&mut s, index("sleeping"), &mut request, &mut dirty);
+        assert_eq!(s.pending_focus, None, "still asleep");
+        apply(&mut s, index("idle"), &mut request, &mut dirty);
+        assert_eq!(s.pending_focus.take(), Some(remote));
+        apply(&mut s, index("working"), &mut request, &mut dirty);
+        assert_eq!(s.pending_focus, None, "once");
     }
 
     /// A client opening on a daemon where qass's space has the lowest id, with its index in

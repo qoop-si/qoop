@@ -121,7 +121,7 @@ pub(crate) fn run(args: &[&str]) -> std::io::Result<()> {
 }
 
 /// The agent row of a running qass: an agent whose folder is qass's own.
-fn running_row(folder: &Path) -> Option<serde_json::Value> {
+pub(crate) fn running_row(folder: &Path) -> Option<serde_json::Value> {
     let folder = folder.canonicalize().ok()?;
     json(&["agents", "--json"])?
         .as_array()?
@@ -137,7 +137,7 @@ fn running_row(folder: &Path) -> Option<serde_json::Value> {
 }
 
 /// The file a start of qass claims, holding when, so a second start finds the first.
-const STARTING: &str = "starting";
+pub(crate) const STARTING: &str = "starting";
 
 /// How long a start holds its claim: the program in qass's new terminal has started by then.
 const STARTING_FOR: i64 = 60;
@@ -164,21 +164,24 @@ fn one_start_at_a_time<T>(
     decided
 }
 
-/// Claim the start of qass in `folder` at `now` (unix seconds), under the lock: refused while
-/// another start's claim is fresh (no older than `STARTING_FOR`; a claim from the future, the
-/// clock set back, is stale), else written.
-fn claim_start(folder: &Path, now: i64) -> std::io::Result<()> {
-    let claim = folder.join(STARTING);
-    let since = std::fs::read_to_string(&claim)
+/// Whether a start's claim in `folder` is fresh at `now` (unix seconds): no older than
+/// `STARTING_FOR`; a claim from the future, the clock set back, is stale.
+pub(crate) fn is_starting(folder: &Path, now: i64) -> bool {
+    std::fs::read_to_string(folder.join(STARTING))
         .ok()
-        .and_then(|s| s.trim().parse::<i64>().ok());
-    let fresh = since.is_some_and(|since| (0..STARTING_FOR).contains(&(now - since)));
-    if fresh {
+        .and_then(|s| s.trim().parse::<i64>().ok())
+        .is_some_and(|since| (0..STARTING_FOR).contains(&(now - since)))
+}
+
+/// Claim the start of qass in `folder` at `now`, under the lock: refused while another
+/// start's claim is fresh, else written.
+fn claim_start(folder: &Path, now: i64) -> std::io::Result<()> {
+    if is_starting(folder, now) {
         return Err(std::io::Error::other(
             "qass is already starting: it shows in a moment",
         ));
     }
-    std::fs::write(&claim, format!("{now}\n"))
+    std::fs::write(folder.join(STARTING), format!("{now}\n"))
 }
 
 /// The claim of a start that has not opened qass's terminal yet: dropped unopened (the start
@@ -279,13 +282,17 @@ pub(crate) fn refuse_a_worker(why: &str) -> std::io::Result<()> {
     let (Some(me), Some(_)) = crate::task::here() else {
         return Ok(());
     };
-    let agent = crate::worktree::session_rows()?
-        .iter()
-        .any(|r| r.terminal == me && r.agent);
-    if agent && !called_by_qass() {
+    if an_agent(me)? && !called_by_qass() {
         return Err(std::io::Error::other(why.to_string()));
     }
     Ok(())
+}
+
+/// Whether an agent runs in terminal `me`.
+pub(crate) fn an_agent(me: u32) -> std::io::Result<bool> {
+    Ok(crate::worktree::session_rows()?
+        .iter()
+        .any(|r| r.terminal == me && r.agent))
 }
 
 /// The sleeping tab that is qass, among the stored tabs of the `qass` space: one that holds
@@ -740,9 +747,7 @@ fn persona(args: &[String]) -> std::io::Result<()> {
             }
         }
         ["custom", "-"] => {
-            refuse_a_worker(
-                "qass's voice is set by the person or qass, not from an agent's terminal",
-            )?;
+            refuse_a_worker(VOICE_IS_THEIRS)?;
             let mut text = String::new();
             std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)?;
             let cut = persona::save_custom(&config, &dir, &text).map_err(std::io::Error::other)?;
@@ -777,9 +782,48 @@ fn persona(args: &[String]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// Why a worker's terminal may not set qass's voice.
+const VOICE_IS_THEIRS: &str =
+    "qass's voice is set by the person or qass, not from an agent's terminal";
+
+/// Where qass runs when that is not here, as a sentence for what can only be done there.
+pub(crate) fn elsewhere() -> Option<String> {
+    let on = config::read().qass_on?;
+    Some(format!("qass runs on {on}: do it there"))
+}
+
+/// What of `qoop qass` is about qass itself, not this computer's agents or board, so it is done
+/// where qass runs: its switch, its voice. A tab or a space to leave alone is this computer's.
+fn goes_along(words: &[&str]) -> bool {
+    matches!(words, ["watch"] | ["watch", _] | ["persona", ..])
+}
+
 pub fn run_qass(args: &[String]) -> std::io::Result<()> {
+    let words: Vec<&str> = args.iter().skip(2).map(String::as_str).collect();
+    if let Some(on) = config::read().qass_on
+        && goes_along(&words)
+    {
+        let mut input = Vec::new();
+        if words.last() == Some(&"-") {
+            // Asked here: over there nobody can tell which terminal this came from.
+            refuse_a_worker(VOICE_IS_THEIRS)?;
+            std::io::Read::read_to_end(&mut std::io::stdin(), &mut input)?;
+        }
+        let there = crate::qass_move::saved_remote(&on)?;
+        let words: Vec<&str> = std::iter::once("qass").chain(words).collect();
+        let said = crate::remote::run_there(&there, &words, &input)?;
+        for line in String::from_utf8_lossy(&said).lines() {
+            println!("{}", qoop_tui::link::whole(line));
+        }
+        return Ok(());
+    }
     match args.get(2).map(String::as_str) {
-        Some("page") if args.len() == 3 => return crate::qass_page::run(),
+        Some("page") if args.len() == 3 => {
+            return match elsewhere() {
+                Some(why) => Err(std::io::Error::other(why)),
+                None => crate::qass_page::run(),
+            };
+        }
         Some("brief") if args.len() > 3 => return crate::qass_brief::run(args),
         Some("watch") if args.len() <= 5 => {
             return watch(
@@ -789,14 +833,21 @@ pub fn run_qass(args: &[String]) -> std::io::Result<()> {
         }
         Some("persona") => return persona(&args[3..]),
         Some("say") => return say(&args[3..]),
+        Some("move") => return crate::qass_move::run(&args[3..]),
         Some(_) => {
             return Err(crate::usage(
                 "usage: qoop qass [page | brief <n> [--json] | watch [on | off [T52 | space]] | \
                  persona [ls [<group>] | <id> [--preview] | custom -] | \
-                 say --item <KEY>... (- | <text>)]",
+                 say --item <KEY>... (- | <text>) | move (<remote> | here)]",
             ));
         }
         None => {}
+    }
+    // Moved: the one there is shown, started or woken, and none is ever started here.
+    if let Some(on) = config::read().qass_on {
+        crate::remote::run_there(&crate::qass_move::saved_remote(&on)?, &["qass"], b"")?;
+        println!("qass runs on {on}");
+        return Ok(());
     }
     let terminal = start(true)?;
     // Shown where the person is looking; with no interface open, the number says where.
@@ -807,6 +858,11 @@ pub fn run_qass(args: &[String]) -> std::io::Result<()> {
 /// qass, running: said when it already runs, woken when it sleeps, else started on `[qass]
 /// agent`; its terminal. With `board`, the board opens above it.
 pub(crate) fn start(board: bool) -> std::io::Result<u64> {
+    if let Some(on) = config::read().qass_on {
+        return Err(std::io::Error::other(format!(
+            "qass runs on {on}: `qoop qass` opens it, `qoop qass move here` brings it back"
+        )));
+    }
     let folder = paths::qass_data_dir()
         .ok_or_else(|| std::io::Error::other("no HOME to keep qass's folder under"))?;
     // Before a start and a wake alike: a woken qass reads its folder settings again. A file

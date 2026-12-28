@@ -160,6 +160,12 @@ enum FromLink {
     Probed { id: String, target: String },
     /// The time a remote with nothing awake is given before its link is let go.
     ParkCheck { link: usize, conn: u64 },
+    /// The spaces of a remote whose link was let go, in its own numbers, as the connection
+    /// that only watches it read them.
+    Watched {
+        link: usize,
+        spaces: Vec<WorkspaceRow>,
+    },
     /// A newer qoop is on the disk of this remote, `version`: its daemon is asked to move to
     /// it, at once with its tabs running when it can hand them over, else when nothing there
     /// is working.
@@ -169,6 +175,14 @@ enum FromLink {
 /// How long a remote with nothing awake keeps its link before the link is let go, so its
 /// daemon, held by nothing else, can leave the way this machine's does.
 const PARK_AFTER: Duration = Duration::from_secs(10);
+
+/// How long until a machine whose link was let go is looked at again when the last look failed:
+/// it is off, or its qoop is from before `relay --wait` and nothing runs there.
+const WATCH_AGAIN: Duration = Duration::from_secs(30);
+
+/// How long a list a machine gave stands for one asked again without news from it. Some of a row
+/// moves without an event, so it is not forever.
+const LIST_STANDS: Duration = Duration::from_secs(10);
 
 /// The id of the mux's own ask that a remote's daemon move to the newer qoop on its disk.
 const RESTART_ID: &str = "mux-restart";
@@ -258,6 +272,11 @@ struct Link {
     /// kind are held until this link answers again.
     stale_agents: bool,
     stale_spaces: bool,
+    /// When this link was last asked for each list, `None` once something may have moved it
+    /// since: an interface that asks because of one machine's news does not make every other
+    /// machine send its lists over the network again.
+    agents_asked: Option<Instant>,
+    spaces_asked: Option<Instant>,
     /// An agent list (and its splits) this link answered without an agent its last space list
     /// does not call asleep, kept here until the space list asked for it says where the agent
     /// went; meanwhile the interface gets this link's rows as they were. A sleep ends a tab after
@@ -296,6 +315,8 @@ impl Link {
             answers: Vec::new(),
             stale_agents: false,
             stale_spaces: false,
+            agents_asked: None,
+            spaces_asked: None,
             agents_seen: false,
             held_agents: None,
         }
@@ -309,6 +330,32 @@ impl Link {
             Ok(bytes) => tx.send(bytes).is_ok(),
             Err(_) => false,
         }
+    }
+
+    /// Pass on the interface's ask for a list, unless what this machine said last still stands.
+    fn send_list(&mut self, request: &ControlRequest) -> bool {
+        let agents = matches!(request, ControlRequest::ListAgents { .. });
+        let asked = if agents {
+            self.agents_asked
+        } else {
+            self.spaces_asked
+        };
+        if asked.is_some_and(|at| at.elapsed() < LIST_STANDS) || !self.send(request) {
+            return false;
+        }
+        let now = Some(Instant::now());
+        if agents {
+            self.agents_asked = now;
+        } else {
+            self.spaces_asked = now;
+        }
+        true
+    }
+
+    /// Something may have moved this machine's lists: the next ask for one goes there.
+    fn lists_moved(&mut self) {
+        self.agents_asked = None;
+        self.spaces_asked = None;
     }
 
     fn send_wire(&mut self, terminal: u32, wire: &ClientWire) {
@@ -903,14 +950,41 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
             .await
     }
 
+    /// qass's switch on the machine `link`. A window reads it at every change of a task, so a
+    /// read never brings back a machine that was let go, nor hurries one that does not answer;
+    /// turning it does. The window reads again once the machine is there.
+    async fn qass_switch(&mut self, link: usize, request: ControlRequest) -> io::Result<()> {
+        if let ControlRequest::QassWatch { id, on: None } = &request
+            && link != self.home
+            && self
+                .link(link)
+                .is_some_and(|l| l.conn.is_none() || *l.parked.borrow())
+        {
+            return self
+                .failed(id.clone(), "qass's computer is not connected".into())
+                .await;
+        }
+        self.send_one(link, request).await
+    }
+
+    /// The machine qass runs on: the remote called `on`, else home.
+    fn qass_link(&self, on: Option<&str>) -> usize {
+        self.links
+            .iter()
+            .position(|l| l.as_ref().is_some_and(|l| Some(l.name.as_str()) == on))
+            .unwrap_or(self.home)
+    }
+
     /// Send a request that names one daemon, or answer for a daemon that is not there.
     async fn send_one(&mut self, link: usize, request: ControlRequest) -> io::Result<()> {
         let id = request.request_id().to_string();
         // A machine let go because nothing there was awake: this ask is what brings it back,
         // and it is answered once the link is up rather than failed as offline. A connection
-        // still closing keeps the ask too, and its `Down` starts the next one.
+        // still closing keeps the ask too, and its `Down` starts the next one. What is asked
+        // while asks already wait for the link waits behind them: their order is what the
+        // person meant.
         if let Some(l) = self.link(link)
-            && *l.parked.borrow()
+            && (*l.parked.borrow() || (l.conn.is_none() && !l.pending.is_empty()))
         {
             l.pending.push(request);
             if l.conn.is_none() {
@@ -978,8 +1052,15 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
             R::ListAgents { .. } | R::ListWorkspaces { .. } => {
                 let id = request.request_id().to_string();
                 let mut asked = false;
-                for l in self.links.iter_mut().flatten() {
-                    asked |= l.send(&request);
+                let home = self.home;
+                for (i, l) in self.links.iter_mut().enumerate() {
+                    if let Some(l) = l {
+                        asked |= if i == home {
+                            l.send(&request)
+                        } else {
+                            l.send_list(&request)
+                        };
+                    }
                 }
                 // Nobody to ask: what is known is the answer, so the interface still gets
                 // one, placeholders included.
@@ -1591,6 +1672,11 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 };
                 self.send_one(link, request).await
             }
+            // qass's switch is read and turned where qass runs.
+            R::QassWatch { .. } => {
+                let link = self.qass_link(crate::sidebar::qass_on().as_deref());
+                self.qass_switch(link, request).await
+            }
             // A picture for a tab is kept where the tab runs, so a remote agent can read it.
             R::SaveUpload {
                 id,
@@ -1644,10 +1730,11 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                         l.inflight.insert(id);
                     }
                 }
-                l.send(&ControlRequest::ListWorkspaces {
+                l.lists_moved();
+                l.send_list(&ControlRequest::ListWorkspaces {
                     id: "mux-spaces".into(),
                 });
-                l.send(&ControlRequest::ListAgents {
+                l.send_list(&ControlRequest::ListAgents {
                     id: "mux-agents".into(),
                 });
                 let mut line = moved;
@@ -1767,6 +1854,28 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 }
                 Ok(())
             }
+            FromLink::Watched { link, spaces } => {
+                let Some(l) = self.link(link) else {
+                    return Ok(());
+                };
+                let known: BTreeSet<(i64, &str)> =
+                    l.spaces.iter().map(|w| (w.id, w.name.as_str())).collect();
+                let there: Vec<(i64, String)> = spaces
+                    .iter()
+                    .filter_map(|w| {
+                        Some((workspace_out(link, w.id)?, space_name(&l.name, &w.name)))
+                    })
+                    .collect();
+                let same = there.len() == known.len()
+                    && there.iter().all(|(id, name)| known.contains(&(*id, name)));
+                // Somebody else started a tab there, or made, named or closed a space: back up,
+                // and let go again once that is listed and nothing is awake.
+                if *l.parked.borrow() && l.conn.is_none() && !(same && quiet(&spaces)) {
+                    l.reason = "connecting".to_string();
+                    l.parked.send_replace(false);
+                }
+                Ok(())
+            }
             FromLink::Reply(reply) => {
                 // A machine that just got its qoop: any link already kept for it tries now
                 // rather than at the end of its wait.
@@ -1805,6 +1914,12 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
     }
 
     async fn said(&mut self, link: usize, incoming: Incoming) -> io::Result<()> {
+        if let Incoming::Event(event) = &incoming
+            && moves_lists(event)
+            && let Some(l) = self.link(link)
+        {
+            l.lists_moved();
+        }
         match incoming {
             // A screen or a picture, passed on as it came: only the terminal it is for is
             // renumbered, and the body is never parsed.
@@ -1906,6 +2021,9 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
         };
         l.inflight.remove(&id);
         l.answers.retain(|(i, _)| *i != id);
+        if matches!(response, C::Failed { .. }) {
+            l.lists_moved();
+        }
         let name = l.name.clone();
         match response {
             C::Agents { agents, splits, .. } => {
@@ -2590,6 +2708,7 @@ impl<W> Mux<W> {
         if let Some(l) = self.links.get_mut(link).and_then(Option::as_mut) {
             l.stale_agents = true;
             l.stale_spaces = true;
+            l.lists_moved();
         }
     }
 }
@@ -2744,6 +2863,100 @@ fn quiet(spaces: &[WorkspaceRow]) -> bool {
     spaces.iter().all(|space| space.terminals == 0)
 }
 
+/// Whether an event says a machine's agents or spaces may read otherwise than when it last
+/// listed them. The board's does: a pause of qass is told that way.
+fn moves_lists(event: &EventMessage) -> bool {
+    matches!(
+        event,
+        EventMessage::AgentChanged { .. }
+            | EventMessage::Resync
+            | EventMessage::SpacesChanged
+            | EventMessage::TasksChanged
+    )
+}
+
+/// Whether a machine whose daemon is `version` can be watched while parked: a relay from before
+/// 0.25.0 does not know `--no-start`, so watching would start a daemon there, again each time it
+/// left.
+fn can_be_watched(version: &str) -> bool {
+    !qoop_runtime::paths::is_newer_version("0.25.0", version)
+}
+
+/// Watch a machine whose link was let go, for as long as this is polled: whatever somebody else
+/// starts there is said as [`FromLink::Watched`]. It holds nothing up. The daemon there leaves
+/// as if nobody watched, and with none the wait is that machine's own, so a quiet one sends
+/// nothing here.
+async fn watch_parked(link: usize, remote: &Remote, events: &mpsc::Sender<FromLink>) {
+    loop {
+        let again = match crate::link::watch(remote).await {
+            Ok(opened) => {
+                let (own, mut said) = mpsc::channel(8);
+                let pumped = pump(
+                    link,
+                    0,
+                    opened.stream,
+                    opened.leftover,
+                    String::new(),
+                    Connection::raw(),
+                    &own,
+                );
+                tokio::select! {
+                    _ = pumped => {}
+                    _ = watched(link, &mut said, events) => {}
+                }
+                drop(opened.child);
+                // The daemon left, or is making way for the next one.
+                Duration::from_secs(1)
+            }
+            Err(_) => WATCH_AGAIN,
+        };
+        tokio::time::sleep(again).await;
+    }
+}
+
+/// Read the spaces at the start and after every event that may have moved them.
+async fn watched(
+    link: usize,
+    said: &mut mpsc::Receiver<FromLink>,
+    events: &mpsc::Sender<FromLink>,
+) {
+    let mut writer = None;
+    let mut seq = 0;
+    while let Some(message) = said.recv().await {
+        let ask = match message {
+            FromLink::Up { writer: w, .. } => {
+                writer = Some(w);
+                true
+            }
+            FromLink::Said { incoming, .. } => match incoming {
+                Incoming::Event(event) => moves_lists(&event),
+                Incoming::Control(ControlResponse::Workspaces { workspaces, .. }) => {
+                    let spaces = workspaces;
+                    if events
+                        .send(FromLink::Watched { link, spaces })
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    false
+                }
+                _ => false,
+            },
+            _ => false,
+        };
+        let request = ControlRequest::ListWorkspaces {
+            id: "mux-parked".into(),
+        };
+        if ask
+            && let Some(writer) = &writer
+            && let Ok(bytes) = client::encode_control_seq(&request, &mut seq)
+        {
+            let _ = writer.send(bytes);
+        }
+    }
+}
+
 /// Keep one remote connected for as long as the mux runs, except while it is parked.
 async fn supervise(
     link: usize,
@@ -2756,9 +2969,15 @@ async fn supervise(
     let mut conn = 0u64;
     let mut unparked = parked.subscribe();
     let key = link_key();
+    let mut watched = true;
     loop {
-        // Parked: nothing is tried until something is asked of this machine.
-        if unparked.wait_for(|parked| !*parked).await.is_err() {
+        // Parked: only watched, until something is asked of this machine or starts there.
+        let up = tokio::select! {
+            biased;
+            up = unparked.wait_for(|parked| !*parked) => up.is_ok(),
+            _ = watch_parked(link, &remote, &events), if watched => true,
+        };
+        if !up {
             return;
         }
         conn += 1;
@@ -2772,6 +2991,7 @@ async fn supervise(
                     said,
                     server_version,
                 } = opened;
+                watched = can_be_watched(&server_version);
                 let started = Instant::now();
                 // Pumped until the connection ends or the mux lets it go; the child is
                 // dropped either way, and with it the ssh.
@@ -4665,6 +4885,152 @@ mod tests {
                 on: true,
             }
         );
+    }
+
+    /// The interface asks for its lists on any machine's news. Only the machine the news came
+    /// from answers over the network again; the home daemon always does, since the interface
+    /// waits for an answer to its own question. What a machine was asked for a while ago, or
+    /// refused, or changed by an answer, is asked again too.
+    #[tokio::test]
+    async fn a_list_is_asked_only_of_the_machine_whose_news_it_is() {
+        let (mut mux, mut home_rx, mut remote_rx, _events) = two_links();
+        let agents = || ControlRequest::ListAgents { id: "index".into() };
+        let mut asked = async |mux: &mut Mux<Vec<u8>>| {
+            mux.control(agents()).await.expect("asked");
+            assert!(home_rx.try_recv().is_ok(), "home answers every time");
+            remote_rx.try_recv().is_ok()
+        };
+        assert!(asked(&mut mux).await, "never asked before");
+        assert!(!asked(&mut mux).await, "nothing said since");
+
+        let news = |event| Incoming::Event(event);
+        mux.said(0, news(EventMessage::AgentChanged { terminal: 3 }))
+            .await
+            .expect("home's news");
+        assert!(!asked(&mut mux).await, "home's news is not the remote's");
+        mux.said(1, news(EventMessage::AsksChanged))
+            .await
+            .expect("news of no list");
+        assert!(!asked(&mut mux).await, "a card moves no list");
+
+        for event in [
+            EventMessage::AgentChanged { terminal: 3 },
+            EventMessage::SpacesChanged,
+            EventMessage::TasksChanged,
+            EventMessage::Resync,
+        ] {
+            mux.said(1, news(event.clone())).await.expect("its news");
+            assert!(asked(&mut mux).await, "{event:?}");
+            assert!(!asked(&mut mux).await, "once for {event:?}");
+        }
+
+        // A list refused, and one an answer made old: neither stands.
+        let failed = ControlResponse::Failed {
+            id: "index".into(),
+            reason: "busy".into(),
+        };
+        mux.answer(1, failed).await.expect("refused");
+        assert!(asked(&mut mux).await, "refused");
+        mux.touched(1);
+        assert!(asked(&mut mux).await, "changed from here");
+
+        mux.link(1).expect("remote").agents_asked = Instant::now().checked_sub(LIST_STANDS);
+        assert!(asked(&mut mux).await, "asked long ago");
+    }
+
+    #[test]
+    fn a_machine_that_would_start_a_daemon_to_be_watched_is_not() {
+        assert!(!can_be_watched("0.24.9"));
+        assert!(can_be_watched("0.25.0"));
+        assert!(can_be_watched("0.34.0"));
+    }
+
+    /// The switch of a qass that was moved is the one on its new computer; any other remote's,
+    /// or none, is no reason to leave home.
+    #[tokio::test]
+    async fn the_switch_of_qass_is_where_qass_runs() {
+        let (mux, _home_rx, _remote_rx, _events) = two_links();
+        assert_eq!(mux.qass_link(None), 0);
+        assert_eq!(mux.qass_link(Some("devbox")), 1);
+        assert_eq!(mux.qass_link(Some("gone")), 0);
+    }
+
+    /// A window reads the switch over and over: that brings no parked machine back, turning it
+    /// does.
+    #[tokio::test]
+    async fn reading_the_switch_leaves_a_parked_machine_alone() {
+        let (mut mux, _home_rx, _remote_rx, _events) = two_links();
+        let l = mux.links[1].as_mut().expect("the remote");
+        l.conn = None;
+        l.parked.send_replace(true);
+        let ask = |on| ControlRequest::QassWatch {
+            id: "qass".into(),
+            on,
+        };
+        mux.qass_switch(1, ask(None)).await.expect("answered");
+        assert!(matches!(
+            &said(&mut mux)[..],
+            [ControlResponse::Failed { .. }]
+        ));
+        assert!(*mux.links[1].as_ref().expect("the remote").parked.borrow());
+        mux.qass_switch(1, ask(Some(false))).await.expect("kept");
+        let l = mux.links[1].as_ref().expect("the remote");
+        assert!(!*l.parked.borrow());
+        assert_eq!(l.pending.len(), 1);
+        // Read while the link comes up: not queued. Turned again: after the first, not lost.
+        mux.qass_switch(1, ask(None)).await.expect("answered");
+        mux.qass_switch(1, ask(Some(true))).await.expect("kept");
+        let l = mux.links[1].as_ref().expect("the remote");
+        assert!(matches!(
+            &l.pending[..],
+            [
+                ControlRequest::QassWatch {
+                    on: Some(false),
+                    ..
+                },
+                ControlRequest::QassWatch { on: Some(true), .. },
+            ]
+        ));
+    }
+
+    /// A machine whose link was let go comes back when something there is not as it was: a tab,
+    /// a new space, a new name. The same quiet spaces leave it let go.
+    #[tokio::test]
+    async fn a_machine_let_go_comes_back_when_something_starts_there() {
+        let row = |id: i64, name: &str, terminals: usize| WorkspaceRow {
+            id,
+            name: name.into(),
+            terminals,
+            ..serde_json::from_value(serde_json::json!({"id": id, "name": name, "terminals": 0}))
+                .expect("row")
+        };
+        for (there, comes_back) in [
+            (vec![row(1, "default", 0)], false),
+            (vec![row(1, "default", 1)], true),
+            (vec![row(1, "api", 0)], true),
+            (vec![row(1, "default", 0), row(2, "api", 0)], true),
+            (vec![], true),
+        ] {
+            let (mut mux, _home_rx, _remote_rx, _events) = two_links();
+            let remote = mux.link(1).expect("remote");
+            remote.conn = None;
+            remote.listed = true;
+            remote.spaces = vec![row(
+                workspace_out(1, 1).expect("fits"),
+                &space_name("devbox", "default"),
+                0,
+            )];
+            remote.parked.send_replace(true);
+            let said = format!("{there:?}");
+            mux.on_link(FromLink::Watched {
+                link: 1,
+                spaces: there,
+            })
+            .await
+            .expect("heard");
+            let parked = *mux.link(1).expect("remote").parked.borrow();
+            assert_eq!(!parked, comes_back, "{said}");
+        }
     }
 
     /// A park of an agent on a remote reaches that machine, in its own numbering: sent home,

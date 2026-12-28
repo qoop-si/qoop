@@ -264,6 +264,8 @@ pub struct ConnectionRegistry {
     pub messages: crate::messages::Watch,
     /// A result was shown (`qoop show`), fanned out like `asks`.
     shows: tokio::sync::broadcast::Sender<()>,
+    /// The list of spaces changed, fanned out like `asks`.
+    spaces: tokio::sync::broadcast::Sender<()>,
     /// What the machine last looked like (`pressure`), and the news of it moving, fanned out like
     /// `shows`. A client that missed the news reads it again on its own.
     pressure_now: std::sync::Mutex<crate::control::Pressure>,
@@ -297,6 +299,7 @@ impl Default for ConnectionRegistry {
             messages: crate::messages::Watch::default(),
             sessions: crate::sessions::Sessions::default(),
             shows: tokio::sync::broadcast::channel(16).0,
+            spaces: tokio::sync::broadcast::channel(16).0,
             pressure_now: std::sync::Mutex::default(),
             pressure_news: tokio::sync::broadcast::channel(16).0,
             pressure_wake: tokio::sync::Notify::new(),
@@ -572,6 +575,14 @@ impl ConnectionRegistry {
         *held = now;
         drop(held);
         let _ = self.pressure_news.send(());
+    }
+
+    /// Tell every connection the spaces are not what they were, when `response` says a
+    /// request that changes them (`changes_spaces`) was done.
+    fn spaces_answered(&self, changes: bool, response: &ControlResponse) {
+        if changes && !matches!(response, ControlResponse::Failed { .. }) {
+            let _ = self.spaces.send(());
+        }
     }
 
     /// Tell every connection a result was shown.
@@ -2653,6 +2664,7 @@ async fn serve_client(
     let mut focus = connections.focus.subscribe();
     let mut asks = connections.asks.subscribe();
     let mut shows = connections.shows.subscribe();
+    let mut spaces = connections.spaces.subscribe();
     let mut pressure = connections.pressure_news.subscribe();
     let mut schedules = connections.schedules.subscribe();
     let mut qass_said = connections.qass_said.subscribe();
@@ -2875,6 +2887,12 @@ async fn serve_client(
                 changed = shows.recv() => match changed {
                     Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                         Some(crate::control::EventMessage::ShowsChanged)
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                },
+                changed = spaces.recv() => match changed {
+                    Ok(()) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                        Some(crate::control::EventMessage::SpacesChanged)
                     }
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
                 },
@@ -3221,6 +3239,7 @@ async fn serve_client(
                                 let watched = watched.clone();
                                 let connections = connections.clone();
                                 let books = books.clone();
+                                let changes = changes_spaces(&request);
                                 tokio::spawn(async move {
                                     let response = handle_control(
                                         request,
@@ -3241,6 +3260,7 @@ async fn serve_client(
                                         None,
                                     )
                                     .await;
+                                    connections.spaces_answered(changes, &response);
                                     if let Ok(out) = control_bytes(&response) {
                                         let _ = tx.send(out).await;
                                     }
@@ -3251,6 +3271,7 @@ async fn serve_client(
                                 // A listing this quiet connection is given is what its rows are
                                 // compared with from now on.
                                 let listing = quiet.then(|| rows_asked(&request)).flatten();
+                                let changes = changes_spaces(&request);
                                 let response = handle_control(
                                     request,
                                     &terminals,
@@ -3270,6 +3291,7 @@ async fn serve_client(
                                     held,
                                 )
                                 .await;
+                                connections.spaces_answered(changes, &response);
                                 if let Some(only) = listing {
                                     let watching = watching(&subscriptions);
                                     seen.lock().unwrap().note(
@@ -4256,6 +4278,25 @@ fn dispatch(
         ControlRequest::UpdateState { .. } => Dispatch::Apart,
         _ => Dispatch::Inline(None),
     }
+}
+
+/// Whether a request, once done, leaves the list of spaces other than it was. A tab coming or
+/// going is not in it: `AgentChanged` says that.
+fn changes_spaces(request: &ControlRequest) -> bool {
+    matches!(
+        request,
+        ControlRequest::CreateWorkspace { .. }
+            | ControlRequest::CloseWorkspace { .. }
+            | ControlRequest::RenameWorkspace { .. }
+            | ControlRequest::SetWorkspaceInk { .. }
+            | ControlRequest::SetSpaceGoal { .. }
+            | ControlRequest::SetSpaceDir { .. }
+            | ControlRequest::MoveWorkspace { .. }
+            | ControlRequest::SetKeepAwake { terminal: None, .. }
+            | ControlRequest::SetQassSkip { terminal: None, .. }
+            | ControlRequest::SleepWorkspace { .. }
+            | ControlRequest::WakeWorkspace { .. }
+    )
 }
 
 /// Answer one control request.

@@ -965,6 +965,39 @@ mod tests {
         }
     }
 
+    /// A qass moved to another computer rewrites the tabs its notes name once, and never runs
+    /// the move itself: nothing on the way back could start it again.
+    #[test]
+    fn a_moved_qass_rewrites_its_notes_once_and_never_moves_itself() {
+        let skill = QASS
+            .iter()
+            .find(|(n, _, _)| *n == "SKILL.md")
+            .expect("SKILL.md")
+            .1;
+        let section = |name: &str| {
+            skill
+                .split(&format!("\n## {name}\n"))
+                .nth(1)
+                .and_then(|rest| rest.split("\n## ").next())
+                .unwrap_or_else(|| panic!("a {name} section"))
+        };
+        let start = section("Start");
+        for want in [
+            "`@QASS_DATA@/moved` (`from <old>`, `to <new>`)",
+            "`T5` is now `<old>/T5`, `<new>/T3` is now `T3`",
+            "then remove `moved`",
+        ] {
+            assert!(start.contains(want), "Start lost: {want}");
+        }
+        let remotes = section("Remotes");
+        assert!(remotes.contains("give them `qoop qass move <name>`"));
+        assert!(remotes.contains("never run the move yourself"));
+        assert!(
+            !skill.contains("this Mac"),
+            "qass may run on any computer: say this computer"
+        );
+    }
+
     /// The setup a fresh install starts with: SKILL.md sends a first start there, and its text
     /// keeps the fences that make its proposals safe to say yes to.
     #[test]
@@ -1148,7 +1181,7 @@ mod tests {
             "| Commit, push, PR, merge, release, tag, version bump, `git reset --hard`, `git clean`, `branch -D`, `rm -rf`, deleting a worktree (in an own repo, not its own worktree and merged branch after the merge), stash, file or repo | escalate, unless the brief says own repo (commit, push, PR, install only; merge only where its ending is `merge`); a dangerous-rm menu: the Menu row |",
             "the step is commit, push, PR, merge or install\n(merge only where its ending is `merge`; never a release, deploy or migration), else a card.",
             "The brief's `ending` picks it: `none`, the one above; `merge`, the third; `pr`, the second",
-            "| Its task closed verified, or a scheduled run ended on a question you then settled (its task claimed done, no wake-up armed) | `qoop close <n>` in any repo (a tab on this Mac only; never while a card about it is open or its brief says hands off, nor close its task then) |",
+            "| Its task closed verified, or a scheduled run ended on a question you then settled (its task claimed done, no wake-up armed) | `qoop close <n>` in any repo (a tab on this computer only; never while a card about it is open or its brief says hands off, nor close its task then) |",
             "config.toml is theirs: never edit it; `qoop config set` only on their word, in setup.",
             "## Asking first\n\nOnly while a lesson of theirs says `ask first`",
             "`do it` only for the two reversible rows (continue-or-pick; a\nfinished agent's reversible next step) and a design or copy pick in a repo they name, never a menu\nkey, an escalation row, a name, pricing or a requirement with several readings",

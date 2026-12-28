@@ -38,6 +38,7 @@ mod places;
 mod plugin;
 mod qass;
 mod qass_brief;
+mod qass_move;
 mod qass_page;
 mod race;
 mod remote;
@@ -60,6 +61,7 @@ mod worktree;
 use qoop_runtime::client::{self, RenderStream, TerminalGuard};
 use qoop_runtime::daemon::ClientWire;
 use qoop_runtime::{Daemon, handoff, lock, paths};
+use qoop_tui::squeeze;
 
 fn shell() -> PathBuf {
     // A login shell is what the user expects, but a shell chosen by an environment variable
@@ -406,6 +408,8 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
                   \x20 qoop qass watch [on|off]  whether qass watches your agents, or wakes only when you write;\n\
                   \x20                 plain, it also lists what qass skips\n\
                   \x20 qoop qass watch off|on <T52|space>  have qass leave a tab or a space alone, or watch it again\n\
+                  \x20 qoop qass move <remote>|here  move qass and its notes to a computer in\n\
+                  \x20                 `qoop remote ls`, or back to this one\n\
                   \x20 qoop report draft|list|show|rm|send|delete  qass's notes to qoop's maker\n\
                   \x20                 about its own way of working, checked and shown first\n\
                   \x20 qoop sound      hear the notification sounds and keep one each\n\
@@ -1558,15 +1562,26 @@ pub(crate) const NOT_RUNNING: &str = "qoop is not running there";
 /// attaching to a machine expects a workspace, not an error telling them to log in and start
 /// something first. `--no-start` is an update nobody is watching: with no daemon it starts
 /// none (that would wake tabs and resume agents a `qoop stop` ended) and says `NOT_RUNNING`.
+/// `--deflate` sends what the daemon says as one deflate stream (`qoop_tui::squeeze`).
+/// `--no-start --wait` waits here for a daemon somebody else starts: how an interface hears of
+/// the first tab on a machine it let go because nothing was awake there.
 fn run_relay(args: &[String]) -> std::io::Result<()> {
     let dir = paths::runtime_dir().map_err(std::io::Error::other)?;
     let socket = paths::socket_path(&dir);
-    let stream = if args.iter().skip(2).any(|a| a == "--no-start") {
-        std::os::unix::net::UnixStream::connect(&socket)
-            .map_err(|_| std::io::Error::other(NOT_RUNNING))?
-    } else {
+    let asked = |word: &str| args.iter().skip(2).any(|a| a == word);
+    let connect = || std::os::unix::net::UnixStream::connect(&socket);
+    let mut waited = None;
+    let stream = if !asked("--no-start") {
         ensure_daemon(&socket)?;
-        std::os::unix::net::UnixStream::connect(&socket)?
+        connect()?
+    } else if asked("--wait") {
+        let Some((stream, said)) = wait_for_daemon(connect) else {
+            return Ok(());
+        };
+        waited = Some(said);
+        stream
+    } else {
+        connect().map_err(|_| std::io::Error::other(NOT_RUNNING))?
     };
     let mut to_daemon = stream.try_clone()?;
     let mut from_daemon = stream;
@@ -1575,8 +1590,16 @@ fn run_relay(args: &[String]) -> std::io::Result<()> {
     // copies is the right shape: there is nothing else for it to do, and a runtime here
     // would be a runtime whose only job is to wait on two file descriptors.
     let up = std::thread::spawn(move || {
-        let mut stdin = std::io::stdin().lock();
-        let _ = std::io::copy(&mut stdin, &mut to_daemon);
+        match waited {
+            Some(said) => {
+                let _ = said
+                    .iter()
+                    .try_for_each(|bytes| to_daemon.write_all(&bytes));
+            }
+            None => {
+                let _ = std::io::copy(&mut std::io::stdin().lock(), &mut to_daemon);
+            }
+        }
         // Half close, so the daemon sees the end of input rather than a stalled peer.
         let _ = to_daemon.shutdown(std::net::Shutdown::Write);
     });
@@ -1587,6 +1610,12 @@ fn run_relay(args: &[String]) -> std::io::Result<()> {
     // far side saw silence, stopped acknowledging, and the daemon disconnected it thirty
     // seconds later as a wedged reader. Every chunk leaves as it arrives.
     let mut stdout = std::io::stdout().lock();
+    let mut squeeze = None;
+    if asked(squeeze::DEFLATE) {
+        stdout.write_all(&squeeze::MAGIC)?;
+        squeeze = Some(squeeze::Squeeze::default());
+    }
+    let mut squeezed = Vec::new();
     let mut buf = [0u8; 64 * 1024];
     loop {
         let n = match from_daemon.read(&mut buf) {
@@ -1595,7 +1624,15 @@ fn run_relay(args: &[String]) -> std::io::Result<()> {
             Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
             Err(_) => break,
         };
-        if stdout.write_all(&buf[..n]).is_err() || stdout.flush().is_err() {
+        let said = match &mut squeeze {
+            Some(squeeze) => {
+                squeezed.clear();
+                squeeze.push(&buf[..n], &mut squeezed)?;
+                &squeezed[..]
+            }
+            None => &buf[..n],
+        };
+        if stdout.write_all(said).is_err() || stdout.flush().is_err() {
             break;
         }
     }
@@ -1606,6 +1643,42 @@ fn run_relay(args: &[String]) -> std::io::Result<()> {
     // is lost by returning.
     drop(up);
     Ok(())
+}
+
+/// Look for a daemon once a second until `connect` finds one, holding what is said on stdin
+/// meanwhile (the hello) for it. `None` when stdin ends first: the far side gave up, and
+/// without a terminal nothing else would end this process.
+fn wait_for_daemon(
+    connect: impl Fn() -> std::io::Result<std::os::unix::net::UnixStream>,
+) -> Option<(
+    std::os::unix::net::UnixStream,
+    std::sync::mpsc::Receiver<Vec<u8>>,
+)> {
+    use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+    // Full, it leaves the rest in the pipe. While waiting only the hello comes.
+    let (tx, said) = sync_channel(16);
+    std::thread::spawn(move || {
+        let mut stdin = std::io::stdin().lock();
+        let mut buf = [0u8; 64 * 1024];
+        while let Ok(n @ 1..) = stdin.read(&mut buf) {
+            if tx.send(buf[..n].to_vec()).is_err() {
+                return;
+            }
+        }
+    });
+    let mut early = Vec::new();
+    loop {
+        if let Ok(mut stream) = connect() {
+            // A daemon that went again at once shows as the end of what it says.
+            let _ = stream.write_all(&early);
+            return Some((stream, said));
+        }
+        match said.recv_timeout(Duration::from_secs(1)) {
+            Ok(bytes) => early.extend(bytes),
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return None,
+        }
+    }
 }
 
 /// Send one control request and wait for the answer that echoes its id.

@@ -4267,6 +4267,7 @@ name = "qoop-tui"
 version = "0.34.0"
 dependencies = [
  "bytes",
+ "flate2",
  "qoop-attention",
  "qoop-detect",
  "qoop-domain",

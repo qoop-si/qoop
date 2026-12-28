@@ -240,6 +240,9 @@ pub struct Read {
     pub qass_models: [String; 3],
     /// `[qass] persona`: qass's voice, `plain`, `custom` or a catalog id ([`crate::persona`]).
     pub qass_persona: String,
+    /// `[qass] on`: the remote qass runs on, none for this computer. Written by `qoop qass
+    /// move` ([`set_qass_on`]), so it is not among [`KEYS`].
+    pub qass_on: Option<String>,
     /// `[report] send`, one of [`REPORT_SENDS`].
     pub report_send: String,
     /// `[update] auto` as it is in effect: the `no-auto-update` file beside this file, or a
@@ -473,6 +476,13 @@ fn qass_persona_in(text: &str) -> String {
         .to_string()
 }
 
+/// `[qass] on` as the file says it, when it is a name a remote may have.
+fn qass_on_in(text: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(text).ok()?;
+    let on = table.get("qass")?.get("on")?.as_str()?;
+    qoop_remote::saved::valid_name(on).then(|| on.to_string())
+}
+
 /// `[report] send` as the file says it, `ask` when it says nothing usable.
 fn report_send_in(text: &str) -> String {
     let table: Option<toml::Table> = toml::from_str(text).ok();
@@ -505,6 +515,7 @@ pub fn read_from(path: &Path) -> Read {
     let mut qass_models = QASS_TIERS.map(|(_, family)| family.to_string());
     let mut report_send = "ask".to_string();
     let mut qass_persona = crate::persona::PLAIN.to_string();
+    let mut qass_on = None;
     let mut spaces = BTreeMap::new();
     let mut broken = false;
     let (config, agents, problems, exists) = match std::fs::read_to_string(path) {
@@ -516,6 +527,7 @@ pub fn read_from(path: &Path) -> Read {
             qass_models = qass_models_in(&text);
             report_send = report_send_in(&text);
             qass_persona = qass_persona_in(&text);
+            qass_on = qass_on_in(&text);
             spaces = parsed.spaces;
             broken = parsed.broken;
             (parsed.config, parsed.agents, parsed.problems, true)
@@ -549,6 +561,7 @@ pub fn read_from(path: &Path) -> Read {
         qass_agent,
         qass_models,
         qass_persona,
+        qass_on,
         report_send,
         update_auto: qoop_runtime::config::auto_update_from(
             path,
@@ -928,6 +941,11 @@ fn parse_all(text: &str) -> Parsed {
                                  `qoop qass persona ls`; qass speaks plain"
                             ),
                         ),
+                        ("on", Some(name)) if qoop_remote::saved::valid_name(name) => {}
+                        ("on", _) => refuse(
+                            line,
+                            format!("on = {value} is not a remote's name; qass runs here"),
+                        ),
                         _ => refuse(line, format!("there is no setting qass.{key}")),
                     }
                 }
@@ -1225,6 +1243,17 @@ pub fn set(path: &Path, key: &str, value: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Write which remote qass runs on, or with none take the line out: qass runs here.
+pub fn set_qass_on(path: &Path, on: Option<&str>) -> Result<(), String> {
+    let item = match on {
+        Some(name) if qoop_remote::saved::valid_name(name) => toml_edit::value(name),
+        Some(name) => return Err(format!("{name:?} is not a remote's name")),
+        None if read_from(path).qass_on.is_none() => return Ok(()),
+        None => toml_edit::Item::None,
+    };
+    qoop_runtime::config::edit(path, &[("qass.on", item)])
+}
+
 /// `ctrl-b` is `0x02`, for the letters a prefix may be.
 fn prefix_byte(name: &str) -> Option<u8> {
     let letter = name.strip_prefix("ctrl-")?;
@@ -1240,6 +1269,35 @@ fn prefix_byte(name: &str) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `qass.on` is written and taken out on its own line, everything else kept; a name no
+    /// remote may have is refused, and one typed by hand is said and means here.
+    #[test]
+    fn where_qass_runs_is_written_taken_out_and_checked() {
+        let dir = tempfile::tempdir().expect("dir");
+        let path = dir.path().join("config.toml");
+        assert_eq!(read_from(&path).qass_on, None);
+        set_qass_on(&path, None).expect("already here");
+        assert!(!path.exists(), "no file made to say the default");
+        std::fs::write(&path, "# mine\n[qass]\nagent = \"codex\"\n").expect("write");
+        set_qass_on(&path, Some("cdev")).expect("set");
+        let read = read_from(&path);
+        assert_eq!(read.qass_on.as_deref(), Some("cdev"));
+        assert!(read.problems.is_empty(), "{:?}", read.problems);
+        assert!(set_qass_on(&path, Some("two words")).is_err());
+        assert_eq!(read_from(&path).qass_on.as_deref(), Some("cdev"));
+        set_qass_on(&path, None).expect("unset");
+        let read = read_from(&path);
+        assert_eq!((read.qass_on, read.qass_agent.as_str()), (None, "codex"));
+        let text = std::fs::read_to_string(&path).expect("read");
+        assert_eq!(text, "# mine\n[qass]\nagent = \"codex\"\n");
+        std::fs::write(&path, "[qass]\non = \"a b\"\n").expect("write");
+        let read = read_from(&path);
+        assert_eq!(read.qass_on, None);
+        assert!(read.problems[0].what.contains("is not a remote's name"));
+        // The move writes it, so no settings page offers it.
+        assert!(!KEYS.contains(&"qass.on"));
+    }
 
     /// A file 0.33.0 wrote `agent_view` into is read with no complaint and changes nothing.
     #[test]

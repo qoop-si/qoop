@@ -19,6 +19,9 @@ qoop-parsed = { path = "../qoop-parsed" }
 qoop-detect = { path = "../qoop-detect" }
 qoop-remote = { path = "../qoop-remote" }
 bytes = { workspace = true }
+# Already in the lock file by way of the desktop's `png`. What a remote says is deflated by
+# its relay, since ssh's own compression no longer has a dictionary.
+flate2 = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
 # Pinned exact, not floating: desktop column counts must never drift under a

@@ -13,12 +13,9 @@ use crate::theme::{Theme, c, ca};
 use crate::ui::{self, Icon};
 
 impl Desk {
-    /// qass's space on this Mac, when there is one.
+    /// qass's space, when there is one.
     fn qass_space(&self) -> Option<&WorkspaceRow> {
-        self.model
-            .spaces
-            .iter()
-            .find(|w| w.name == state::QASS_SPACE)
+        self.model.spaces.iter().find(|w| state::is_qass(&w.name))
     }
 
     /// Watching: qass reads every question and answers what its rules allow, or none.
@@ -227,7 +224,7 @@ impl Desk {
             .model
             .spaces
             .iter()
-            .filter(|w| w.name != state::QASS_SPACE && !state::empty_default(w))
+            .filter(|w| !state::is_qass(&w.name) && !state::empty_default(w))
             .collect();
         let mut machines: Vec<String> = Vec::new();
         for w in &spaces {

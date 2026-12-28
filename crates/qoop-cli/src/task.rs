@@ -685,7 +685,15 @@ fn start(key: &str) -> std::io::Result<()> {
             Ok(())
         }
         None => {
-            println!("{key} started; qass is not running, so nothing will pick it up: `qoop qass`");
+            match crate::qass::elsewhere() {
+                Some(_) => println!(
+                    "{key} started; qass runs on another computer and is not told: write to it \
+                     with `qoop qass`"
+                ),
+                None => println!(
+                    "{key} started; qass is not running, so nothing will pick it up: `qoop qass`"
+                ),
+            }
             Ok(())
         }
     }

@@ -269,7 +269,7 @@ impl Desk {
         self.model
             .spaces
             .iter()
-            .filter(|w| w.name != state::QASS_SPACE)
+            .filter(|w| !state::is_qass(&w.name))
             .collect()
     }
 

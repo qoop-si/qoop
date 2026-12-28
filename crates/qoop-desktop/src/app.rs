@@ -436,6 +436,9 @@ impl Desk {
         // told apart from this Mac's own from the first list on; the shared hand rules make the
         // file once a remote row or a hand needs it, as the terminal interface does.
         let owner = !cfg!(test);
+        if owner {
+            qoop_tui::sidebar::set_qass_on(config.qass_on.as_deref());
+        }
         let hand_dir = owner.then(qoop_runtime::paths::qass_data_dir).flatten();
         let hand_id = hand_dir
             .as_ref()
@@ -751,7 +754,7 @@ impl Desk {
                 }
                 // qass's place follows qass both ways: its agent page when qass starts or wakes,
                 // "Start it" once its agent leaves its terminal (a plain shell is not qass). A
-                // terminal of This Mac's qass space is qass's place even when this window never
+                // terminal of qass's space is qass's place even when this window never
                 // saw qass run in it.
                 let place = match self.page {
                     Page::Qass => true,
@@ -825,6 +828,10 @@ impl Desk {
                 self.note_hand();
                 self.ping_machines();
                 self.machines_back(&back);
+                // qass's switch may be on one of them, asked for before its link was up.
+                if !back.is_empty() {
+                    self.ask_watch();
+                }
                 self.spaces_came(window, cx);
             }
             ControlResponse::Pet { id, rects } => {
@@ -967,10 +974,15 @@ impl Desk {
             return false;
         }
         self.config_stamp = stamp;
+        let read = qoop_tui::config::read_from(&self.config_path);
+        // Never from a test: where qass runs is one answer for the whole process.
+        if !cfg!(test) {
+            qoop_tui::sidebar::set_qass_on(read.qass_on.as_deref());
+        }
         if self.page == Page::Settings && self.settings.via.is_none() {
             self.read_settings();
         } else {
-            self.reconfigure(&qoop_tui::config::read_from(&self.config_path));
+            self.reconfigure(&read);
         }
         true
     }

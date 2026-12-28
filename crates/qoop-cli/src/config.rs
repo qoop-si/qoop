@@ -82,6 +82,7 @@ fn show(json: bool) -> std::io::Result<()> {
                 "qass.models.low": read.qass_models[2],
                 "report.send": read.report_send,
             },
+            "qass_on": read.qass_on,
             "agents": read.agents.iter().map(|a| serde_json::json!({ "name": a.name, "command": a.command })).collect::<Vec<_>>(),
             "choices": {
                 "prefix": config::prefixes(),
@@ -130,6 +131,9 @@ fn show(json: bool) -> std::io::Result<()> {
     println!("daemon.exit_when_asleep = {}", c.lifecycle.exit_when_asleep);
     println!("qass.agent = \"{}\"", read.qass_agent);
     println!("qass.persona = \"{}\"", read.qass_persona);
+    if let Some(on) = &read.qass_on {
+        println!("qass.on = \"{on}\"");
+    }
     println!("report.send = \"{}\"", read.report_send);
     for a in &read.agents {
         println!("agents.{} = {:?}", a.name, a.command);

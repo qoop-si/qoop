@@ -50,8 +50,12 @@ impl Machine {
 
     /// A relay, as ssh would start one on the far side.
     fn relay(&self) -> Child {
+        self.relay_with("")
+    }
+
+    fn relay_with(&self, words: &str) -> Child {
         qoop_testkit::sandboxed("/bin/sh")
-            .args(["-c", &format!("exec {} relay", qoop())])
+            .args(["-c", &format!("exec {} relay {words}", qoop())])
             .env("QOOP_RUNTIME_DIR", self.dir.path())
             .env("XDG_CONFIG_HOME", self.dir.path().join("config"))
             .stdin(Stdio::piped())
@@ -162,6 +166,22 @@ fn stop(relay: &mut Child) {
 
 /// Speak the handshake over a relay and read the welcome back.
 fn handshake(relay: &mut Child) -> Result<String, std::io::Error> {
+    say_hello(relay)?;
+    let stdout = relay.stdout.as_mut().expect("stdout");
+    let mut buf = [0u8; 8192];
+    let n = stdout.read(&mut buf)?;
+    welcome_in(&buf[..n])
+}
+
+fn welcome_in(bytes: &[u8]) -> Result<String, std::io::Error> {
+    let mut inbuf = bytes::BytesMut::from(bytes);
+    let frame = Frame::decode(&mut inbuf)
+        .map_err(|e| std::io::Error::other(e.to_string()))?
+        .ok_or_else(|| std::io::Error::other("no frame in the welcome"))?;
+    Ok(String::from_utf8_lossy(&frame.body).into_owned())
+}
+
+fn say_hello(relay: &mut Child) -> Result<(), std::io::Error> {
     let hello = serde_json::json!({
         "codec_generation_min": qoop_proto::CODEC_GENERATION,
         "codec_generation_max": qoop_proto::CODEC_GENERATION,
@@ -187,16 +207,38 @@ fn handshake(relay: &mut Child) -> Result<String, std::io::Error> {
 
     let stdin = relay.stdin.as_mut().expect("stdin");
     stdin.write_all(&out)?;
-    stdin.flush()?;
+    stdin.flush()
+}
 
-    let stdout = relay.stdout.as_mut().expect("stdout");
+/// Asked to, a relay compresses what the daemon says, and each thing it says can be read as it
+/// comes. Not asked, as by every qoop from before the word, it sends frames (`handshake`).
+#[test]
+fn a_relay_asked_to_deflate_says_a_welcome_that_reads_at_once() {
+    use qoop_tui::squeeze::{MAGIC, Unsqueeze};
+    use tokio::io::AsyncReadExt;
+    let machine = Machine::new("deflated");
+    let mut relay = machine.relay_with("--deflate");
+    say_hello(&mut relay).expect("hello");
+    let mut said = Vec::new();
     let mut buf = [0u8; 8192];
-    let n = stdout.read(&mut buf)?;
-    let mut inbuf = bytes::BytesMut::from(&buf[..n]);
-    let frame = Frame::decode(&mut inbuf)
-        .map_err(|e| std::io::Error::other(e.to_string()))?
-        .ok_or_else(|| std::io::Error::other("no frame in the welcome"))?;
-    Ok(String::from_utf8_lossy(&frame.body).into_owned())
+    let stdout = relay.stdout.as_mut().expect("stdout");
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .expect("runtime");
+    let welcome = loop {
+        let n = stdout.read(&mut buf).expect("read");
+        assert!(n > 0, "it ended before its welcome: {said:?}");
+        said.extend_from_slice(&buf[..n]);
+        assert!(MAGIC.starts_with(&said[..said.len().min(4)]), "{said:?}");
+        let mut plain = Vec::new();
+        rt.block_on(Unsqueeze::new(&said[..]).read_to_end(&mut plain))
+            .expect("one deflate stream");
+        if let Ok(welcome) = welcome_in(&plain) {
+            break welcome;
+        }
+    };
+    stop(&mut relay);
+    assert!(welcome.contains("server_version"), "{welcome}");
 }
 
 /// Ask a machine something over an already handshaken relay, and read the answer.
