@@ -5206,6 +5206,8 @@ mod tests {
 
     fn space(id: i64, name: &str) -> WorkspaceRow {
         WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -10897,6 +10899,8 @@ mod tests {
         closable: bool,
     ) -> (Vec<WorkspaceRow>, Vec<AgentRow>) {
         let space = WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -11753,6 +11757,8 @@ mod tests {
     #[test]
     fn a_sleeping_rule_keeps_its_space_colour_one_step_quieter() {
         let spaces = vec![WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,

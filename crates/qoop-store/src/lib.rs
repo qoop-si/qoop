@@ -96,6 +96,22 @@ pub struct WorkspaceRow {
     pub goal: Option<String>,
     /// Where a new tab in it starts when nobody names a directory (`space_dir`).
     pub dir: Option<String>,
+    /// The account connections its agents get (`space_connection`), by label.
+    pub connections: Vec<SpaceConnection>,
+}
+
+/// One account connection a space's agents get.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SpaceConnection {
+    /// The hub's id for the connection.
+    pub connection: String,
+    /// What its tools are named by in this space.
+    pub label: String,
+    pub provider: String,
+    /// Whether its agents get the tools that write, not only the ones that read.
+    pub write: bool,
+    /// The account the connection reaches, as the hub names it, when a client said.
+    pub account: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -396,6 +412,20 @@ impl Store {
              CREATE TABLE IF NOT EXISTS space_dir (
                  workspace INTEGER PRIMARY KEY REFERENCES workspace(id) ON DELETE CASCADE,
                  dir TEXT NOT NULL
+             );
+             -- The account connections (GitHub, Slack, Linear) a space's agents get, by the
+             -- hub's id for each, under the label its tools are named by, and whether they
+             -- may write. Cascaded like the rest, because ids are reused. New table, no
+             -- version bump: an older binary ignores it and its agents get no tools.
+             CREATE TABLE IF NOT EXISTS space_connection (
+                 workspace INTEGER NOT NULL REFERENCES workspace(id) ON DELETE CASCADE,
+                 connection TEXT NOT NULL,
+                 label TEXT NOT NULL,
+                 provider TEXT NOT NULL,
+                 write INTEGER NOT NULL DEFAULT 0,
+                 account TEXT,
+                 PRIMARY KEY (workspace, connection),
+                 UNIQUE (workspace, label)
              );
              -- Where a person put each space in the list. A space never placed has no row
              -- and comes after the placed ones, by id, so a new one lands at the end.
@@ -747,6 +777,64 @@ impl Store {
         )? > 0)
     }
 
+    /// The connections a space's agents get, by label.
+    pub fn space_connections(&self, workspace: i64) -> Result<Vec<SpaceConnection>, StoreError> {
+        let mut stmt = self.conn.prepare(
+            "SELECT connection, label, provider, write, account FROM space_connection \
+             WHERE workspace = ?1 ORDER BY label",
+        )?;
+        let rows = stmt
+            .query_map(params![workspace], |r| {
+                Ok(SpaceConnection {
+                    connection: r.get(0)?,
+                    label: r.get(1)?,
+                    provider: r.get(2)?,
+                    write: r.get(3)?,
+                    account: r.get(4)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Give a space a connection, or change the one it has. Answers false when there is no
+    /// such space. A label another connection of the space holds is refused by the table,
+    /// never taken from it: `INSERT OR REPLACE` would drop that other connection unasked.
+    /// A change with no account keeps the one the space has.
+    pub fn set_space_connection(
+        &self,
+        workspace: i64,
+        c: &SpaceConnection,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "INSERT INTO space_connection (workspace, connection, label, provider, write, account) \
+             SELECT id, ?2, ?3, ?4, ?5, ?6 FROM workspace WHERE id = ?1 \
+             ON CONFLICT (workspace, connection) DO UPDATE SET \
+             label = excluded.label, provider = excluded.provider, write = excluded.write, \
+             account = COALESCE(excluded.account, space_connection.account)",
+            params![
+                workspace,
+                c.connection,
+                c.label,
+                c.provider,
+                c.write,
+                c.account
+            ],
+        )? > 0)
+    }
+
+    /// Take a connection from a space. Answers whether it had it.
+    pub fn drop_space_connection(
+        &self,
+        workspace: i64,
+        connection: &str,
+    ) -> Result<bool, StoreError> {
+        Ok(self.conn.execute(
+            "DELETE FROM space_connection WHERE workspace = ?1 AND connection = ?2",
+            params![workspace, connection],
+        )? > 0)
+    }
+
     /// Make `dir` a space's home unless it already has one. A space that does not exist is
     /// left alone.
     pub fn claim_space_dir(&self, id: i64, dir: &str) -> Result<(), StoreError> {
@@ -1035,9 +1123,37 @@ impl Store {
                         .and_then(|ink| u8::try_from(ink).ok()),
                     goal: r.get(4)?,
                     dir: r.get(5)?,
+                    connections: Vec::new(),
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        // One read for every space's connections rather than one per space: a listing is
+        // asked for far more often than a connection changes.
+        let mut stmt = self.conn.prepare(
+            "SELECT workspace, connection, label, provider, write, account FROM space_connection \
+             ORDER BY workspace, label",
+        )?;
+        let mut connections = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    SpaceConnection {
+                        connection: r.get(1)?,
+                        label: r.get(2)?,
+                        provider: r.get(3)?,
+                        write: r.get(4)?,
+                        account: r.get(5)?,
+                    },
+                ))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut rows = rows;
+        for row in &mut rows {
+            row.connections = connections
+                .extract_if(.., |(workspace, _)| *workspace == row.id)
+                .map(|(_, c)| c)
+                .collect();
+        }
         Ok(rows)
     }
 
@@ -2831,6 +2947,94 @@ mod tests {
         assert_eq!(
             s.space_dir(back).expect("read"),
             None,
+            "went with its space"
+        );
+    }
+
+    /// A space's connections are set, changed in place, listed with the space, refused a
+    /// label another one holds, taken back, and go with their space.
+    #[test]
+    fn a_space_keeps_its_connections_by_label() {
+        let s = store();
+        let work = s.create_workspace("work", 1).expect("ws");
+        let other = s.create_workspace("other", 1).expect("ws");
+        let conn = |connection: &str, label: &str, write| SpaceConnection {
+            connection: connection.into(),
+            label: label.into(),
+            provider: "github".into(),
+            write,
+            account: None,
+        };
+        assert!(
+            s.set_space_connection(work, &conn("c1", "gh", false))
+                .expect("set")
+        );
+        assert!(
+            s.set_space_connection(work, &conn("c2", "ghwork", true))
+                .expect("set")
+        );
+        assert!(
+            s.set_space_connection(other, &conn("c1", "gh", true))
+                .expect("set")
+        );
+        assert!(
+            !s.set_space_connection(99, &conn("c1", "gh", true))
+                .expect("no space")
+        );
+        assert!(
+            s.set_space_connection(work, &conn("c1", "gh", true))
+                .expect("change")
+        );
+        assert!(
+            s.set_space_connection(work, &conn("c3", "gh", false))
+                .is_err(),
+            "a label another connection holds is refused"
+        );
+        assert_eq!(
+            s.space_connections(work).expect("read"),
+            vec![conn("c1", "gh", true), conn("c2", "ghwork", true)]
+        );
+        let listed = s.workspaces().expect("list");
+        let of = |id| {
+            &listed
+                .iter()
+                .find(|w| w.id == id)
+                .expect("listed")
+                .connections
+        };
+        assert_eq!(of(work).len(), 2);
+        assert_eq!(of(other), &vec![conn("c1", "gh", true)]);
+        // The account is kept by a change that does not name one, and replaced by one that does.
+        let named = |account: &str| SpaceConnection {
+            account: Some(account.into()),
+            ..conn("c2", "ghwork", true)
+        };
+        s.set_space_connection(work, &named("qoopsy"))
+            .expect("named");
+        s.set_space_connection(work, &conn("c2", "ghwork", false))
+            .expect("to read");
+        assert_eq!(
+            s.space_connections(work).expect("read")[1],
+            SpaceConnection {
+                write: false,
+                ..named("qoopsy")
+            }
+        );
+        s.set_space_connection(work, &named("other"))
+            .expect("renamed");
+        assert_eq!(
+            s.space_connections(work).expect("read")[1]
+                .account
+                .as_deref(),
+            Some("other")
+        );
+        assert!(s.drop_space_connection(work, "c2").expect("drop"));
+        assert!(!s.drop_space_connection(work, "c2").expect("gone already"));
+        s.delete_workspace(other).expect("delete");
+        let back = s.create_workspace("again", 1).expect("ws");
+        assert_eq!(back, other, "ids are reused");
+        assert!(
+            s.space_connections(back).expect("read").is_empty(),
             "went with its space"
         );
     }

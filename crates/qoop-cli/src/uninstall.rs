@@ -193,7 +193,7 @@ fn steps(plan: &Plan, phone: Option<Phone>) -> std::io::Result<()> {
     }
     stage(
         "the hooks",
-        crate::hooks::run(&args_for(&["hooks", "uninstall"])),
+        crate::hooks::run(&args_for(&["hooks", "uninstall"]), phone.is_some()),
     )?;
     stage(
         "the skills",

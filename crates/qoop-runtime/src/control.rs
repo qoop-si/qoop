@@ -280,6 +280,43 @@ pub enum ControlRequest {
         workspace: i64,
         dir: String,
     },
+    /// Give a space an account connection (GitHub, Slack, Linear) under `label`, change the
+    /// one it has, or take it away (`change`). Widening (a connection the space did not have,
+    /// or read to write) is refused from a process inside a qoop tab, so an agent cannot
+    /// widen its own space by typing a command; narrowing is applied from anywhere.
+    /// Answered `Renamed`, like the goal; clients see it on their next list, `qoop mcp` on
+    /// its next `McpScope`.
+    SetSpaceConnection {
+        id: String,
+        workspace: i64,
+        connection: String,
+        label: String,
+        provider: String,
+        /// The account the connection reaches (`qoopsy`, `qoop.slack.com`), as the hub names
+        /// it, for the space's settings to show. Absent keeps the one the space has.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account: Option<String>,
+        /// Required, with no default: a client that left it out would otherwise remove or
+        /// widen something it never named.
+        change: ConnectionChange,
+    },
+    /// The space the asking process runs in, from the kernel: its parent chain up to the
+    /// shell of a live tab, never anything it says. With it, that space's connections. What
+    /// `qoop mcp` asks to know which tools an agent gets. Answered `McpScope`.
+    McpScope {
+        id: String,
+    },
+    /// How one of a space's connections is doing, as `qoop mcp` found it: `ready` clears a
+    /// problem, `unreachable` or `expired` says one. Kept in the daemon's memory with the
+    /// moment the daemon first heard it, and shown with the space's connections. Accepted only
+    /// from a process placed in a tab of that space or outside every tab, so an agent cannot
+    /// mark another space's connection. Answered `Renamed`.
+    ConnectionHealth {
+        id: String,
+        workspace: i64,
+        connection: String,
+        health: Health,
+    },
     /// Put a workspace just before `before` in the list, or last. Answered `Renamed`, like
     /// the colour; the list is read again by whoever asked, and by the others at their next
     /// listing.
@@ -2138,6 +2175,9 @@ impl ControlRequest {
             | Self::SetWorkspaceInk { id, .. }
             | Self::SetSpaceGoal { id, .. }
             | Self::SetSpaceDir { id, .. }
+            | Self::SetSpaceConnection { id, .. }
+            | Self::McpScope { id }
+            | Self::ConnectionHealth { id, .. }
             | Self::MoveWorkspace { id, .. }
             | Self::SetKeepAwake { id, .. }
             | Self::SetQassSkip { id, .. }
@@ -2371,6 +2411,16 @@ pub enum ControlResponse {
     },
     Renamed {
         id: String,
+    },
+    /// The space the asking process runs in, and the connections its agents get. `None`
+    /// (and no connections) for a process outside every tab, or one under OpenCode's shared
+    /// service, whose parent is the first tab that started it rather than the asking one.
+    McpScope {
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace: Option<i64>,
+        #[serde(default)]
+        connections: Vec<SpaceConnection>,
     },
     /// A terminal is in `workspace` now.
     TerminalMoved {
@@ -2821,6 +2871,74 @@ pub struct WorkspaceRow {
     /// has none yet, and from a daemon that predates it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dir: Option<String>,
+    /// The account connections its agents get, by label. Empty when it has none, and from
+    /// a daemon that predates them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub connections: Vec<SpaceConnection>,
+    /// Whether the daemon that listed it keeps a space's connections at all: false from one
+    /// that predates them, whose empty list means "cannot", not "none".
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keeps_connections: bool,
+}
+
+/// One account connection a space's agents get: the hub's id for it, the label its tools
+/// are named by, its provider (`github`, `slack`, `linear`), and whether they may write.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpaceConnection {
+    pub connection: String,
+    pub label: String,
+    pub provider: String,
+    #[serde(default)]
+    pub write: bool,
+    /// The account it reaches, as the hub names it; absent when nobody told the daemon.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// A problem `qoop mcp` reported and nothing has cleared since. Absent says nothing,
+    /// never "ready": no report is not proof it works.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub health: Option<HealthNote>,
+}
+
+impl From<qoop_store::SpaceConnection> for SpaceConnection {
+    fn from(c: qoop_store::SpaceConnection) -> Self {
+        Self {
+            connection: c.connection,
+            label: c.label,
+            provider: c.provider,
+            write: c.write,
+            account: c.account,
+            health: None,
+        }
+    }
+}
+
+/// How a space's connection is doing, as `qoop mcp` reports it (`ConnectionHealth`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Health {
+    /// It answered: any problem said before is over.
+    Ready,
+    /// This computer could not reach the service.
+    Unreachable,
+    /// The service refused the token and the hub could not renew it: sign in again.
+    Expired,
+}
+
+/// A problem with a connection and since when, in seconds since 1970 by the daemon's clock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HealthNote {
+    pub state: Health,
+    pub since: u64,
+}
+
+/// What `SetSpaceConnection` does to a space's connection: give it read only, give it with
+/// write, or take it away.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionChange {
+    Read,
+    Write,
+    Remove,
 }
 
 /// Whether the machine behind a space answers.
@@ -3357,6 +3475,11 @@ pub const SAME_VERSION_RESTART: &str = "restart-same-version";
 /// guessing one from where the space's tabs are.
 pub const SPACE_HOMES: &str = "space-homes";
 
+/// What a daemon that keeps a space's connections says among the welcome's capabilities: it
+/// answers `SetSpaceConnection`, `McpScope` and `ConnectionHealth`, and lists each space's
+/// connections. A phone shows a space's connections only where its daemon says this.
+pub const SPACE_CONNECTIONS: &str = "space-connections";
+
 /// What a daemon that honours the `quiet_rows` hello key says among the welcome's capabilities:
 /// it says a row changed only when what a phone shows of it did, and compares every row now and
 /// then itself, so such a client needs no whole listing of its own on a timer.
@@ -3396,6 +3519,7 @@ impl ControlResponse {
             | Self::WorkspaceAsleep { id, .. }
             | Self::WorkspaceAwake { id, .. }
             | Self::Renamed { id, .. }
+            | Self::McpScope { id, .. }
             | Self::TerminalMoved { id, .. }
             | Self::Stopping { id, .. }
             | Self::Scrollback { id, .. }
@@ -3624,6 +3748,69 @@ pub fn raw_request_id(body: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A connection change says what it does: one that leaves `change` out is not read as a
+    /// removal, or as anything else.
+    #[test]
+    fn a_connection_change_is_named_or_refused() {
+        let base = serde_json::json!({
+            "op": "SetSpaceConnection", "id": "a", "workspace": 1,
+            "connection": "c1", "label": "gh", "provider": "github",
+        });
+        assert!(serde_json::from_value::<ControlRequest>(base.clone()).is_err());
+        for (word, change) in [
+            ("read", ConnectionChange::Read),
+            ("write", ConnectionChange::Write),
+            ("remove", ConnectionChange::Remove),
+        ] {
+            let mut asked = base.clone();
+            asked["change"] = word.into();
+            let ControlRequest::SetSpaceConnection { change: read, .. } =
+                serde_json::from_value(asked).expect("a named change")
+            else {
+                panic!("another request");
+            };
+            assert_eq!(read, change);
+        }
+    }
+
+    /// A connection's health is one of three words, and a space's connection reads back with
+    /// its account and its problem, or without either from an older daemon.
+    #[test]
+    fn a_connection_health_is_named_and_shown() {
+        let asked = serde_json::json!({
+            "op": "ConnectionHealth", "id": "h", "workspace": 2,
+            "connection": "c1", "health": "unreachable",
+        });
+        let ControlRequest::ConnectionHealth { health, .. } =
+            serde_json::from_value(asked.clone()).expect("a health")
+        else {
+            panic!("another request");
+        };
+        assert_eq!(health, Health::Unreachable);
+        let mut odd = asked;
+        odd["health"] = "fine".into();
+        assert!(serde_json::from_value::<ControlRequest>(odd).is_err());
+        let old: SpaceConnection = serde_json::from_value(serde_json::json!({
+            "connection": "c1", "label": "gh", "provider": "github", "write": false,
+        }))
+        .expect("an older daemon's row");
+        assert_eq!((old.account, old.health), (None, None));
+        let now = SpaceConnection {
+            account: Some("qoopsy".into()),
+            health: Some(HealthNote {
+                state: Health::Expired,
+                since: 7,
+            }),
+            ..old
+        };
+        let text = serde_json::to_value(&now).expect("json");
+        assert_eq!(text["account"], "qoopsy");
+        assert_eq!(
+            text["health"],
+            serde_json::json!({"state": "expired", "since": 7})
+        );
+    }
 
     /// One chain names a local agent in every reader: the agent title, the stored name, the
     /// tab's name, the head of the conversation id, then its terminal.

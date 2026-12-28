@@ -22,6 +22,7 @@ pub mod handoff;
 pub mod idle;
 pub mod legacy;
 pub mod lock;
+pub mod mcp_scope;
 pub mod menu;
 pub mod messages;
 pub mod microphone;

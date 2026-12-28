@@ -164,24 +164,85 @@ pub fn edit(path: &Path, edits: &[(&str, toml_edit::Item)]) -> Result<(), String
             // Every part but the last is a table, made when missing: `qass.models.best` is the
             // key `best` of `[qass.models]`.
             let (tables, leaf) = key.rsplit_once('.').unwrap_or(("", key));
-            let mut at: &mut dyn toml_edit::TableLike = doc.as_table_mut();
             let parts: Vec<&str> = tables.split('.').filter(|t| !t.is_empty()).collect();
-            for (n, table) in parts.iter().copied().enumerate() {
-                if at.get(table).is_none() {
-                    let mut fresh = toml_edit::Table::new();
-                    // A table that only holds a deeper one gets no header of its own.
-                    fresh.set_implicit(n + 1 < parts.len());
-                    at.insert(table, toml_edit::Item::Table(fresh));
-                }
-                at = match at.get_mut(table).and_then(|t| t.as_table_like_mut()) {
-                    Some(next) => next,
-                    None => return Err(format!("{table} is not a table in {}", path.display())),
-                };
-            }
+            let at = tables_at(doc.as_table_mut(), &parts, false)
+                .map_err(|table| format!("{table} is not a table in {}", path.display()))?;
             put(at, leaf, item);
         }
         Ok(())
     })
+}
+
+/// The table at `parts` under `at`, each one made when missing. A table that only holds a
+/// deeper one gets no header of its own; the last gets one unless `last_implicit`. The error
+/// is the name of a part that is there and is not a table.
+fn tables_at<'a>(
+    mut at: &'a mut dyn toml_edit::TableLike,
+    parts: &[&str],
+    last_implicit: bool,
+) -> Result<&'a mut dyn toml_edit::TableLike, String> {
+    for (n, table) in parts.iter().copied().enumerate() {
+        if at.get(table).is_none() {
+            let mut fresh = toml_edit::Table::new();
+            fresh.set_implicit(last_implicit || n + 1 < parts.len());
+            at.insert(table, toml_edit::Item::Table(fresh));
+        }
+        at = at
+            .get_mut(table)
+            .and_then(|t| t.as_table_like_mut())
+            .ok_or_else(|| table.to_string())?;
+    }
+    Ok(at)
+}
+
+/// `text` with the table at `path` (`["mcp_servers", "qoop"]` is `[mcp_servers.qoop]`) set to
+/// `entries` in their order, replacing what it held, and every other line as it was. For a file another
+/// program owns (Codex's `config.toml`), which the caller writes back its own way.
+pub fn set_table(
+    text: &str,
+    path: &[&str],
+    entries: &[(&str, toml::Value)],
+) -> Result<String, String> {
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("not TOML: {e}"))?;
+    let (leaf, parents) = path.split_last().ok_or("no table named")?;
+    let at = tables_at(doc.as_table_mut(), parents, true)
+        .map_err(|table| format!("{table} in it is not a table"))?;
+    let mut table = toml_edit::Table::new();
+    for (key, value) in entries {
+        // Through its text: `toml` and `toml_edit` share no value type.
+        let value: toml_edit::Value = value.to_string().parse().map_err(|e| format!("{e}"))?;
+        table.insert(key, toml_edit::Item::Value(value));
+    }
+    at.insert(leaf, toml_edit::Item::Table(table));
+    Ok(doc.to_string())
+}
+
+/// `text` without the table at `path`, and without a table it leaves empty (`[mcp_servers]`
+/// once `qoop` was its only server), every other line as it was.
+pub fn remove_table(text: &str, path: &[&str]) -> Result<String, String> {
+    fn remove(at: &mut dyn toml_edit::TableLike, path: &[&str]) {
+        match path {
+            [leaf] => {
+                at.remove(leaf);
+            }
+            [first, rest @ ..] => {
+                let emptied = at
+                    .get_mut(first)
+                    .and_then(|t| t.as_table_like_mut())
+                    .map(|next| {
+                        remove(next, rest);
+                        next.is_empty()
+                    });
+                if emptied == Some(true) {
+                    at.remove(first);
+                }
+            }
+            [] => {}
+        }
+    }
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("not TOML: {e}"))?;
+    remove(doc.as_table_mut(), path);
+    Ok(doc.to_string())
 }
 
 /// Turn usage counts on or off (ADR-023): every `telemetry` key in the file, at any depth, is

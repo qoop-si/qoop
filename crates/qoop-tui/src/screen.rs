@@ -381,6 +381,13 @@ pub enum KeyContext {
     Qass,
     /// An agent tab's questions pane has the keyboard (`crate::tabq`): its own keys.
     Questions,
+    /// A space's settings box with its connections, by the stop that has the keyboard: the
+    /// name, the colour, qass's watch, a connection, or a connection staged to go.
+    SheetName,
+    SheetColour,
+    SheetWatch,
+    SheetList,
+    SheetKeep,
 }
 
 /// One entry of the key row: the key, what it does, and how soon it goes when the row
@@ -424,6 +431,42 @@ fn all_hints(context: KeyContext) -> &'static [Hint] {
             ("space", Some("find"), 3),
             ("?", Some("keys"), 4),
             ("d", Some("detach"), 0),
+        ],
+        KeyContext::SheetName => &[
+            ("space settings:", None, 0),
+            ("tab", Some("next"), 1),
+            ("\u{21b5}", Some("save"), 0),
+            ("esc", Some("cancel"), 0),
+        ],
+        KeyContext::SheetColour => &[
+            ("space settings:", None, 0),
+            ("tab", Some("next"), 1),
+            ("\u{2190}\u{2192}", Some("colour"), 2),
+            ("\u{21b5}", Some("save"), 0),
+            ("esc", Some("cancel"), 0),
+        ],
+        KeyContext::SheetWatch => &[
+            ("space settings:", None, 0),
+            ("tab", Some("next"), 1),
+            ("space", Some("watch or skip"), 2),
+            ("\u{21b5}", Some("save"), 0),
+            ("esc", Some("cancel"), 0),
+        ],
+        KeyContext::SheetList => &[
+            ("space settings:", None, 0),
+            ("tab", Some("next"), 3),
+            ("\u{2191}\u{2193}", Some("pick"), 2),
+            ("w", Some("read/write"), 1),
+            ("x", Some("remove"), 1),
+            ("\u{21b5}", Some("save"), 0),
+            ("esc", Some("cancel"), 0),
+        ],
+        KeyContext::SheetKeep => &[
+            ("space settings:", None, 0),
+            ("x", Some("keep"), 1),
+            ("\u{2191}\u{2193}", Some("pick"), 2),
+            ("\u{21b5}", Some("save"), 0),
+            ("esc", Some("cancel"), 0),
         ],
         KeyContext::Questions => &[
             ("questions:", None, 0),
@@ -1944,8 +1987,24 @@ pub fn paint(frame: &Frame) -> String {
     // Raised, not reverse. A full width bar of reverse video is the brightest thing on the
     // screen, and the key list is the least urgent thing on it.
     out.push_str(&theme::status());
-    // A box says its own keys in its footer, so under one the row is quiet. Otherwise a
-    // mode names its own keys, because in a mode the others do not work.
+    // A box says its own keys in its footer, so under one the row is quiet, except a space's
+    // settings with its connections, whose keys change with the stop and are said here.
+    // Otherwise a mode names its own keys, because in a mode the others do not work.
+    let sheet = frame.prompt.filter(|prompt| {
+        prompt_sheet(
+            frame.cols,
+            frame.lines,
+            left_for(frame.cols, frame.collapsed, frame.sidebar_width),
+            prompt,
+        )
+    });
+    let sheet_row = sheet.map(|prompt| {
+        crate::keys::named(&key_row(
+            sheet_keys(prompt),
+            Place::default(),
+            frame.cols as usize,
+        ))
+    });
     let mode = if spotlight {
         Some("")
     } else if frame.chrome.answer {
@@ -1956,35 +2015,39 @@ pub fn paint(frame: &Frame) -> String {
     // Otherwise the keys of the place the keyboard is: the pane, the column after a click
     // in it, or every command while `ctrl-a` waits for its letter. A short window drops
     // the least used first and never the way out.
-    match mode {
-        // Written with ctrl-a and named on the way out, like the keys box.
-        Some(keys) => out.push_str(&width::fit(&crate::keys::named(keys), frame.cols as usize)),
-        None => out.push_str(&crate::keys::named(&key_row(
-            frame.chrome.keys,
-            Place {
-                fold: frame.view == sidebar::View::Tree,
-                collapsed: frame.collapsed,
-                panes: {
-                    let tab = tab_of(frame.focused, &frame.panes);
-                    frame.panes.values().any(|&of| of == tab)
-                },
-                qass: frame.chrome.qass.is_some(),
-                qass_split: frame.chrome.fold.is_some(),
-                column: frame.chrome.column.is_some(),
-                // The way `s` walks: the column's spaces, qass's own left out, the asleep
-                // skipped.
-                spaces: sidebar::shown(frame.spaces, frame.rows)
-                    .0
-                    .iter()
-                    .any(|w| !w.asleep && Some(w.id) != frame.space),
-                chat: !frame.chrome.chat_refused
-                    && frame
-                        .rows
+    if let Some(row) = &sheet_row {
+        out.push_str(row);
+    } else {
+        match mode {
+            // Written with ctrl-a and named on the way out, like the keys box.
+            Some(keys) => out.push_str(&width::fit(&crate::keys::named(keys), frame.cols as usize)),
+            None => out.push_str(&crate::keys::named(&key_row(
+                frame.chrome.keys,
+                Place {
+                    fold: frame.view == sidebar::View::Tree,
+                    collapsed: frame.collapsed,
+                    panes: {
+                        let tab = tab_of(frame.focused, &frame.panes);
+                        frame.panes.values().any(|&of| of == tab)
+                    },
+                    qass: frame.chrome.qass.is_some(),
+                    qass_split: frame.chrome.fold.is_some(),
+                    column: frame.chrome.column.is_some(),
+                    // The way `s` walks: the column's spaces, qass's own left out, the asleep
+                    // skipped.
+                    spaces: sidebar::shown(frame.spaces, frame.rows)
+                        .0
                         .iter()
-                        .any(|r| r.terminal == frame.focused && r.agent),
-            },
-            frame.cols as usize,
-        ))),
+                        .any(|w| !w.asleep && Some(w.id) != frame.space),
+                    chat: !frame.chrome.chat_refused
+                        && frame
+                            .rows
+                            .iter()
+                            .any(|r| r.terminal == frame.focused && r.agent),
+                },
+                frame.cols as usize,
+            ))),
+        }
     }
     out.push_str(theme::RESET);
 
@@ -2068,7 +2131,11 @@ pub fn paint(frame: &Frame) -> String {
     if let Some(prompt) = frame.prompt {
         // At the end of what has been typed, as much of it as the field shows, or at the
         // start of an empty field before the faint name it keeps.
-        if let Some(b) = PromptBox::at(frame.cols, frame.lines, prompt) {
+        let left = left_for(frame.cols, frame.collapsed, frame.sidebar_width);
+        if let Some(sheet) = Sheet::at(frame.cols, frame.lines, left, prompt) {
+            let (row, col) = sheet.cursor(prompt);
+            out.push_str(&at(row + 1, col + 1));
+        } else if let Some(b) = PromptBox::at(frame.cols, frame.lines, prompt) {
             // On the stop that has the keyboard: the name's end, the colour picked, the watch.
             let colour = (prompt.stop == 1)
                 .then(|| b.swatch_row())
@@ -2584,6 +2651,8 @@ const PROMPT_TIGHT: usize = 5;
 pub(crate) enum BoxClick {
     Key(u8),
     Pick(Option<u8>),
+    /// A connection's row in a space's settings, by its index.
+    Row(usize),
 }
 
 /// One button of the naming box: zero based row and column, its label, and the key it
@@ -2742,10 +2811,14 @@ impl PromptBox {
 pub(crate) fn prompt_click(
     cols: u16,
     lines: u16,
+    left: usize,
     prompt: &crate::run::Prompt,
     row: usize,
     col: usize,
 ) -> Option<BoxClick> {
+    if let Some(sheet) = Sheet::at(cols, lines, left, prompt) {
+        return sheet.click(row, col);
+    }
     let b = PromptBox::at(cols, lines, prompt)?;
     if b.swatch_row() == Some(row) {
         return b.swatch_at(col).map(BoxClick::Pick);
@@ -2758,7 +2831,15 @@ pub(crate) fn prompt_click(
 
 /// Whether the naming box shows qass's watch button at this size, which is when tab stops on
 /// it and space turns it.
-pub(crate) fn prompt_watch(cols: u16, lines: u16, prompt: &crate::run::Prompt) -> bool {
+pub(crate) fn prompt_watch(
+    cols: u16,
+    lines: u16,
+    left: usize,
+    prompt: &crate::run::Prompt,
+) -> bool {
+    if let Some(sheet) = Sheet::at(cols, lines, left, prompt) {
+        return sheet.watch();
+    }
     PromptBox::at(cols, lines, prompt).is_some_and(|b| {
         b.buttons(prompt.what, prompt.skip.map(|s| (s.now, prompt.stop == 2)))
             .iter()
@@ -2768,8 +2849,780 @@ pub(crate) fn prompt_watch(cols: u16, lines: u16, prompt: &crate::run::Prompt) -
 
 /// Whether the naming box shows a space's colours at this size, which is when the arrows
 /// pick one.
-pub(crate) fn prompt_colours(cols: u16, lines: u16, prompt: &crate::run::Prompt) -> bool {
-    PromptBox::at(cols, lines, prompt).is_some_and(|b| b.extra > 0)
+pub(crate) fn prompt_colours(
+    cols: u16,
+    lines: u16,
+    left: usize,
+    prompt: &crate::run::Prompt,
+) -> bool {
+    prompt_sheet(cols, lines, left, prompt)
+        || PromptBox::at(cols, lines, prompt).is_some_and(|b| b.extra > 0)
+}
+
+/// The space settings box once it holds the space's connections (`Prompt::conns`): the box
+/// a person approved, grown by one section and moved right of the column, as tall as the pane.
+/// Name and colour first, then the connections, then how to add one, then the buttons. Under
+/// 100 columns it takes the pane whole and gives each connection two rows. Everything is
+/// laid out once here, for the paint, a click and the cursor alike, so a click lands only on
+/// what was drawn.
+pub(crate) struct Sheet {
+    x0: usize,
+    x1: usize,
+    y0: usize,
+    narrow: bool,
+    /// The body, between the side rules, each row exactly `x1 - x0 - 1` columns.
+    rows: Vec<String>,
+    /// Zero based screen row of the name.
+    text_row: usize,
+    /// Zero based screen row and column of the first swatch.
+    swatch: (usize, usize),
+    /// Each connection on show: its index and the screen rows it takes.
+    conns: Vec<(usize, std::ops::Range<usize>)>,
+    buttons: Vec<PromptButton>,
+}
+
+/// What the settings box says about a connection's problem, in its own words.
+const SHEET_EXPIRED: &str = "sign in again on the phone or at qoop.si/connect";
+
+/// One run of text in a role, bold or not.
+type Seg = (String, theme::Role, bool);
+
+fn seg(text: impl Into<String>, role: theme::Role) -> Seg {
+    (text.into(), role, false)
+}
+
+/// Words broken into lines of at most `w` columns; a word longer than that is cut into
+/// pieces that fit, never off.
+fn wrap_words(text: &str, w: usize) -> Vec<String> {
+    let w = w.max(1);
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    for word in text.split(' ') {
+        let mut word = word.to_string();
+        while width::width(&word) > w {
+            let head: String = width::text(&word, w).trim_end().to_string();
+            let taken = head.chars().count().max(1);
+            if !cur.is_empty() {
+                out.push(std::mem::take(&mut cur));
+            }
+            out.push(word.chars().take(taken).collect());
+            word = word.chars().skip(taken).collect();
+        }
+        if cur.is_empty() {
+            cur = word;
+        } else if width::width(&cur) + 1 + width::width(&word) <= w {
+            cur.push(' ');
+            cur.push_str(&word);
+        } else {
+            out.push(std::mem::replace(&mut cur, word));
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Builds the sheet's body a row at a time.
+struct SheetBody {
+    inner: usize,
+    /// Columns from the left rule to the content.
+    off: usize,
+    rows: Vec<String>,
+}
+
+impl SheetBody {
+    /// One row: `indent` columns in from the content's edge, the runs, then blanks. A
+    /// highlighted row has the raised background from rule to rule.
+    fn row(&self, indent: usize, segs: &[Seg], hl: bool) -> String {
+        let ink = |role: theme::Role, bold: bool| {
+            let base = if hl {
+                theme::selected_in(role)
+            } else {
+                theme::fg(role)
+            };
+            if bold { format!("{base}\x1b[1m") } else { base }
+        };
+        let blank = ink(theme::Role::Text, false);
+        let mut out = format!("{}{blank}{}", theme::RESET, " ".repeat(self.off + indent));
+        let mut used = self.off + indent;
+        for (text, role, bold) in segs {
+            let room = self.inner.saturating_sub(used);
+            let shown = width::text(text, width::width(text).min(room));
+            used += width::width(&shown);
+            out.push_str(&ink(*role, *bold));
+            out.push_str(&shown);
+        }
+        out.push_str(&blank);
+        out.push_str(&" ".repeat(self.inner.saturating_sub(used)));
+        out.push_str(theme::RESET);
+        out
+    }
+
+    fn push(&mut self, indent: usize, segs: &[Seg]) {
+        let row = self.row(indent, segs, false);
+        self.rows.push(row);
+    }
+
+    fn blank(&mut self) {
+        self.push(0, &[]);
+    }
+
+    /// Prose, broken into lines of `w` columns at `indent`.
+    fn para(&mut self, indent: usize, text: &str, w: usize, role: theme::Role) {
+        for line in wrap_words(text, w) {
+            self.push(indent, &[seg(line, role)]);
+        }
+    }
+}
+
+/// A name as one shell word: quoted when it holds anything a shell would split or read.
+fn shell_word(name: &str) -> String {
+    if !name.is_empty()
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || "-_./:@".contains(c))
+    {
+        name.to_string()
+    } else {
+        format!("'{}'", name.replace('\'', "'\\''"))
+    }
+}
+
+/// The read and write switch, the access it will be saved with in brackets.
+fn switch_segs(write: bool) -> Vec<Seg> {
+    let (read, write_word) = if write {
+        (" read ", "[write]")
+    } else {
+        ("[read]", " write ")
+    };
+    vec![
+        (
+            read.to_string(),
+            if write {
+                theme::Role::Faint
+            } else {
+                theme::Role::Text
+            },
+            !write,
+        ),
+        (
+            write_word.to_string(),
+            if write {
+                theme::Role::Text
+            } else {
+                theme::Role::Faint
+            },
+            write,
+        ),
+    ]
+}
+
+/// A problem `qoop mcp` reported, as the row says it: its mark and word, and the line under it.
+/// `machine` is the computer of a remote space, which is the one that saw the problem; a local
+/// space says it of this one.
+fn health_segs(
+    note: Option<qoop_runtime::control::HealthNote>,
+    provider: &str,
+    space: &str,
+    machine: Option<&str>,
+) -> (Vec<Seg>, Option<String>) {
+    use qoop_runtime::control::Health;
+    let Some(note) = note else {
+        return (Vec::new(), None);
+    };
+    match note.state {
+        Health::Ready => (Vec::new(), None),
+        Health::Unreachable => {
+            let zone = qoop_runtime::schedule::system_zone();
+            let at = (zone.local)(i64::try_from(note.since).unwrap_or(i64::MAX)).clock();
+            let here = match machine {
+                Some(machine) => machine,
+                None if cfg!(target_os = "macos") => "the Mac",
+                None => "this computer",
+            };
+            (
+                vec![seg("\u{25cf} unreachable", theme::Role::Blocked)],
+                Some(format!(
+                    "{here} could not reach {} at {at}, so agents in {space} get none of its \
+                     tools until it answers",
+                    crate::run::provider_name(provider)
+                )),
+            )
+        }
+        Health::Expired => (
+            vec![seg("\u{25c6} expired", theme::Role::FailedText)],
+            Some(SHEET_EXPIRED.to_string()),
+        ),
+    }
+}
+
+impl Sheet {
+    /// The sheet for this prompt at this size, or `None`: a box that is not a space's
+    /// settings, or a window too small for it, which then gets the plain settings box.
+    pub(crate) fn at(
+        cols: u16,
+        lines: u16,
+        left: usize,
+        prompt: &crate::run::Prompt,
+    ) -> Option<Self> {
+        let crate::run::Naming::SpaceSettings(_) = prompt.what else {
+            return None;
+        };
+        let pick = prompt.conns.as_ref()?;
+        let (cols, lines) = (cols as usize, lines as usize);
+        let narrow = cols < 100;
+        let (x0, x1, y0, y1) = if narrow {
+            (
+                left,
+                cols.checked_sub(1)?,
+                0,
+                lines.checked_sub(STATUS + 1)?,
+            )
+        } else {
+            (
+                left + 1,
+                cols.checked_sub(2)?,
+                TABS + 1,
+                lines.checked_sub(STATUS + 3)?,
+            )
+        };
+        if x1 < x0 + 40 || y1 < y0 + 12 || SWATCHES_W + 8 > x1 - x0 {
+            return None;
+        }
+        let inner = x1 - x0 - 1;
+        let off = if narrow { 1 } else { 2 };
+        let iw = inner - 2 * off;
+        let height = y1 - y0 - 1;
+        // Only a remote space's name carries its machine: a local name may hold a colon itself.
+        let name = if prompt.machine.is_some() {
+            crate::sidebar::machine_of(&prompt.was).1
+        } else {
+            prompt.was.as_str()
+        };
+        let remote = prompt.machine.as_ref().map(|(machine, _)| machine.as_str());
+        let stop = prompt.stop;
+        let mut b = SheetBody {
+            inner,
+            off,
+            rows: Vec::new(),
+        };
+
+        // Name, as the plain box has it, and the note under it only where there is room.
+        if !narrow {
+            b.blank();
+        }
+        b.push(0, &[seg(prompt.what.label(), theme::Role::Detail)]);
+        let text_row = y0 + 1 + b.rows.len();
+        // The name as the machine has it (the machine is on its own line below), broken into
+        // lines when it is wider than the field: the first in the field, the rest under its rule.
+        let mut held = if prompt.text.is_empty() {
+            wrap_words(name, iw - 1).into_iter()
+        } else {
+            Vec::new().into_iter()
+        };
+        b.push(
+            0,
+            &[if prompt.text.is_empty() {
+                seg(
+                    format!(" {}", held.next().unwrap_or_default()),
+                    theme::Role::FaintText,
+                )
+            } else {
+                seg(field_tail(&prompt.text, iw - 1), theme::Role::Focused)
+            }],
+        );
+        b.push(
+            0,
+            &[seg(
+                "\u{2594}".repeat(iw),
+                if prompt.text.is_empty() {
+                    theme::Role::Rule
+                } else {
+                    theme::Role::Brand
+                },
+            )],
+        );
+        for line in held {
+            b.push(0, &[seg(format!(" {line}"), theme::Role::FaintText)]);
+        }
+        if !narrow {
+            let typed = width::width(&prompt.text);
+            let limit = prompt.what.limit();
+            let note = match stop {
+                _ if typed >= limit => "at the limit".to_string(),
+                1 => "\u{2190}\u{2192} colour  tab next".to_string(),
+                2 => "space turns qass  tab next".to_string(),
+                _ => format!("tab colour  {}", prompt.what.note(&prompt.was)),
+            };
+            let count = if typed > 0 {
+                format!("{typed}/{limit}")
+            } else {
+                String::new()
+            };
+            let cw = width::width(&count);
+            let mut lines = wrap_words(&note, iw.saturating_sub(cw + 1).max(1)).into_iter();
+            let first = lines.next().unwrap_or_default();
+            let gap = iw.saturating_sub(width::width(&first) + cw);
+            b.push(
+                0,
+                &[
+                    seg(first, theme::Role::FaintText),
+                    seg(" ".repeat(gap), theme::Role::FaintText),
+                    seg(count, theme::Role::FaintText),
+                ],
+            );
+            for line in lines {
+                b.push(0, &[seg(line, theme::Role::FaintText)]);
+            }
+            b.blank();
+        }
+
+        // Colour.
+        b.push(
+            0,
+            &[if stop == 1 {
+                ("\u{25b8} colour".to_string(), theme::Role::Focused, true)
+            } else {
+                seg("colour", theme::Role::Detail)
+            }],
+        );
+        let swatch_indent = usize::from(!narrow);
+        let swatch = (y0 + 1 + b.rows.len(), x0 + 1 + off + swatch_indent);
+        let pad = " ".repeat(off + swatch_indent);
+        b.rows
+            .push(swatches(prompt.ink.and_then(|p| p.now), &pad, inner));
+        if let Some((machine, link)) = &prompt.machine {
+            b.rows
+                .push(machine_line(machine, *link, &" ".repeat(off), iw, inner));
+        }
+        b.blank();
+
+        // The connections.
+        b.push(
+            0,
+            &[if stop == 3 {
+                (
+                    "\u{25b8} connections".to_string(),
+                    theme::Role::Focused,
+                    true,
+                )
+            } else {
+                seg("connections", theme::Role::Detail)
+            }],
+        );
+        // As the daemon had each when the box opened: the paint, a click and the cursor all
+        // read the same layout.
+        let now_of = |c: &qoop_runtime::control::SpaceConnection| c.clone();
+        let lab = pick
+            .rows
+            .iter()
+            .map(|r| width::width(&r.conn.label))
+            .max()
+            .unwrap_or(0);
+        let prov = pick
+            .rows
+            .iter()
+            .map(|r| width::width(crate::run::provider_name(&r.conn.provider)))
+            .max()
+            .unwrap_or(0);
+        let acc = pick
+            .rows
+            .iter()
+            .map(|r| now_of(&r.conn).account.map_or(0, |a| width::width(&a)))
+            .max()
+            .unwrap_or(0);
+        let (lw, pw, aw) = ((lab + 1).max(9), (prov + 1).max(10), (acc + 1).max(18));
+        // One row each where label, provider, account, switch and status fit side by side.
+        let one_row = !narrow && 2 + lw + pw + aw + 13 + 3 + 13 <= iw;
+        let nlw = (lab + 1).max(7);
+        let mut blocks: Vec<Vec<String>> = Vec::new();
+        for (i, row) in pick.rows.iter().enumerate() {
+            let on = stop == 3 && pick.at == i;
+            let conn = now_of(&row.conn);
+            let provider = crate::run::provider_name(&conn.provider).to_string();
+            let (status, why) = health_segs(conn.health, &conn.provider, name, remote);
+            let marker = seg(if on { "\u{25b8} " } else { "  " }, theme::Role::Text);
+            let label = |w: usize| (format!("{:<w$}", conn.label), theme::Role::Text, true);
+            let removing = vec![
+                seg("removes on save", theme::Role::FailedText),
+                seg(", x keeps it", theme::Role::FaintText),
+            ];
+            let mut block = Vec::new();
+            if one_row {
+                let mut segs = vec![
+                    marker,
+                    label(lw),
+                    seg(format!("{provider:<pw$}"), theme::Role::FaintText),
+                    seg(
+                        format!("{:<aw$}", conn.account.clone().unwrap_or_default()),
+                        theme::Role::FaintText,
+                    ),
+                ];
+                if row.remove {
+                    segs.extend(removing);
+                } else {
+                    segs.extend(switch_segs(row.write));
+                    if !status.is_empty() {
+                        segs.push(seg("   ", theme::Role::Text));
+                        segs.extend(status);
+                    }
+                }
+                block.push(b.row(0, &segs, on));
+                if let Some(why) = why.filter(|_| !row.remove) {
+                    for line in wrap_words(&why, iw - 11) {
+                        block.push(b.row(11, &[seg(line, theme::Role::FaintText)], on));
+                    }
+                }
+            } else {
+                let under = 2 + nlw;
+                let about = match &conn.account {
+                    Some(account) => format!("{provider}, {account}"),
+                    None => provider.clone(),
+                };
+                let mut about = wrap_words(&about, iw - under).into_iter();
+                block.push(b.row(
+                    0,
+                    &[
+                        marker,
+                        label(nlw),
+                        seg(about.next().unwrap_or_default(), theme::Role::FaintText),
+                    ],
+                    on,
+                ));
+                for more in about {
+                    block.push(b.row(under, &[seg(more, theme::Role::FaintText)], on));
+                }
+                let room = iw - under;
+                let fits =
+                    |segs: &[Seg]| segs.iter().map(|s| width::width(&s.0)).sum::<usize>() <= room;
+                if row.remove {
+                    if fits(&removing) {
+                        block.push(b.row(under, &removing, on));
+                    } else {
+                        block.push(b.row(
+                            under,
+                            &[seg("removes on save,", theme::Role::FailedText)],
+                            on,
+                        ));
+                        block.push(b.row(under, &[seg("x keeps it", theme::Role::FaintText)], on));
+                    }
+                } else {
+                    let mut segs = switch_segs(row.write);
+                    let mut beside = segs.clone();
+                    beside.push(seg("  ", theme::Role::Text));
+                    beside.extend(status.iter().cloned());
+                    if status.is_empty() || fits(&beside) {
+                        segs = beside;
+                        if status.is_empty() {
+                            segs.truncate(2);
+                        }
+                        block.push(b.row(under, &segs, on));
+                    } else {
+                        block.push(b.row(under, &segs, on));
+                        block.push(b.row(under, &status, on));
+                    }
+                    // The unreachable line is long and says what the mark already does: kept
+                    // to the wide sheet, as drawn.
+                    let says = conn
+                        .health
+                        .is_some_and(|h| h.state == qoop_runtime::control::Health::Expired);
+                    if let Some(why) = why.filter(|_| says) {
+                        for line in wrap_words(&why, iw - under) {
+                            block.push(b.row(under, &[seg(line, theme::Role::FaintText)], on));
+                        }
+                    }
+                }
+            }
+            blocks.push(block);
+        }
+
+        // After the list: how to add one, and with none yet how to connect an account first.
+        let mut tail = SheetBody {
+            inner,
+            off,
+            rows: Vec::new(),
+        };
+        if !pick.kept {
+            // A machine whose qoop predates connections lists none because it cannot: nothing
+            // can be added to it from here until it is updated. One not connected right now
+            // is said as such, since what it runs is not known.
+            let down = prompt
+                .machine
+                .as_ref()
+                .is_some_and(|(_, link)| *link != qoop_runtime::control::LinkState::Up);
+            let said = if down {
+                "that computer is not connected now"
+            } else {
+                "update qoop on that computer"
+            };
+            tail.para(1, said, iw - 1, theme::Role::FaintText);
+        } else if pick.rows.is_empty() {
+            tail.push(1, &[seg("none yet", theme::Role::FaintText)]);
+        }
+        if pick.kept {
+            tail.blank();
+            // A remote space's name only means something on its own machine: run here, the
+            // command would target a local space of the same name.
+            let how = match (remote, narrow) {
+                (Some(machine), true) => {
+                    format!("add on the phone, or in a terminal on {machine}, outside qoop:")
+                }
+                (Some(machine), false) => format!(
+                    "add a connection on the phone, or in a terminal on {machine}, outside qoop:"
+                ),
+                (None, true) => "add on the phone, or outside qoop:".to_string(),
+                (None, false) => {
+                    "add a connection on the phone, or in a terminal outside qoop:".to_string()
+                }
+            };
+            tail.para(0, &how, iw, theme::Role::FaintText);
+            tail.para(
+                0,
+                &format!("qoop connect use <label> --space {}", shell_word(name)),
+                iw,
+                theme::Role::Text,
+            );
+        }
+        if pick.kept && pick.rows.is_empty() {
+            tail.blank();
+            tail.para(
+                0,
+                "to connect a new account first, run",
+                iw,
+                theme::Role::FaintText,
+            );
+            tail.push(0, &[seg("qoop connect", theme::Role::Text)]);
+        }
+
+        // The buttons' row is the last but one of a wide sheet, the last of a narrow one.
+        let foot = if narrow { 1 } else { 2 };
+        let room = height.checked_sub(b.rows.len() + tail.rows.len() + foot)?;
+        // More connections than rows: the ones around the picked one, with what is above and
+        // below said, never cut.
+        let total: usize = blocks.iter().map(Vec::len).sum();
+        let (from, to) = if total <= room {
+            (0, blocks.len())
+        } else {
+            let room = room.checked_sub(2)?;
+            let focus = if stop == 3 { pick.at } else { 0 };
+            let (mut from, mut to, mut used) = (focus, focus, 0);
+            while to < blocks.len() && used + blocks[to].len() <= room {
+                used += blocks[to].len();
+                to += 1;
+            }
+            while from > 0 && used + blocks[from - 1].len() <= room {
+                from -= 1;
+                used += blocks[from].len();
+            }
+            if to == from {
+                return None;
+            }
+            (from, to)
+        };
+        let mut conns = Vec::new();
+        if from > 0 {
+            b.push(
+                2,
+                &[seg(format!("\u{2191} {from} more"), theme::Role::FaintText)],
+            );
+        }
+        for (i, block) in blocks.into_iter().enumerate().take(to).skip(from) {
+            let start = y0 + 1 + b.rows.len();
+            conns.push((i, start..start + block.len()));
+            b.rows.extend(block);
+        }
+        if to < pick.rows.len() {
+            b.push(
+                2,
+                &[seg(
+                    format!("\u{2193} {} more", pick.rows.len() - to),
+                    theme::Role::FaintText,
+                )],
+            );
+        }
+        b.rows.extend(tail.rows);
+        while b.rows.len() + foot < height {
+            b.blank();
+        }
+
+        // The buttons: clear and qass's watch on the left, cancel and save on the right.
+        let row = y0 + height + 1 - foot;
+        let chip = |label: &str, key: u8, primary: bool| (label.to_string(), key, primary);
+        let mut left_set = Vec::new();
+        if !narrow {
+            left_set.push(chip("^u clear", 0x15, false));
+        }
+        if let Some(skip) = prompt.skip {
+            let word = if skip.now {
+                "qass skips"
+            } else {
+                "qass watches"
+            };
+            let label = if stop == 2 {
+                format!("\u{25b8} {word}")
+            } else {
+                word.to_string()
+            };
+            left_set.push(chip(&label, crate::run::SKIP_BUTTON, false));
+        }
+        left_set.retain(|(_, key, _)| *key != crate::keys::shown_prefix());
+        let right_set = vec![
+            chip("esc cancel", 0x1b, false),
+            chip(&format!("\u{21b5} {}", prompt.what.verb()), b'\r', true),
+        ];
+        let (gap_left, gap_right, margin) = if narrow { (1, 1, 1) } else { (4, 3, 3) };
+        let size = |set: &[(String, u8, bool)], gap: usize| {
+            set.iter().map(|(l, ..)| width::width(l) + 2).sum::<usize>()
+                + gap * set.len().saturating_sub(1)
+        };
+        let ix = x0 + 1 + off;
+        let right_at = (x1 - margin).checked_sub(size(&right_set, gap_right))?;
+        // Short of room, clear goes first, then the watch; never cancel or save.
+        if ix + size(&left_set, gap_left) + 1 > right_at {
+            left_set.retain(|(_, key, _)| *key != 0x15);
+        }
+        if ix + size(&left_set, gap_left) + 1 > right_at {
+            left_set.clear();
+        }
+        let mut buttons = Vec::new();
+        for (set, mut col, gap) in [(left_set, ix, gap_left), (right_set, right_at, gap_right)] {
+            for (label, key, primary) in set {
+                let button = PromptButton {
+                    row,
+                    col,
+                    label,
+                    key,
+                    primary,
+                };
+                col += button.width() + gap;
+                buttons.push(button);
+            }
+        }
+        let mut line = theme::RESET.to_string();
+        let mut used = 0;
+        for button in &buttons {
+            let at = button.col - (x0 + 1);
+            line.push_str(&" ".repeat(at - used));
+            line.push_str(&theme::button(button.primary));
+            line.push_str(&format!(" {} ", button.label));
+            line.push_str(theme::RESET);
+            used = at + button.width();
+        }
+        line.push_str(&" ".repeat(inner - used));
+        b.rows.push(line);
+        if !narrow {
+            b.blank();
+        }
+        Some(Self {
+            x0,
+            x1,
+            y0,
+            narrow,
+            rows: b.rows,
+            text_row,
+            swatch,
+            conns,
+            buttons,
+        })
+    }
+
+    /// What a click at the zero based `row` and `col` does.
+    fn click(&self, row: usize, col: usize) -> Option<BoxClick> {
+        if let Some(b) = self
+            .buttons
+            .iter()
+            .find(|b| b.row == row && (b.col..b.col + b.width()).contains(&col))
+        {
+            return Some(BoxClick::Key(b.key));
+        }
+        if row == self.swatch.0 {
+            let at = col.checked_sub(self.swatch.1)?;
+            return match at {
+                _ if at < theme::SPACE_INK_COUNT * SWATCH_W && at % SWATCH_W < SWATCH_W - 1 => {
+                    Some(BoxClick::Pick(Some((at / SWATCH_W) as u8)))
+                }
+                _ if (theme::SPACE_INK_COUNT * SWATCH_W..SWATCHES_W).contains(&at) => {
+                    Some(BoxClick::Pick(None))
+                }
+                _ => None,
+            };
+        }
+        (self.x0 < col && col < self.x1)
+            .then(|| self.conns.iter().find(|(_, rows)| rows.contains(&row)))
+            .flatten()
+            .map(|(i, _)| BoxClick::Row(*i))
+    }
+
+    /// Where the cursor sits: on the stop that has the keyboard.
+    fn cursor(&self, prompt: &crate::run::Prompt) -> (usize, usize) {
+        let ix = self.x0 + 1 + if self.narrow { 1 } else { 2 };
+        match prompt.stop {
+            1 => self.swatch,
+            2 => self
+                .buttons
+                .iter()
+                .find(|b| b.key == crate::run::SKIP_BUTTON)
+                .map_or((self.text_row, ix), |b| (b.row, b.col)),
+            3 => {
+                let at = prompt.conns.as_ref().map_or(0, |p| p.at);
+                self.conns
+                    .iter()
+                    .find(|(i, _)| *i == at)
+                    .map_or((self.text_row, ix), |(_, rows)| (rows.start, ix))
+            }
+            _ => {
+                let iw = self.x1 - self.x0 - 1 - 2 * (ix - self.x0 - 1);
+                let shown = width::width(&field_tail(&prompt.text, iw - 1));
+                (self.text_row, ix + shown)
+            }
+        }
+    }
+
+    fn paint(&self, lines: usize, out: &mut String) {
+        let (rule, title) = spot_inks();
+        paint_boxed(
+            out,
+            lines,
+            (self.x0, self.y0, self.x1 - self.x0 + 1),
+            crate::run::Naming::SpaceSettings(0).asks(),
+            (&rule, &title),
+            &self.rows,
+        );
+    }
+
+    /// Whether the qass watch button is drawn, which is when tab stops on it.
+    fn watch(&self) -> bool {
+        self.buttons
+            .iter()
+            .any(|b| b.key == crate::run::SKIP_BUTTON)
+    }
+}
+
+/// Whether the space settings box is drawn as the sheet with its connections at this size.
+pub(crate) fn prompt_sheet(
+    cols: u16,
+    lines: u16,
+    left: usize,
+    prompt: &crate::run::Prompt,
+) -> bool {
+    Sheet::at(cols, lines, left, prompt).is_some()
+}
+
+/// The key row under the sheet: the keys of the stop that has the keyboard.
+fn sheet_keys(prompt: &crate::run::Prompt) -> KeyContext {
+    let staged_remove = prompt
+        .conns
+        .as_ref()
+        .and_then(|p| p.rows.get(p.at))
+        .is_some_and(|r| r.remove);
+    match prompt.stop {
+        1 => KeyContext::SheetColour,
+        2 => KeyContext::SheetWatch,
+        3 if staged_remove => KeyContext::SheetKeep,
+        3 => KeyContext::SheetList,
+        _ => KeyContext::SheetName,
+    }
 }
 
 /// The zero based row and column of the naming box's button for `key`, for a test to
@@ -2778,9 +3631,17 @@ pub(crate) fn prompt_colours(cols: u16, lines: u16, prompt: &crate::run::Prompt)
 pub(crate) fn prompt_button(
     cols: u16,
     lines: u16,
+    left: usize,
     prompt: &crate::run::Prompt,
     key: u8,
 ) -> Option<(usize, usize)> {
+    if let Some(sheet) = Sheet::at(cols, lines, left, prompt) {
+        return sheet
+            .buttons
+            .iter()
+            .find(|b| b.key == key)
+            .map(|b| (b.row, b.col));
+    }
     PromptBox::at(cols, lines, prompt)?
         .buttons(prompt.what, prompt.skip.map(|s| (s.now, prompt.stop == 2)))
         .into_iter()
@@ -2794,13 +3655,17 @@ pub(crate) fn prompt_button(
 pub(crate) fn prompt_swatch(
     cols: u16,
     lines: u16,
+    left: usize,
     prompt: &crate::run::Prompt,
     pick: Option<u8>,
 ) -> Option<(usize, usize)> {
-    let b = PromptBox::at(cols, lines, prompt)?;
     let at = pick.map_or(theme::SPACE_INK_COUNT * SWATCH_W, |n| {
         usize::from(n) * SWATCH_W
     });
+    if let Some(sheet) = Sheet::at(cols, lines, left, prompt) {
+        return Some((sheet.swatch.0, sheet.swatch.1 + at));
+    }
+    let b = PromptBox::at(cols, lines, prompt)?;
     Some((b.swatch_row()?, b.field_col() + at))
 }
 
@@ -2833,6 +3698,11 @@ fn field_tail(text: &str, room: usize) -> String {
 /// In the middle of the pane rather than in the column, because it is a question about
 /// something that is about to exist and has no row of its own to sit in yet.
 fn paint_prompt(frame: &Frame, prompt: &crate::run::Prompt, out: &mut String) {
+    let left = left_for(frame.cols, frame.collapsed, frame.sidebar_width);
+    if let Some(sheet) = Sheet::at(frame.cols, frame.lines, left, prompt) {
+        sheet.paint(frame.lines as usize, out);
+        return;
+    }
     let Some(b) = PromptBox::at(frame.cols, frame.lines, prompt) else {
         return;
     };
@@ -4781,6 +5651,8 @@ mod tests {
 
     fn spaces() -> Vec<WorkspaceRow> {
         vec![WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -5496,11 +6368,11 @@ mod tests {
                 "{painted:?}"
             );
             assert_eq!(
-                prompt_click(100, 24, &asked, button.row, button.col + 1),
+                prompt_click(100, 24, 0, &asked, button.row, button.col + 1),
                 Some(BoxClick::Key(button.key))
             );
         }
-        assert_eq!(prompt_click(100, 24, &asked, buttons[0].row, 0), None);
+        assert_eq!(prompt_click(100, 24, 0, &asked, buttons[0].row, 0), None);
         // A window too narrow for all of them keeps the answer.
         let narrow = PromptBox::at(24, 24, &asked)
             .expect("fits")
@@ -5522,6 +6394,344 @@ mod tests {
             machine: machine.map(|link| ("devbox".to_string(), link)),
             ..prompt(crate::run::Naming::SpaceSettings(1), "", "devbox:api")
         }
+    }
+
+    /// The three connections the approved drawing shows: GitHub ready, Slack this computer
+    /// could not reach (read and write), Linear whose sign-in expired.
+    fn three_connections() -> Vec<qoop_runtime::control::SpaceConnection> {
+        use qoop_runtime::control::{Health, HealthNote, SpaceConnection};
+        let conn = |id: &str, label: &str, provider: &str, account: &str, write| SpaceConnection {
+            connection: id.into(),
+            label: label.into(),
+            provider: provider.into(),
+            write,
+            account: Some(account.into()),
+            health: None,
+        };
+        vec![
+            conn("c1", "gh", "github", "qoopsy", false),
+            SpaceConnection {
+                health: Some(HealthNote {
+                    state: Health::Unreachable,
+                    since: TEST_NOW as u64,
+                }),
+                ..conn("c2", "work", "slack", "qoop.slack.com", true)
+            },
+            SpaceConnection {
+                health: Some(HealthNote {
+                    state: Health::Expired,
+                    since: TEST_NOW as u64,
+                }),
+                ..conn("c3", "linear", "linear", "qoop", false)
+            },
+        ]
+    }
+
+    /// Space `web`'s settings box holding these connections, the keyboard on the first.
+    fn sheet_of(conns: Vec<qoop_runtime::control::SpaceConnection>) -> crate::run::Prompt {
+        crate::run::Prompt {
+            ink: Some(crate::run::InkPick {
+                was: None,
+                now: None,
+            }),
+            skip: Some(crate::run::SkipPick {
+                was: false,
+                now: false,
+            }),
+            conns: Some(crate::run::ConnPick {
+                rows: conns
+                    .into_iter()
+                    .map(|conn| crate::run::ConnRow {
+                        write: conn.write,
+                        remove: false,
+                        conn,
+                    })
+                    .collect(),
+                at: 0,
+                asked: None,
+                pending: false,
+                kept: true,
+            }),
+            stop: 3,
+            ..prompt(crate::run::Naming::SpaceSettings(1), "", "web")
+        }
+    }
+
+    /// The settings box grows a connections section under name and colour, right of the
+    /// column: each connection's label, provider, account, read or write and its problem in
+    /// words, how to add one, and the buttons; at 80 columns each takes two rows and the long
+    /// unreachable line stays with the wide box, as drawn.
+    #[test]
+    fn the_settings_box_lists_the_spaces_connections() {
+        let asked = sheet_of(three_connections());
+        let wide = strip(&painted_prompt(&asked, 120, 36));
+        for said in [
+            "space settings",
+            "\u{25b8} connections",
+            "\u{25b8} gh",
+            "GitHub",
+            "qoopsy",
+            "[read]",
+            "[write]",
+            "qoop.slack.com",
+            "\u{25cf} unreachable",
+            "could not reach Slack at",
+            "\u{25c6} expired",
+            "sign in again on the phone or at qoop.si/connect",
+            "add a connection on the phone, or in a terminal outside qoop:",
+            "qoop connect use <label> --space web",
+            "^u clear",
+            "qass watches",
+            "esc cancel",
+            "\u{21b5} save",
+            "w\u{2192}read/write",
+            "x\u{2192}remove",
+        ] {
+            assert!(wide.contains(said), "{said:?} not in {wide:?}");
+        }
+        let narrow = strip(&painted_prompt(&asked, 80, 24));
+        for said in [
+            "GitHub, qoopsy",
+            "Slack, qoop.slack.com",
+            "\u{25cf} unreachable",
+            "sign in again on the phone",
+            "add on the phone, or outside qoop:",
+            "qoop connect use <label> --space web",
+            "\u{21b5} save",
+        ] {
+            assert!(narrow.contains(said), "{said:?} not in {narrow:?}");
+        }
+        assert!(!narrow.contains("could not reach"), "{narrow:?}");
+        assert!(!narrow.contains("^u clear"), "{narrow:?}");
+    }
+
+    /// A remove staged on a connection says so in its row and the key row offers to keep it;
+    /// with none yet the box says so and how to connect an account first.
+    #[test]
+    fn the_settings_box_says_a_staged_remove_and_none_yet() {
+        let mut asked = sheet_of(three_connections());
+        if let Some(pick) = asked.conns.as_mut() {
+            pick.at = 1;
+            pick.rows[1].remove = true;
+        }
+        let narrow = strip(&painted_prompt(&asked, 80, 24));
+        assert!(narrow.contains("removes on save, x keeps it"), "{narrow:?}");
+        assert!(narrow.contains("x\u{2192}keep"), "{narrow:?}");
+        let mut empty = sheet_of(Vec::new());
+        empty.stop = 0;
+        let none = strip(&painted_prompt(&empty, 80, 24));
+        for said in [
+            "none yet",
+            "to connect a new account first, run",
+            "qoop connect",
+            "tab\u{2192}next",
+        ] {
+            assert!(none.contains(said), "{said:?} not in {none:?}");
+        }
+        assert!(!none.contains("\u{2191}\u{2193}\u{2192}pick"), "{none:?}");
+    }
+
+    /// A click on a connection's rows picks it, a click on save saves, and the box never
+    /// reaches into the column; a window too small for it gets the plain settings box.
+    #[test]
+    fn a_click_on_the_settings_box_lands_on_what_was_drawn() {
+        let asked = sheet_of(three_connections());
+        for (cols, lines) in [(120u16, 36u16), (80, 24)] {
+            let left = left_for(cols, false, sidebar::WIDTH);
+            let sheet = Sheet::at(cols, lines, left, &asked).expect("it fits");
+            assert!(sheet.x0 >= left, "{cols}: {} < {left}", sheet.x0);
+            assert_eq!(sheet.conns.len(), 3, "{cols}");
+            for (i, rows) in &sheet.conns {
+                for row in rows.clone() {
+                    assert_eq!(
+                        prompt_click(cols, lines, left, &asked, row, sheet.x0 + 4),
+                        Some(BoxClick::Row(*i))
+                    );
+                }
+            }
+            let (row, col) = prompt_button(cols, lines, left, &asked, b'\r').expect("save");
+            assert_eq!(
+                prompt_click(cols, lines, left, &asked, row, col + 1),
+                Some(BoxClick::Key(b'\r'))
+            );
+        }
+        assert!(!prompt_sheet(
+            60,
+            16,
+            left_for(60, false, sidebar::WIDTH),
+            &asked
+        ));
+    }
+
+    /// Nothing is cut: a twelve letter label on the narrowest box puts the status, or the
+    /// staged remove, on a row of its own, and every word of each row is on screen.
+    #[test]
+    fn a_long_label_on_a_narrow_box_cuts_nothing() {
+        let mut conns = three_connections();
+        conns[1].label = "slackworkhq1".into();
+        let mut asked = sheet_of(conns);
+        let wanted = [
+            "slackworkhq1",
+            "Slack, qoop.slack.com",
+            "\u{25cf} unreachable",
+            "[write]",
+            // The expired note wraps on a narrow box; its first words and its end both show.
+            "sign in again",
+            "qoop.si/connect",
+            "qoop connect use <label> --space web",
+        ];
+        for (cols, lines, collapsed) in [(80u16, 30u16, false), (70, 30, true)] {
+            let left = left_for(cols, collapsed, sidebar::WIDTH);
+            assert!(Sheet::at(cols, lines, left, &asked).is_some(), "{cols}");
+            let text = strip(&painted_sheet(&asked, cols, lines, collapsed));
+            for said in wanted {
+                assert!(text.contains(said), "{cols}: {said:?} not in {text:?}");
+            }
+        }
+        if let Some(pick) = asked.conns.as_mut() {
+            pick.at = 1;
+            pick.rows[1].remove = true;
+        }
+        let text = strip(&painted_sheet(&asked, 80, 30, false));
+        assert!(text.contains("removes on save,"), "{text:?}");
+        assert!(text.contains("x keeps it"), "{text:?}");
+    }
+
+    /// A machine whose qoop predates connections says so in place of the list and the way to
+    /// add one.
+    #[test]
+    fn a_machine_without_connections_says_to_update_it() {
+        let mut asked = sheet_of(Vec::new());
+        if let Some(pick) = asked.conns.as_mut() {
+            pick.kept = false;
+        }
+        asked.machine = Some(("devbox".to_string(), qoop_runtime::control::LinkState::Up));
+        let text = strip(&painted_prompt(&asked, 120, 36));
+        assert!(text.contains("update qoop on that computer"), "{text:?}");
+        assert!(!text.contains("none yet"), "{text:?}");
+        assert!(!text.contains("qoop connect use"), "{text:?}");
+    }
+
+    /// A remote space's box names its machine where the problem was seen and where to run the
+    /// add command; a name with spaces is quoted in that command.
+    #[test]
+    fn a_remote_spaces_box_names_its_machine_and_quotes_the_space() {
+        let mut asked = sheet_of(three_connections());
+        asked.was = "devbox:my web".to_string();
+        asked.machine = Some(("devbox".to_string(), qoop_runtime::control::LinkState::Up));
+        let text = strip(&painted_prompt(&asked, 120, 36));
+        for said in [
+            "devbox could not reach Slack at",
+            "in a terminal on devbox, outside qoop:",
+            "qoop connect use <label> --space 'my web'",
+        ] {
+            assert!(text.contains(said), "{said:?} not in {text:?}");
+        }
+        assert!(!text.contains("the Mac could not"), "{text:?}");
+        // A local space keeps its words and its plain name.
+        let mut local = sheet_of(three_connections());
+        local.was = "my web".to_string();
+        let text = strip(&painted_prompt(&local, 120, 36));
+        assert!(text.contains("--space 'my web'"), "{text:?}");
+        assert!(!text.contains("in a terminal on"), "{text:?}");
+        // A local name with a colon is a name, not a machine and a space.
+        local.was = "client:acme".to_string();
+        let text = strip(&painted_prompt(&local, 120, 36));
+        assert!(text.contains("client:acme"), "{text:?}");
+        assert!(text.contains("--space client:acme"), "{text:?}");
+    }
+
+    /// A space name wider than the field is wrapped under its rule, never cut, and carries no
+    /// machine prefix.
+    #[test]
+    fn a_long_space_name_wraps_in_the_settings_box() {
+        let mut asked = sheet_of(three_connections());
+        let long = "alpha bravo charlie delta echo foxtrot golf hotel india juliet";
+        asked.was = format!("recep-macbook-pro:{long}");
+        asked.machine = Some((
+            "recep-macbook-pro".to_string(),
+            qoop_runtime::control::LinkState::Up,
+        ));
+        for (cols, collapsed) in [(80u16, false), (70, true)] {
+            let text = strip(&painted_sheet(&asked, cols, 30, collapsed));
+            assert!(!text.contains("recep-macbook-pro:"), "{cols}: {text:?}");
+            for word in ["alpha", "foxtrot", "juliet"] {
+                assert!(text.contains(word), "{cols}: {word:?} not in {text:?}");
+            }
+        }
+    }
+
+    /// The prompt painted with the column folded or not.
+    fn painted_sheet(
+        prompt: &crate::run::Prompt,
+        cols: u16,
+        lines: u16,
+        collapsed: bool,
+    ) -> String {
+        let rows = [row(1, "zsh", "idle")];
+        paint(&Frame {
+            armed: None,
+            drawer: None,
+            rows: &rows,
+            spaces: &spaces(),
+            panes: std::collections::BTreeMap::new(),
+            space: Some(1),
+            focused: 1,
+            snapshot: None,
+            cols,
+            lines,
+            message: None,
+            hint: None,
+            palette: None,
+            prompt: Some(prompt),
+            menu: None,
+            collapsed,
+            reading: None,
+            selection: None,
+            scroll: 0,
+            tick: 0,
+            now_unix: TEST_NOW,
+            sidebar_width: sidebar::WIDTH,
+            view: sidebar::View::Tree,
+            seen: &sidebar::Seen::new(),
+            unseen: &sidebar::Unseen::new(),
+            anchor: 0,
+            rows_back: 0,
+            tiles: Vec::new(),
+            behind: &crate::run::Behind {
+                terminal: 0,
+                from: 0,
+                lines: Vec::new(),
+                total: 0,
+            },
+            image_notice: None,
+            toast: None,
+            chrome: Default::default(),
+        })
+    }
+
+    /// More connections than rows: the ones around the picked one, with how many are above
+    /// and below said in words, and none cut.
+    #[test]
+    fn a_long_list_of_connections_scrolls_with_the_pick() {
+        let many: Vec<_> = (0..12)
+            .map(|n| qoop_runtime::control::SpaceConnection {
+                connection: format!("c{n}"),
+                label: format!("gh{n}"),
+                provider: "github".into(),
+                write: false,
+                account: Some("qoopsy".into()),
+                health: None,
+            })
+            .collect();
+        let mut asked = sheet_of(many);
+        if let Some(pick) = asked.conns.as_mut() {
+            pick.at = 11;
+        }
+        let narrow = strip(&painted_prompt(&asked, 80, 24));
+        assert!(narrow.contains("\u{25b8} gh11"), "{narrow:?}");
+        assert!(narrow.contains("more"), "{narrow:?}");
+        assert!(!narrow.contains("gh0 "), "{narrow:?}");
     }
 
     /// The settings box shows the name, the six swatches with the pick in brackets, and on
@@ -5550,11 +6760,11 @@ mod tests {
         assert!(!here.contains("computer  "), "{here:?}");
         // The buttons move down past the extra rows, and a click finds them there.
         let asked = settings(None, Some(LinkState::Down));
-        let (row, col) = prompt_button(100, 24, &asked, b'\r').expect("a save button");
+        let (row, col) = prompt_button(100, 24, 0, &asked, b'\r').expect("a save button");
         let b = PromptBox::at(100, 24, &asked).expect("fits");
         assert_eq!(row, b.top + BOX_FIRST_ROW + 6 + 4);
         assert_eq!(
-            prompt_click(100, 24, &asked, row, col + 1),
+            prompt_click(100, 24, 0, &asked, row, col + 1),
             Some(BoxClick::Key(b'\r'))
         );
     }
@@ -5565,16 +6775,16 @@ mod tests {
     fn a_swatch_click_picks_its_colour() {
         let asked = settings(Some(0), None);
         for pick in [Some(0), Some(3), Some(5), None] {
-            let (row, col) = prompt_swatch(100, 24, &asked, pick).expect("swatches shown");
+            let (row, col) = prompt_swatch(100, 24, 0, &asked, pick).expect("swatches shown");
             for c in col..col + 3 {
                 assert_eq!(
-                    prompt_click(100, 24, &asked, row, c),
+                    prompt_click(100, 24, 0, &asked, row, c),
                     Some(BoxClick::Pick(pick))
                 );
             }
         }
-        let (row, col) = prompt_swatch(100, 24, &asked, Some(1)).expect("shown");
-        assert_eq!(prompt_click(100, 24, &asked, row, col + 3), None);
+        let (row, col) = prompt_swatch(100, 24, 0, &asked, Some(1)).expect("shown");
+        assert_eq!(prompt_click(100, 24, 0, &asked, row, col + 3), None);
     }
 
     /// Too narrow or too short for the row of colours, the box is the plain rename: no
@@ -5582,10 +6792,10 @@ mod tests {
     #[test]
     fn a_cramped_settings_box_is_the_plain_rename() {
         let asked = settings(Some(1), None);
-        assert!(prompt_colours(100, 24, &asked));
+        assert!(prompt_colours(100, 24, 0, &asked));
         for (cols, lines) in [(35, 24), (100, (TABS + STATUS + PROMPT_ROOMY + 2) as u16)] {
-            assert!(!prompt_colours(cols, lines, &asked), "{cols}x{lines}");
-            assert_eq!(prompt_swatch(cols, lines, &asked, Some(1)), None);
+            assert!(!prompt_colours(cols, lines, 0, &asked), "{cols}x{lines}");
+            assert_eq!(prompt_swatch(cols, lines, 0, &asked, Some(1)), None);
             let painted = painted_prompt(&asked, cols, lines);
             assert!(painted.contains("rename this space"), "{painted:?}");
             assert!(!painted.contains("colour"), "{painted:?}");
@@ -7709,6 +8919,8 @@ mod tests {
     #[test]
     fn an_accented_row_is_still_exactly_the_column_wide() {
         let wide = vec![WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,
@@ -8133,6 +9345,8 @@ mod tests {
         };
         let space = |name: &str| {
             vec![WorkspaceRow {
+                connections: Vec::new(),
+                keeps_connections: false,
                 dir: None,
                 keep_awake: false,
                 qass_skip: false,
@@ -8569,6 +9783,8 @@ mod tests {
     #[test]
     fn a_tree_fits_nine_agents_without_scrolling() {
         let spaces = vec![WorkspaceRow {
+            connections: Vec::new(),
+            keeps_connections: false,
             dir: None,
             keep_awake: false,
             qass_skip: false,

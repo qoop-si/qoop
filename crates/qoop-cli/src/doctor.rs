@@ -422,6 +422,11 @@ per thing that does not hold, and nothing when all hold. It never acts.
   I4  a task waits on you (waiting-human, claimed done or not; its tab at rest, asleep or
       gone) and has no question card
   I6  a live card has nobody to take its answer: its tab closed, or no tab and no qass
+  T1  an agent on this machine has no qoop MCP entry, so its space's connections never reach
+      it (an agent whose hooks you removed is left out); read with this shell's environment,
+      while the daemon adds the entry with the one it started with
+  T2  OpenCode runs as a shared service, whose sessions get no qoop tools: run it in a qoop
+      tab as `opencode --standalone`
 
   --json        the findings as JSON: [{\"id\", \"line\"}], skipped checks under \"skipped\"
   --new <file>  only findings not in the file (and the exit code counts only those); the
@@ -432,7 +437,56 @@ Limits: live cards only; this Mac only; items closed in the last day (the board'
 lane); a question on an agent's screen it has not ended its turn with is not seen.
 ";
 
-pub fn run(args: &[String]) -> std::io::Result<()> {
+/// T1, T2: the `qoop` MCP entry, which gives a space's agents its connections. T1 an agent on
+/// this machine without it (or whose configuration could not be read); T2 OpenCode running as
+/// a shared service, whose sessions belong to no one space and so get no qoop tools. An agent
+/// whose hooks were removed on purpose has none on purpose.
+fn tools(states: &[(&str, crate::mcp_entry::State)], shared: bool) -> Vec<Finding> {
+    use crate::mcp_entry::State;
+    let mut found: Vec<Finding> = states
+        .iter()
+        .filter_map(|(agent, state)| {
+            // Read with this shell's environment; the daemon adds the entry with its own, so a
+            // `CODEX_HOME` exported here and not where the daemon started is one it never saw.
+            let line = match state {
+                State::Missing => format!(
+                    "T1 {agent} has no qoop tools; add them: qoop hooks install {agent} (the daemon \
+                     adds them with the environment it started with, not this shell's)"
+                ),
+                State::Taken => format!(
+                    "T1 {agent} has a `qoop` MCP server of its own, so qoop's cannot be added; \
+                     rename that one, then: qoop hooks install {agent}"
+                ),
+                State::Unreadable(e) => format!(
+                    "T1 {agent} may have no qoop tools: {e}; fix that file, or add the `qoop` \
+                     MCP server (`qoop mcp`) by hand"
+                ),
+                State::Present | State::Off | State::NotHere => return None,
+            };
+            Some(Finding {
+                id: format!("T1:{agent}"),
+                line,
+            })
+        })
+        .collect();
+    let opencode = states
+        .iter()
+        .any(|(agent, state)| *agent == "opencode" && *state != State::Off);
+    if shared && opencode {
+        found.push(Finding {
+            id: "T2:opencode".into(),
+            line: "T2 opencode runs as a shared service (`opencode serve --service`): its \
+                   sessions belong to no one space and get no qoop tools; run it in a qoop tab as \
+                   `opencode --standalone`"
+                .into(),
+        });
+    }
+    found
+}
+
+/// `phone`: whether this binary has the phone part, without which no agent gets qoop tools and
+/// none is checked for them.
+pub fn run(args: &[String], phone: bool) -> std::io::Result<()> {
     let rest = &args[args.len().min(2)..];
     if rest.iter().any(|a| a == "--help" || a == "-h") {
         print!("{HELP}");
@@ -461,7 +515,16 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
             }
         }
     }
-    let (found, skipped) = check(&read());
+    let (mut found, skipped) = check(&read());
+    if phone && let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        let path = std::env::var("PATH").unwrap_or_default();
+        let env = crate::mcp_entry::Env::here(&home, &path, &crate::hooks::agent_dirs(&home), None);
+        let states = crate::mcp_entry::states(&qoop_runtime::paths::config_dir(), &env);
+        found.extend(tools(
+            &states,
+            qoop_runtime::mcp_scope::shared_service_runs(),
+        ));
+    }
     let (found, keep_ids) = match new {
         Some(file) => {
             let (new, ids) = only_new(found, std::path::Path::new(file), !skipped.is_empty())?;
@@ -505,6 +568,32 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
 mod tests {
     use super::*;
     use qoop_runtime::control::{AskCard, ItemAgentInfo, Live, StatusInput, Tab, TaskRef, status};
+
+    #[test]
+    fn an_agent_without_qoop_tools_is_said_unless_it_was_removed_on_purpose() {
+        use crate::mcp_entry::State;
+        let states = [
+            ("claude", State::Present),
+            ("codex", State::Missing),
+            ("gemini", State::Off),
+            ("opencode", State::NotHere),
+        ];
+        let ids = |found: Vec<Finding>| found.into_iter().map(|f| f.id).collect::<Vec<_>>();
+        assert_eq!(ids(tools(&states, false)), ["T1:codex"]);
+        assert_eq!(ids(tools(&states, true)), ["T1:codex", "T2:opencode"]);
+        let line = &tools(&states, false)[0].line;
+        assert!(line.contains("qoop hooks install codex"), "{line}");
+        let unreadable = [("gemini", State::Unreadable("not valid JSON".into()))];
+        let line = &tools(&unreadable, false)[0].line;
+        assert!(
+            line.contains("by hand") && !line.contains("hooks install"),
+            "{line}"
+        );
+        let taken = [("claude", State::Taken)];
+        assert!(tools(&taken, false)[0].line.contains("of its own"));
+        let off = [("opencode", State::Off)];
+        assert!(tools(&off, true).is_empty(), "off on purpose");
+    }
 
     fn row(terminal: u32, workspace: i64, task: Option<(i64, &str, bool)>) -> AgentRow {
         let mut r: AgentRow = serde_json::from_value(serde_json::json!({

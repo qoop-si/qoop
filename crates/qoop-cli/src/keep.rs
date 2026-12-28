@@ -21,6 +21,9 @@ pub struct Keeper {
     exe: PathBuf,
     /// The binary this daemon runs, as it was when the daemon started.
     born: (u64, u64),
+    /// Whether that binary has the phone part, the one that answers `qoop mcp`: only then is
+    /// the `qoop` MCP entry put in the agents.
+    phone: bool,
 }
 
 impl Keeper {
@@ -31,7 +34,7 @@ impl Keeper {
     /// that reads another directory than its person's shell would set up a second hook).
     /// `born` is the binary's identity read at the very start of the daemon, before anything
     /// could replace it.
-    pub fn for_this(exe: &Path, born: Option<(u64, u64)>) -> Option<Self> {
+    pub fn for_this(exe: &Path, born: Option<(u64, u64)>, phone: bool) -> Option<Self> {
         let home = PathBuf::from(std::env::var_os("HOME")?);
         let config = qoop_runtime::paths::config_dir();
         let sandboxed = std::env::var_os(qoop_runtime::legacy::SANDBOX_ENV).is_some();
@@ -41,6 +44,7 @@ impl Keeper {
             config,
             exe: exe.to_path_buf(),
             born,
+            phone,
         })
     }
 
@@ -48,16 +52,20 @@ impl Keeper {
     /// new binary's install and its daemon do this, and an old daemon would write old bytes.
     pub async fn run(self) {
         let mut said = BTreeMap::new();
+        // Shared with each look's blocking task, so a failed add is left for an hour.
+        let failed = std::sync::Arc::new(std::sync::Mutex::new(crate::mcp_entry::Failed::new()));
         let mut tick = tokio::time::interval(EVERY);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tick.tick().await;
-            let (home, config, exe, born) = (
+            let (home, config, exe, born, phone) = (
                 self.home.clone(),
                 self.config.clone(),
                 self.exe.clone(),
                 self.born,
+                self.phone,
             );
+            let failed = failed.clone();
             let looked = tokio::task::spawn_blocking(move || {
                 // Under the lock every install and uninstall holds, and with the binary
                 // checked again inside it: an update that swapped it while this waited has
@@ -67,12 +75,14 @@ impl Keeper {
                     return Ok(None);
                 }
                 let path = std::env::var("PATH").unwrap_or_default();
-                Ok(Some(look(
-                    &home,
-                    &config,
-                    &path,
-                    &crate::hooks::agent_dirs(&home),
-                )))
+                let dirs = crate::hooks::agent_dirs(&home);
+                let env =
+                    phone.then(|| crate::mcp_entry::Env::here(&home, &path, &dirs, Some(&exe)));
+                let mut failed = failed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let entries = env.as_ref().map(|env| (env, &mut *failed));
+                Ok(Some(look(&home, &config, &path, &dirs, entries)))
             })
             .await;
             let done = match looked {
@@ -103,15 +113,27 @@ pub fn identity(exe: &Path) -> Option<(u64, u64)> {
 /// What a look did: each hook or skill it tried, for which agent, and whether it wrote.
 type Done = Vec<(&'static str, &'static str, std::io::Result<bool>)>;
 
-/// One look: every agent on this machine whose hook or skill is missing, set up.
-fn look(home: &Path, config: &Path, path: &str, dirs: &[PathBuf]) -> Done {
+/// One look: every agent on this machine whose hook or skill is missing, set up, and with
+/// `entries` (a binary with the phone part) its `qoop` MCP entry too.
+fn look(
+    home: &Path,
+    config: &Path,
+    path: &str,
+    dirs: &[PathBuf],
+    entries: Option<(&crate::mcp_entry::Env, &mut crate::mcp_entry::Failed)>,
+) -> Done {
     let hooks = crate::hooks::keep(home, config, path, dirs)
         .into_iter()
         .map(|(agent, done)| ("hook", agent, done));
     let skills = crate::skills::keep(home, config, path, dirs)
         .into_iter()
         .map(|(agent, done)| ("skill", agent, done));
-    hooks.chain(skills).collect()
+    let tools = entries
+        .map(|(env, failed)| crate::mcp_entry::keep(config, env, failed))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(agent, done)| ("MCP entry", agent, done));
+    hooks.chain(skills).chain(tools).collect()
 }
 
 /// What a look is worth saying: each setup once, each failure once until it changes or clears,
@@ -185,6 +207,50 @@ mod tests {
         );
     }
 
+    /// With the phone part, the look also puts the `qoop` MCP entry in an agent that arrived;
+    /// without it, never.
+    #[test]
+    fn a_look_with_the_phone_part_adds_the_tools_entry() {
+        let home = tempfile::tempdir().expect("home");
+        let home = home.path();
+        let config = home.join(".config/qoop");
+        let bin = home.join(".local/bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        qoop_testkit::write_program(&bin.join("gemini"), "#!/bin/sh\n");
+        let dirs = std::slice::from_ref(&bin);
+        let env = crate::mcp_entry::Env {
+            home: home.to_path_buf(),
+            path: String::new(),
+            dirs: dirs.to_vec(),
+            codex_home: home.join(".codex"),
+            claude_dir: None,
+            xdg_config: home.join(".config"),
+            qoop: "qoop".into(),
+        };
+        let settings = home.join(".gemini/settings.json");
+        let without = look(home, &config, "", dirs, None);
+        assert!(without.iter().all(|(what, _, _)| *what != "MCP entry"));
+        assert!(
+            crate::hooks::read(&settings)
+                .expect("settings")
+                .get("mcpServers")
+                .is_none(),
+            "no entry from a binary without the phone part"
+        );
+        let mut failed = crate::mcp_entry::Failed::new();
+        let with = look(home, &config, "", dirs, Some((&env, &mut failed)));
+        assert!(
+            with.iter().any(|(what, agent, done)| *what == "MCP entry"
+                && *agent == "gemini"
+                && matches!(done, Ok(true))),
+            "{with:?}"
+        );
+        assert_eq!(
+            crate::hooks::read(&settings).expect("settings")["mcpServers"]["qoop"]["command"],
+            "qoop"
+        );
+    }
+
     /// The whole look on a home that just got Claude and Gemini in `~/.local/bin`: both are set
     /// up, a second look writes nothing, and an agent removed on purpose stays removed.
     #[test]
@@ -200,7 +266,7 @@ mod tests {
         crate::hooks::set_off(&config, "skills", &["claude"], true).expect("off");
 
         // Only this home's own folder, so nothing on the machine running the test counts.
-        let look = || look(home, &config, "", std::slice::from_ref(&bin));
+        let look = || look(home, &config, "", std::slice::from_ref(&bin), None);
         let first = look();
         let set: Vec<_> = first
             .iter()

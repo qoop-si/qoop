@@ -193,6 +193,31 @@ impl StoreHandle {
         self.run(move |s| s.set_space_dir(id, &dir)).await
     }
 
+    pub async fn space_connections(
+        &self,
+        workspace: i64,
+    ) -> Result<Vec<qoop_store::SpaceConnection>, HandleError> {
+        self.run(move |s| s.space_connections(workspace)).await
+    }
+
+    pub async fn set_space_connection(
+        &self,
+        workspace: i64,
+        connection: qoop_store::SpaceConnection,
+    ) -> Result<bool, HandleError> {
+        self.run(move |s| s.set_space_connection(workspace, &connection))
+            .await
+    }
+
+    pub async fn drop_space_connection(
+        &self,
+        workspace: i64,
+        connection: String,
+    ) -> Result<bool, HandleError> {
+        self.run(move |s| s.drop_space_connection(workspace, &connection))
+            .await
+    }
+
     pub async fn set_keep_awake(
         &self,
         workspace: i64,
