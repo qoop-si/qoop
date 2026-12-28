@@ -83,5 +83,8 @@ qoop skills install
 
 teaches each agent what qoop is for, as a skill placed beside the agent's own skills: how to
 look at another terminal before writing to it, how to prompt another agent and wait for it,
-how to start work in a new terminal or git worktree. `qoop skills status` and
+how to start work in a new terminal or git worktree. A second skill, `qoop-move`, moves a
+project with its agents to another computer or user: the agent asks what it must know, moves the
+repositories, unfinished work, rules and conversations, checks them there and leaves the old copy
+as it was. `qoop skills status` and
 `qoop skills uninstall` work like the hook commands.

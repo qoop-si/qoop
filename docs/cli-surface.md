@@ -104,7 +104,7 @@ a claim nobody has to keep.
 | `qoop hooks install [agent...]` | write an agent's hook and register it in that agent's own configuration, beside whatever is already there | no |
 | `qoop hooks uninstall [agent...]` | take out exactly what was installed | no |
 | `qoop skills status` | which agents' skills are installed, and whether they are current | no |
-| `qoop skills install [agent...]` | teach an agent what qoop is for, beside whatever skills it already has; with no agent named, only the ones on this machine | no |
+| `qoop skills install [agent...]` | teach an agent what qoop is for (`qoop`) and how to move a project with its agents elsewhere (`qoop-move`), beside whatever skills it already has; with no agent named, only the ones on this machine | no |
 | `qoop skills uninstall [agent...]` | take out exactly what was installed | no |
 | `qoop avatar` | show the picked avatar, or pick one when on a terminal | no |
 | `qoop avatar pick` | choose a terminal pet from a batch: a number keeps one, `r` deals again | no |

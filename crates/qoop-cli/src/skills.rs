@@ -1,4 +1,4 @@
-//! Installing the skill that teaches an agent how to use qoop.
+//! Installing the skills an agent gets from qoop: how to use it, and how to move a project.
 //!
 //! The hook tells the daemon what the agent is doing; the skill tells the
 //! agent what qoop is for. Same three rules as the hooks installer:
@@ -6,7 +6,7 @@
 //! * Added beside what is already there, never instead of it. A skill
 //!   directory holding a person's own skills keeps all of them.
 //! * Installing twice changes nothing the second time.
-//! * Uninstalling removes exactly what was added: the one file, and the
+//! * Uninstalling removes exactly what was added: the files, and each
 //!   directory only when it is left empty.
 //!
 //! Cursor is absent on purpose, like a half-understood hook format: no
@@ -22,6 +22,40 @@ const BODY: &str = include_str!("../../../skills/qoop/SKILL.md");
 
 /// The file name every agent reads.
 const FILE: &str = "SKILL.md";
+
+/// Name, body, and whether it is a program.
+type SkillFile = (&'static str, &'static str, bool);
+
+/// Every skill an agent gets, each a folder beside the others, its files one skill: installed,
+/// judged current and removed together.
+const SKILLS: [(&str, &[SkillFile]); 2] = [
+    ("qoop", &[(FILE, BODY, false)]),
+    (
+        "qoop-move",
+        &[
+            (
+                FILE,
+                include_str!("../../../skills/qoop-move/SKILL.md"),
+                false,
+            ),
+            (
+                "inventory.sh",
+                include_str!("../../../skills/qoop-move/inventory.sh"),
+                true,
+            ),
+            (
+                "work.sh",
+                include_str!("../../../skills/qoop-move/work.sh"),
+                true,
+            ),
+            (
+                "send.sh",
+                include_str!("../../../skills/qoop-move/send.sh"),
+                true,
+            ),
+        ],
+    ),
+];
 
 /// qass, the assistant over every other agent, lives in one folder of its own (`qoop paths
 /// qass-data`): qoop always starts it there, on whichever agent `[qass] agent` names, and that
@@ -98,8 +132,8 @@ impl QassDirs {
     }
 }
 
-/// Name, body, and whether it is a program.
-const QASS: &[(&str, &str, bool)] = &[
+/// qass's files.
+const QASS: &[SkillFile] = &[
     (
         "SKILL.md",
         include_str!("../../../skills/qass/SKILL.md"),
@@ -191,7 +225,8 @@ const QASS_GONE: [&str; 5] = [
 struct Target {
     /// What a person calls the agent, and what they type to install it.
     agent: &'static str,
-    /// That agent's skills directory for qoop, under the person's home.
+    /// That agent's skills directory for qoop, under the person's home. The other skills
+    /// sit beside it.
     dir: &'static str,
     /// True while no evidence shows the agent reads this directory.
     /// Experimental targets never install by default and are never
@@ -309,21 +344,40 @@ fn wanted(args: &[String]) -> std::io::Result<Vec<Target>> {
     Ok(out)
 }
 
-fn path_of(home: &Path, target: &Target) -> PathBuf {
-    home.join(target.dir).join(FILE)
+/// The folder of one skill for this agent, under its home.
+fn skill_dir(target: &Target, skill: &str) -> PathBuf {
+    Path::new(target.dir).with_file_name(skill)
 }
 
-/// Whether this agent's skill file carries this build's body.
+/// Every file of every skill for this agent: where it goes, its body, whether it is a program.
+fn files<'a>(
+    home: &'a Path,
+    target: &'a Target,
+) -> impl Iterator<Item = (PathBuf, &'static str, bool)> + 'a {
+    SKILLS.iter().flat_map(move |(skill, files)| {
+        let dir = home.join(skill_dir(target, skill));
+        files
+            .iter()
+            .map(move |(name, body, program)| (dir.join(name), *body, *program))
+    })
+}
+
+/// Whether `path` holds `body`, and can be run where it is a program.
+fn holds(path: &Path, body: &str, program: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::read_to_string(path).is_ok_and(|on_disk| on_disk == body)
+        && (!program || std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o100 != 0))
+}
+
+/// Whether this agent's skills are all there as this build ships them.
 fn current(home: &Path, target: &Target) -> bool {
-    std::fs::read_to_string(path_of(home, target))
-        .map(|on_disk| on_disk == BODY)
-        .unwrap_or(false)
+    files(home, target).all(|(path, body, program)| holds(&path, body, program))
 }
 
-/// Write the skill of every proven agent on this machine that has none, for the daemon's own
-/// look. Each agent it tried, with whether it wrote. A skill that is there but older is left to
-/// `qoop skills install` and the update, as the hooks are; qass is laid out by those and before
-/// qass starts, never here.
+/// Write the skills of every proven agent on this machine that lacks a file of them, for the
+/// daemon's own look. Each agent it tried, with whether it wrote. A file that is there, older or
+/// edited, is left to `qoop skills install` and the update, as the hooks are; qass is laid out by
+/// those and before qass starts, never here.
 pub(crate) fn keep(
     home: &Path,
     config: &Path,
@@ -334,20 +388,17 @@ pub(crate) fn keep(
         .into_iter()
         .filter(|t| !t.experimental)
         .filter(|t| crate::hooks::present_with(t.agent, home, path, dirs))
-        .filter(|t| !path_of(home, t).exists())
+        .filter(|t| files(home, t).any(|(path, _, _)| !path.exists()))
         // Read last, right before the write, so an uninstall racing this look wins.
         .filter(|t| !crate::hooks::is_off(config, "skills", t.agent))
-        .map(|t| (t.agent, install_into(home, &t)))
+        .map(|t| (t.agent, add_missing(home, &t)))
         .collect()
 }
 
 /// What `status` reports for one agent, pure so the experimental mark is testable.
 fn status_of(home: &Path, target: &Target) -> &'static str {
-    match (
-        path_of(home, target).exists(),
-        current(home, target),
-        target.experimental,
-    ) {
+    let there = files(home, target).any(|(path, _, _)| path.ends_with(FILE) && path.exists());
+    match (there, current(home, target), target.experimental) {
         (_, _, true) => "experimental, unverified: install explicitly to try it",
         (false, _, _) => "not installed",
         (true, false, _) => "installed, and older than this build: run install again",
@@ -368,16 +419,21 @@ fn remove_old_skill(home: &Path, target: &Target) -> bool {
     gone
 }
 
-/// Write one agent's skill, answering whether anything changed.
+/// Write one agent's skills, answering whether anything changed. An edited file goes back to
+/// this build's.
 fn install_into(home: &Path, target: &Target) -> std::io::Result<bool> {
-    let path = path_of(home, target);
     let mut changed = false;
-    if !current(home, target) {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(&path, BODY)?;
-        changed = true;
+    for (path, body, program) in files(home, target) {
+        changed |= write_changed(&path, body, program)?;
+    }
+    Ok(remove_old_skill(home, target) | changed)
+}
+
+/// Write only the files this agent does not have.
+fn add_missing(home: &Path, target: &Target) -> std::io::Result<bool> {
+    let mut changed = false;
+    for (path, body, program) in files(home, target).filter(|(path, _, _)| !path.exists()) {
+        changed |= write_changed(&path, body, program)?;
     }
     Ok(remove_old_skill(home, target) | changed)
 }
@@ -385,7 +441,7 @@ fn install_into(home: &Path, target: &Target) -> std::io::Result<bool> {
 /// Write a file unless it already holds `body`, answering whether it wrote.
 fn write_changed(path: &Path, body: &str, program: bool) -> std::io::Result<bool> {
     use std::os::unix::fs::PermissionsExt;
-    if std::fs::read_to_string(path).is_ok_and(|on_disk| on_disk == body) {
+    if holds(path, body, program) {
         return Ok(false);
     }
     if let Some(parent) = path.parent() {
@@ -623,35 +679,40 @@ fn remove_qass(dirs: &QassDirs) -> std::io::Result<bool> {
 }
 
 fn qass_current(dirs: &QassDirs) -> bool {
-    let holds = |path: PathBuf, body: &str| std::fs::read_to_string(path).is_ok_and(|b| b == body);
     dirs.skill_dirs().all(|dir| {
         QASS.iter()
-            .all(|(name, body, _)| holds(dir.join(name), &dirs.render(body)))
-    }) && holds(dirs.folder_settings(), &dirs.folder_body())
+            .all(|(name, body, program)| holds(&dir.join(name), &dirs.render(body), *program))
+    }) && holds(&dirs.folder_settings(), &dirs.folder_body(), false)
         && dirs.data.join("AGENTS.md").exists()
         && LEARN
             .iter()
-            .all(|(name, body)| holds(dirs.learn().join(name), &dirs.render(body)))
+            .all(|(name, body)| holds(&dirs.learn().join(name), &dirs.render(body), false))
 }
 
-/// Remove one agent's skill, answering whether anything changed.
+/// Remove one agent's skills, answering whether anything changed.
 ///
-/// The directory goes only when left empty; a directory holding somebody
-/// else's files stays.
+/// A directory goes only when left empty; one holding somebody else's files stays.
 fn remove_from(home: &Path, target: &Target) -> std::io::Result<bool> {
-    let path = path_of(home, target);
-    let old = remove_old_skill(home, target);
-    match std::fs::remove_file(&path) {
-        Ok(()) => {
-            if let Some(parent) = path.parent()
-                && std::fs::read_dir(parent).is_ok_and(|mut e| e.next().is_none())
-            {
+    let mut removed = remove_old_skill(home, target);
+    for (path, _, _) in files(home, target) {
+        if std::fs::remove_file(&path).is_ok() {
+            removed = true;
+            if let Some(parent) = path.parent() {
+                // Fails, as it should, while anything is left in it.
                 let _ = std::fs::remove_dir(parent);
             }
-            Ok(true)
         }
-        Err(_) => Ok(old),
     }
+    Ok(removed)
+}
+
+/// The folders an agent's skills are in, as an install or uninstall names them.
+fn folders(target: &Target) -> String {
+    let all: Vec<String> = SKILLS
+        .iter()
+        .map(|(skill, _)| skill_dir(target, skill).display().to_string())
+        .collect();
+    all.join(" and ")
 }
 
 fn status() -> std::io::Result<()> {
@@ -680,7 +741,7 @@ fn status() -> std::io::Result<()> {
         dirs.data.display()
     );
     println!(
-        "\n  qoop skills install [agent...]    add the skill, beside whatever is already there"
+        "\n  qoop skills install [agent...]    add the skills, beside whatever is already there"
     );
     println!("  qoop skills uninstall [agent...]  remove exactly what was added");
     Ok(())
@@ -733,7 +794,7 @@ fn install(args: &[String]) -> std::io::Result<()> {
                 target.agent
             );
         } else {
-            println!("  {:<10} installed into {}", target.agent, target.dir);
+            println!("  {:<10} installed into {}", target.agent, folders(&target));
         }
     }
     Ok(())
@@ -762,14 +823,16 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
     let names: Vec<&str> = wanted
         .iter()
         .filter(|t| {
-            !args.is_empty() || crate::hooks::agent_present(t.agent) || path_of(&home, t).exists()
+            !args.is_empty()
+                || crate::hooks::agent_present(t.agent)
+                || files(&home, t).any(|(path, _, _)| path.exists())
         })
         .map(|t| t.agent)
         .collect();
     crate::hooks::set_off(&config, "skills", &names, true)?;
     for target in wanted {
         match remove_from(&home, &target)? {
-            true => println!("  {:<10} removed from {}", target.agent, target.dir),
+            true => println!("  {:<10} removed from {}", target.agent, folders(&target)),
             false => println!("  {:<10} was not there", target.agent),
         }
     }
@@ -779,6 +842,10 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn path_of(home: &Path, target: &Target) -> PathBuf {
+        home.join(target.dir).join(FILE)
+    }
 
     fn home_dir() -> tempfile::TempDir {
         tempfile::tempdir().expect("a directory")
@@ -841,6 +908,117 @@ mod tests {
             std::fs::read_to_string(path_of(home.path(), &claude)).expect("read"),
             BODY
         );
+    }
+
+    /// The files of qoop-move, the second skill every agent gets, and whether each is a program.
+    const MOVE: [(&str, bool); 4] = [
+        ("SKILL.md", false),
+        ("inventory.sh", true),
+        ("work.sh", true),
+        ("send.sh", true),
+    ];
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::metadata(path).expect("meta").permissions().mode()
+    }
+
+    /// The four files are one skill: installed together with its programs runnable, put back
+    /// over an older or edited copy and over a lost execute bit, and called current only whole.
+    #[test]
+    fn qoop_move_installs_whole_and_over_an_edited_copy() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = home_dir();
+        let claude = target("claude");
+        let dir = home.path().join(".claude/skills/qoop-move");
+        assert!(install_into(home.path(), &claude).expect("install"));
+        let shipped: Vec<String> = MOVE
+            .iter()
+            .map(|(name, program)| {
+                let path = dir.join(name);
+                assert_eq!(*program, mode_of(&path) & 0o100 != 0, "{name}");
+                std::fs::read_to_string(&path).expect(name)
+            })
+            .collect();
+        assert!(!install_into(home.path(), &claude).expect("again"));
+        assert_eq!(status_of(home.path(), &claude), "installed");
+
+        std::fs::write(dir.join("work.sh"), "edited").expect("edit");
+        assert!(status_of(home.path(), &claude).contains("older than this build"));
+        std::fs::set_permissions(dir.join("send.sh"), std::fs::Permissions::from_mode(0o644))
+            .expect("chmod");
+        std::fs::remove_file(dir.join("inventory.sh")).expect("rm");
+        assert!(install_into(home.path(), &claude).expect("repair"));
+        for ((name, program), body) in MOVE.iter().zip(&shipped) {
+            let path = dir.join(name);
+            assert_eq!(&std::fs::read_to_string(&path).expect(name), body);
+            assert_eq!(*program, mode_of(&path) & 0o100 != 0, "{name}");
+        }
+        // A lost execute bit alone is enough to read as older, and to be repaired.
+        std::fs::set_permissions(dir.join("work.sh"), std::fs::Permissions::from_mode(0o644))
+            .expect("chmod");
+        assert!(status_of(home.path(), &claude).contains("older than this build"));
+        assert!(install_into(home.path(), &claude).expect("bit"));
+        assert_eq!(status_of(home.path(), &claude), "installed");
+    }
+
+    /// The shipped skill asks for no more than the qoop skill does: a `Bash` alone would let
+    /// any agent that loads it run every command unasked.
+    #[test]
+    fn qoop_move_pre_approves_no_bare_shell() {
+        let home = home_dir();
+        install_into(home.path(), &target("claude")).expect("install");
+        let body = std::fs::read_to_string(home.path().join(".claude/skills/qoop-move/SKILL.md"))
+            .expect("installed");
+        assert!(body.contains("\nallowed-tools: Bash(qoop:*) Read\n"));
+    }
+
+    /// Uninstall takes the files of both skills and nothing a person added, also when only
+    /// qoop-move is left.
+    #[test]
+    fn uninstall_takes_qoop_move_and_keeps_what_was_added() {
+        let home = home_dir();
+        let claude = target("claude");
+        let dir = home.path().join(".claude/skills/qoop-move");
+        install_into(home.path(), &claude).expect("install");
+        std::fs::write(dir.join("mine.txt"), "mine").expect("write");
+        std::fs::remove_dir_all(home.path().join(".claude/skills/qoop")).expect("rm");
+        assert!(remove_from(home.path(), &claude).expect("uninstall"));
+        for (name, _) in MOVE {
+            assert!(!dir.join(name).exists(), "{name} is still there");
+        }
+        assert!(dir.join("mine.txt").exists());
+        assert!(!remove_from(home.path(), &claude).expect("again"));
+    }
+
+    /// The daemon's look adds what is missing of either skill and never touches a file that is
+    /// there.
+    #[test]
+    fn a_look_adds_only_the_missing_files() {
+        let home = home_dir();
+        let bin = home.path().join("bin");
+        std::fs::create_dir_all(&bin).expect("bin");
+        qoop_testkit::write_program(&bin.join("claude"), "#!/bin/sh\n");
+        let config = home.path().join(".config/qoop");
+        let look = || keep(home.path(), &config, "", std::slice::from_ref(&bin));
+        let qoop = home.path().join(".claude/skills/qoop/SKILL.md");
+        std::fs::create_dir_all(qoop.parent().expect("parent")).expect("dir");
+        std::fs::write(&qoop, "theirs").expect("write");
+        assert!(matches!(look().as_slice(), [("claude", Ok(true))]));
+        assert_eq!(std::fs::read_to_string(&qoop).expect("read"), "theirs");
+        let dir = home.path().join(".claude/skills/qoop-move");
+        for (name, program) in MOVE {
+            assert_eq!(program, mode_of(&dir.join(name)) & 0o100 != 0, "{name}");
+        }
+        std::fs::write(dir.join("SKILL.md"), "edited").expect("edit");
+        std::fs::remove_file(dir.join("send.sh")).expect("rm");
+        assert!(matches!(look().as_slice(), [("claude", Ok(true))]));
+        assert!(dir.join("send.sh").exists());
+        assert_eq!(
+            std::fs::read_to_string(dir.join("SKILL.md")).expect("read"),
+            "edited"
+        );
+        assert!(look().is_empty());
     }
 
     /// A neighbour skill survives both install and uninstall.

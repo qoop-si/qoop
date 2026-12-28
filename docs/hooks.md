@@ -19,8 +19,9 @@ qoop hooks install claude       one of them
 qoop hooks uninstall claude     exactly what was installed, and nothing else
 ```
 
-Every daemon also looks every 10 s for an agent on its machine with no qoop hook or skill yet
-(one installed after qoop, in `PATH` or a usual install folder) and sets it up
+Every daemon also looks every 10 s for an agent on its machine with no qoop hook yet, or
+lacking a file of qoop's skills (one installed after qoop, in `PATH` or a usual install
+folder), and sets up what is missing
 (`crates/qoop-cli/src/keep.rs`). An agent removed with `uninstall` is listed in
 `no-auto-hooks` / `no-auto-skills` in the config directory and left alone until it is installed
 by name.
