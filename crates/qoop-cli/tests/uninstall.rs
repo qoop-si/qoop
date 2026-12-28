@@ -126,6 +126,7 @@ fn uninstall_takes_everything_and_leaves_the_neighbours() {
     assert!(!m.path("h/.local/bin/qoro").exists());
     assert!(!m.hooks_installed());
     assert!(!m.path("h/.claude/skills/qoop").exists());
+    assert!(!m.path("h/.claude/skills/qoop-move").exists());
     assert!(m.path("h/.claude/skills/neighbour/SKILL.md").exists());
     assert!(!m.font_installed());
     assert!(m.path("h/Library/Fonts/Neighbour.ttf").exists());
