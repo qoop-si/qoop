@@ -17,8 +17,10 @@ use qoop_runtime::client;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 
+use crate::squeeze::{DEFLATE, Unsqueeze};
+
 /// The stream to a remote daemon: ssh's stdout to read, its stdin to write.
-pub type Upstream = tokio::io::Join<BufReader<ChildStdout>, ChildStdin>;
+pub type Upstream = tokio::io::Join<Unsqueeze<BufReader<ChildStdout>>, ChildStdin>;
 
 /// How long a connection may take from spawning ssh to the daemon's welcome. A host that
 /// answers nothing in that time is shown as offline and tried again later, rather than
@@ -76,6 +78,35 @@ pub fn control_path() -> Option<String> {
 /// `Connection::raw().paced().deltas()`, which acknowledges every read and gives back whole
 /// screens.
 pub async fn open(remote: &Remote, batch: bool, key: &str, start: bool) -> io::Result<Link> {
+    // A qoop there that does not know a word after `relay` ignores it.
+    let words: &[&str] = if start {
+        &["relay", DEFLATE]
+    } else {
+        &["relay", "--no-start", DEFLATE]
+    };
+    connect(remote, batch, words, Some(key)).await
+}
+
+/// Only watch the daemon at `remote`: that neither starts it nor keeps it from leaving. With
+/// none there the relay waits over there for one, so this takes as long as that takes; a qoop
+/// from before `--wait` fails at once instead.
+pub async fn watch(remote: &Remote) -> io::Result<Link> {
+    connect(
+        remote,
+        true,
+        &["relay", "--no-start", "--wait", DEFLATE],
+        None,
+    )
+    .await
+}
+
+/// `key` is an interface's; without one the connection only watches.
+async fn connect(
+    remote: &Remote,
+    batch: bool,
+    words: &[&str],
+    key: Option<&str>,
+) -> io::Result<Link> {
     let mut transport = SshTransport::new(&remote.target);
     if let Some(path) = control_path() {
         transport = transport.with_control_path(path);
@@ -83,11 +114,9 @@ pub async fn open(remote: &Remote, batch: bool, key: &str, start: bool) -> io::R
     if batch {
         transport = transport.batch();
     }
-    let argv = transport.argv(&if start {
-        remote_command("relay")
-    } else {
-        remote_command_words(&["relay", "--no-start"])
-    });
+    let argv = transport.argv(&remote_command_words(words));
+    let started = tokio::time::Instant::now();
+    let late = || io::Error::new(io::ErrorKind::TimedOut, "the remote did not answer in time");
     let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(std::process::Stdio::piped())
@@ -122,11 +151,21 @@ pub async fn open(remote: &Remote, batch: bool, key: &str, start: bool) -> io::R
         .stdin
         .take()
         .ok_or_else(|| io::Error::other("ssh has no stdin"))?;
-    let connected = tokio::time::timeout(OPEN_DEADLINE, async {
+    let connected = async {
         let mut out = BufReader::new(stdout);
-        skip_to_marker(&mut out).await?;
-        client::handshake_link(tokio::io::join(out, stdin), qoop_proto::INTERFACE_ID, key).await
-    })
+        let reached = tokio::time::timeout(OPEN_DEADLINE, skip_to_marker(&mut out));
+        reached.await.map_err(|_| late())??;
+        let stream = tokio::io::join(Unsqueeze::new(out), stdin);
+        match key {
+            Some(key) => tokio::time::timeout_at(
+                started + OPEN_DEADLINE,
+                client::handshake_link(stream, qoop_proto::INTERFACE_ID, key),
+            )
+            .await
+            .map_err(|_| late())?,
+            None => client::handshake_observer(stream, "qoop-parked").await,
+        }
+    }
     .await;
     let failure = |e: io::Error| {
         // Give ssh's own words a moment to arrive: they are the reason, and the error from
@@ -143,19 +182,14 @@ pub async fn open(remote: &Remote, batch: bool, key: &str, start: bool) -> io::R
         }
     };
     match connected {
-        Ok(Ok((stream, leftover, welcome))) => Ok(Link {
+        Ok((stream, leftover, welcome)) => Ok(Link {
             stream,
             leftover,
             child,
             said,
             server_version: welcome.server_version,
         }),
-        Ok(Err(e)) => Err(failure(e).await),
-        Err(_) => Err(failure(io::Error::new(
-            io::ErrorKind::TimedOut,
-            "the remote did not answer in time",
-        ))
-        .await),
+        Err(e) => Err(failure(e).await),
     }
 }
 
@@ -621,12 +655,16 @@ fn running_binary() -> io::Result<Vec<u8>> {
 /// could make a refusal read as something else: what a remote prints reaches a terminal
 /// as a command otherwise. Everything of a remote's that is shown goes through this.
 pub fn plain(text: &str) -> String {
+    whole(text).chars().take(200).collect()
+}
+
+/// [`plain`] at its whole length, for what a person asked to read.
+pub fn whole(text: &str) -> String {
     text.chars()
         .filter(|c| {
             !c.is_control()
                 && !matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
         })
-        .take(200)
         .collect()
 }
 
@@ -808,6 +846,8 @@ mod tests {
     fn what_a_remote_says_is_plain() {
         assert_eq!(plain("a\u{1b}[31mb\u{202E}c\u{7}"), "a[31mbc");
         assert_eq!(plain(&"x".repeat(500)).len(), 200);
+        assert_eq!(whole("a\u{1b}[31mb\u{202E}c\u{7}"), "a[31mbc");
+        assert_eq!(whole(&"x".repeat(500)).len(), 500);
     }
 
     /// A login banner, then the marker, then binary protocol bytes: the banner goes, and

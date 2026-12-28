@@ -338,9 +338,14 @@ impl Desk {
         }
         for (machine, held) in hands {
             let id = link::fresh_id("hand");
-            // Another machine's agent: for This Mac's qass, named by this Mac's hand id. With no
-            // id (no home folder) it goes as before and that machine answers for itself.
-            let away = if machine == 0 { None } else { self.hand_id() };
+            // An agent on another machine than qass: named by this Mac's hand id, which qass
+            // took along if it moved. With no id (no home folder) it goes as before and that
+            // machine answers for itself.
+            let away = if machine == self.model.qass_machine() {
+                None
+            } else {
+                self.hand_id()
+            };
             self.ask(ControlRequest::HandToQass {
                 id: id.clone(),
                 hands: held
@@ -596,10 +601,10 @@ impl Desk {
                     {
                         self.too_old.insert(m);
                     }
-                    // A hand for This Mac's qass that the other machine answered as if it were
+                    // A hand for qass elsewhere that the agent's machine answered as if it were
                     // for its own: its qoop predates such hands. Not offered there again.
                     let older = hold.pick == Pick::Qass
-                        && m != 0
+                        && m != self.model.qass_machine()
                         // Only a hand that went with this Mac's id (`away`) says the far qoop is older.
                         && self.model.hand.hand_id.is_some()
                         && (reason == "qass_not_running"

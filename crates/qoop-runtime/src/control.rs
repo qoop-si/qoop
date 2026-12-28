@@ -5135,6 +5135,10 @@ pub enum EventMessage {
     PressureChanged,
     /// A result was shown: `ShowRead` says what is there. An older client ignores it.
     ShowsChanged,
+    /// A space was made, closed, renamed, moved or given something of its own (a colour, a
+    /// folder, a goal, keep-awake, a qass skip): `ListWorkspaces` says what is there. An older
+    /// client ignores it and learns of a new space with its first tab.
+    SpacesChanged,
     /// A schedule was added, changed, removed or run, or a run of one was written (started,
     /// reported or ended): `ScheduleRead` and `ScheduleRuns` say what is there. An older client
     /// ignores it.

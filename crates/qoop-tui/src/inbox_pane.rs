@@ -10,11 +10,11 @@ use crate::answers::HandInput;
 use crate::inbox::Context;
 use crate::mux::machine_of;
 
-/// What the client knows about qass and the hands to it, read off its lists: This Mac's qass
-/// (the first agent in its space), its switch, the machines that refused a hand as too old, the
-/// remote machines' names, this Mac's hand id (read once from `hand.dir`, when a hand from or to
-/// another machine can matter), and the hands noted at `now`. Idempotent: called with every new list and before
-/// every frame.
+/// What the client knows about qass and the hands to it, read off its lists: the owner's qass
+/// (the first agent in its space, on the machine it runs on), its switch, the machines that
+/// refused a hand as too old, the remote machines' names, this Mac's hand id (read once from
+/// `hand.dir`, when a hand from or to another machine can matter), and the hands noted at `now`.
+/// Idempotent: called with every new list and before every frame.
 pub fn update_hand(
     hand: &mut HandInput,
     spaces: &[WorkspaceRow],
@@ -26,7 +26,7 @@ pub fn update_hand(
 ) {
     let qass_spaces: BTreeSet<i64> = spaces
         .iter()
-        .filter(|w| w.name == crate::sidebar::QASS_SPACE && machine_of(w.id) == 0)
+        .filter(|w| crate::sidebar::is_qass(&w.name))
         .map(|w| w.id)
         .collect();
     hand.qass = rows
@@ -75,7 +75,7 @@ pub fn context(spaces: &[WorkspaceRow], day_start: i64, old: BTreeSet<usize>) ->
         old,
         qass_spaces: spaces
             .iter()
-            .filter(|w| w.name == crate::sidebar::QASS_SPACE)
+            .filter(|w| crate::sidebar::is_qass(&w.name))
             .map(|w| w.id)
             .collect(),
     }

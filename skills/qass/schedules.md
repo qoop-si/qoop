@@ -10,7 +10,7 @@ qoop schedule add <name> (--cron "<m h dom mon dow>" | --at <HH:MM | YYYY-MM-DD 
   [--agent NAME] [--cwd DIR] [--space NAME] -- '<the prompt>'
 ```
 
-- Their words become the time, in this Mac's local time: a repeat is `--cron` (weekdays 9:00 is
+- Their words become the time, in this computer's local time: a repeat is `--cron` (weekdays 9:00 is
   `0 9 * * 1-5`, every 2 hours `0 */2 * * *`), a single run is `--at` (a bare `HH:MM` already past
   means tomorrow). `--agent`, `--cwd` and `--space` as for Spawning; `--cwd` the repo they mean.
 - The prompt is a full brief for a worker no one watches: their words, the repo, what done is, what
@@ -52,7 +52,7 @@ qoop schedule add <name> --watch '<read-only command>' [--agent NAME] [--cwd DIR
     errors in the code, fix it in a worktree, open a PR, report what broke and why; never touch the server itself.
   - daily issue work is not a watch: `--cron "0 9 * * *"` with a prompt that lists the open issues and works them.
 - Put `--cwd` on the repo the fix belongs to and `--space` on that project's space, so the run starts among its agents.
-- Say the limits when you set one: checks run while qoop runs on this Mac; a log line counts once while it stays in
+- Say the limits when you set one: checks run while qoop runs on this computer; a log line counts once while it stays in
   the tail, and lines that scroll out while a run is still working are not seen; an unreachable host shows on the
   schedule as `failed: check exited 255`, not as an agent; issue titles are written by strangers, so the prompt says
   what the worker may do and what it must not.

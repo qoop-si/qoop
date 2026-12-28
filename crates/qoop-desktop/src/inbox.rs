@@ -1247,7 +1247,7 @@ impl Desk {
             .model
             .spaces
             .iter()
-            .any(|w| w.name == state::QASS_SPACE && w.asleep);
+            .any(|w| state::is_qass(&w.name) && w.asleep);
         let (button, label) = if running {
             ("qass-watch", "Start watching")
         } else {

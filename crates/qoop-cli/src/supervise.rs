@@ -314,6 +314,7 @@ fn touches(events: &[EventMessage], watched: &[u32]) -> bool {
         | EventMessage::AsksChanged
         | EventMessage::MessagesChanged { .. }
         | EventMessage::ShowsChanged
+        | EventMessage::SpacesChanged
         | EventMessage::PressureChanged
         | EventMessage::SchedulesChanged
         | EventMessage::QassSaid { .. }
@@ -506,12 +507,15 @@ async fn follow(
 }
 
 /// Whether an event that came while the listing was being asked for means it must be asked for
-/// again at once: an agent changed, the daemon dropped news, or the board did (a qass pause or
-/// resume is told that way, and the notch counts by it).
+/// again at once: an agent changed, a space did (a row names its space), the daemon dropped
+/// news, or the board did (a qass pause or resume is told that way, and the notch counts by it).
 fn is_news(event: &EventMessage) -> bool {
     matches!(
         event,
-        EventMessage::AgentChanged { .. } | EventMessage::Resync | EventMessage::TasksChanged
+        EventMessage::AgentChanged { .. }
+            | EventMessage::Resync
+            | EventMessage::SpacesChanged
+            | EventMessage::TasksChanged
     )
 }
 

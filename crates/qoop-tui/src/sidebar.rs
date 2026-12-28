@@ -1229,13 +1229,45 @@ fn waited(c: &Column, agent: &AgentRow) -> Option<String> {
 
 /// The space qass lives in (`qoop qass`): a place of its own, reached by `ctrl-a Q` and
 /// kept off every list of the owner's spaces and agents. A remote's spaces are named
-/// `machine:name`, so only this machine's is meant.
+/// `machine:name`, so the bare name is this machine's; [`is_qass`] says which is meant.
 pub const QASS_SPACE: &str = "qass";
 
-/// The local qass space, if there is one: the first so named, in the daemon's order, as
+/// The remote qass runs on (`qass.on`, written by `qoop qass move`), none for this machine.
+/// Held like `FILES`: read per tick, not per paint.
+static QASS_ON: std::sync::RwLock<Option<String>> = std::sync::RwLock::new(None);
+
+/// Take `on` as where qass runs; true when that changed.
+pub fn set_qass_on(on: Option<&str>) -> bool {
+    let mut held = QASS_ON.write().unwrap_or_else(|e| e.into_inner());
+    let changed = held.as_deref() != on;
+    if changed {
+        *held = on.map(String::from);
+    }
+    changed
+}
+
+/// The remote qass runs on, none for this machine.
+pub(crate) fn qass_on() -> Option<String> {
+    QASS_ON.read().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// Whether the space called `name` is qass's: `qass` here, `<remote>:qass` once it moved.
+pub fn is_qass(name: &str) -> bool {
+    let on = QASS_ON.read().unwrap_or_else(|e| e.into_inner());
+    is_qass_on(name, on.as_deref())
+}
+
+fn is_qass_on(name: &str, on: Option<&str>) -> bool {
+    match on {
+        None => name == QASS_SPACE,
+        Some(on) => name.split_once(':') == Some((on, QASS_SPACE)),
+    }
+}
+
+/// qass's space, if there is one: the first so named, in the daemon's order, as
 /// `qoop qass` and the daemon find it. [`qass_last`] keeps that order among them.
 pub fn qass_space(spaces: &[WorkspaceRow]) -> Option<i64> {
-    spaces.iter().find(|w| w.name == QASS_SPACE).map(|w| w.id)
+    spaces.iter().find(|w| is_qass(&w.name)).map(|w| w.id)
 }
 
 /// Every space named `qass`: qass's, and any other a rename gave the name, all kept off the
@@ -1243,7 +1275,7 @@ pub fn qass_space(spaces: &[WorkspaceRow]) -> Option<i64> {
 fn qass_named(spaces: &[WorkspaceRow]) -> Vec<i64> {
     spaces
         .iter()
-        .filter(|w| w.name == QASS_SPACE)
+        .filter(|w| is_qass(&w.name))
         .map(|w| w.id)
         .collect()
 }
@@ -1251,7 +1283,7 @@ fn qass_named(spaces: &[WorkspaceRow]) -> Vec<i64> {
 /// Put the qass spaces and their tabs after everything else, keeping every other order, so
 /// that what the owner sees is a prefix of each list ([`shown`]).
 pub fn qass_last(spaces: &mut [WorkspaceRow], rows: &mut [AgentRow]) {
-    spaces.sort_by_key(|w| w.name == QASS_SPACE);
+    spaces.sort_by_key(|w| is_qass(&w.name));
     let qass = qass_named(spaces);
     rows.sort_by_key(|r| qass.contains(&r.workspace));
 }
@@ -1264,7 +1296,7 @@ pub fn shown<'a>(
 ) -> (&'a [WorkspaceRow], &'a [AgentRow]) {
     let qass = qass_named(spaces);
     (
-        &spaces[..spaces.partition_point(|w| w.name != QASS_SPACE)],
+        &spaces[..spaces.partition_point(|w| !is_qass(&w.name))],
         &rows[..rows.partition_point(|r| !qass.contains(&r.workspace))],
     )
 }
@@ -3969,7 +4001,8 @@ pub(crate) fn refresh_files() -> bool {
     if cfg!(test) {
         return false;
     }
-    hold(
+    let moved = set_qass_on(qass_on_from_disk().as_deref());
+    let changed = hold(
         &FILES,
         (
             qoop_runtime::avatar::load(),
@@ -3977,12 +4010,31 @@ pub(crate) fn refresh_files() -> bool {
             qoop_runtime::paths::read_hub_link(),
             watch_from_disk(),
         ),
-    )
+    );
+    changed || moved
 }
 
-/// qass's switch as its file says, when qass ran here and the interface has this machine's
-/// daemon: attached to a remote alone, the file would speak of a machine it does not show.
+/// `qass.on` as `config.toml` says it, parsed again only once the file changed.
+fn qass_on_from_disk() -> Option<String> {
+    type Kept = (Option<std::time::SystemTime>, Option<String>);
+    static KEPT: std::sync::Mutex<Kept> = std::sync::Mutex::new((None, None));
+    let stamp = std::fs::metadata(crate::config::path())
+        .and_then(|m| m.modified())
+        .ok();
+    let mut kept = KEPT.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.0 != stamp {
+        *kept = (stamp, crate::config::read().qass_on);
+    }
+    kept.1.clone()
+}
+
+/// qass's switch as its file says, when qass runs here and the interface has this machine's
+/// daemon: attached to a remote alone, or with qass moved to one, the file would speak of a
+/// machine it does not show.
 fn watch_from_disk() -> Option<bool> {
+    if qass_on().is_some() {
+        return None;
+    }
     let dir = qoop_runtime::paths::qass_data_dir()?;
     (crate::mux::has_local() && dir.join(qoop_runtime::paths::QASS_LAST_AGENT).is_file())
         .then(qoop_runtime::paths::qass_watching)
@@ -4560,6 +4612,26 @@ mod tests {
             hold(&held, (None, None, HubLink::Absent, None)),
             "the notice went away"
         );
+    }
+
+    /// With qass moved to `cdev`, that machine's `qass` space is qass and no other is: not
+    /// another machine's, nor one left here. With no move, only the local one, as ever.
+    #[test]
+    fn qass_is_the_space_on_the_machine_it_runs_on() {
+        for (name, here, moved) in [
+            ("qass", true, false),
+            ("cdev:qass", false, true),
+            ("ubox:qass", false, false),
+            ("cdev:app", false, false),
+            ("cdev-work:qass", false, false),
+        ] {
+            assert_eq!(is_qass_on(name, None), here, "{name} with qass here");
+            assert_eq!(
+                is_qass_on(name, Some("cdev")),
+                moved,
+                "{name} with qass on cdev"
+            );
+        }
     }
 
     /// Under test nothing is read off disk: every paint the suite asserts is the same

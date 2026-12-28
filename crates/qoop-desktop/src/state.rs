@@ -99,8 +99,8 @@ pub fn mark_dots(kind: Kind, frame: Option<u32>) -> Vec<(u8, u8)> {
     }
 }
 
-/// The space qass lives in on this machine, kept off the owner's lists.
-pub const QASS_SPACE: &str = "qass";
+/// Whether a space is qass's, kept off the owner's lists: one rule with the terminal.
+pub use qoop_tui::sidebar::is_qass;
 
 /// What the daemon (through the mux) last said.
 #[derive(Clone, Debug, Default)]
@@ -286,7 +286,7 @@ impl Model {
     fn qass_spaces(&self) -> Vec<i64> {
         self.spaces
             .iter()
-            .filter(|w| w.name == QASS_SPACE)
+            .filter(|w| is_qass(&w.name))
             .map(|w| w.id)
             .collect()
     }
@@ -365,7 +365,7 @@ impl Model {
         let mut groups: Vec<Group<'_>> = self
             .spaces
             .iter()
-            .filter(|w| w.name != QASS_SPACE)
+            .filter(|w| !is_qass(&w.name))
             .filter_map(|space| {
                 let mut all: Vec<Entry<'_>> = agents
                     .iter()
@@ -449,12 +449,16 @@ impl Model {
             .find(|r| r.agent && self.in_qass_space(r.terminal))
     }
 
-    /// Whether `terminal`'s row is in This Mac's qass space: qass's place, whether qass runs in
-    /// it or not.
+    /// Whether `terminal`'s row is in qass's space: qass's place, whether qass runs in it or
+    /// not.
     pub fn in_qass_space(&self, terminal: TerminalStream) -> bool {
-        self.row(terminal).is_some_and(|r| {
-            machine_of(r.workspace) == 0 && self.qass_spaces().contains(&r.workspace)
-        })
+        self.row(terminal)
+            .is_some_and(|r| self.qass_spaces().contains(&r.workspace))
+    }
+
+    /// The machine qass is on: this one, or the one it was moved to while it shows there.
+    pub fn qass_machine(&self) -> usize {
+        self.qass_row().map_or(0, |r| machine_of(r.workspace))
     }
 
     /// The card's answers for `row`'s `menu`: Hand to qass is never offered on a qass's own
@@ -1527,7 +1531,7 @@ pub fn work_space(
     last: Option<i64>,
     lost: &dyn Fn(usize) -> bool,
 ) -> (Option<i64>, Option<String>) {
-    let offered = || spaces.iter().filter(|w| w.name != QASS_SPACE);
+    let offered = || spaces.iter().filter(|w| !is_qass(&w.name));
     let reached = |w: &&WorkspaceRow| !lost(machine_of(w.id));
     let first_reached = || {
         offered()
@@ -1668,7 +1672,7 @@ pub fn loading_line(spaces: &[WorkspaceRow], rows: &[AgentRow]) -> Option<String
         .iter()
         .filter(|r| seen.insert(r.workspace))
         .filter_map(|r| spaces.iter().find(|w| w.id == r.workspace))
-        .filter(|w| w.name != QASS_SPACE)
+        .filter(|w| !is_qass(&w.name))
         .map(short_space)
         .collect();
     let rest = waiting.join("; ");
@@ -2168,7 +2172,7 @@ pub(crate) mod tests {
         .expect("space");
         default.sleeping.clear();
         m.spaces.push(default);
-        m.spaces.push(space(9, QASS_SPACE));
+        m.spaces.push(space(9, qoop_tui::sidebar::QASS_SPACE));
         let ids: Vec<i64> = m.groups().iter().map(|g| g.space.id).collect();
         assert!(ids.contains(&8), "{ids:?}");
         assert!(!ids.contains(&7) && !ids.contains(&9) && !ids.contains(&3));

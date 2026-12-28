@@ -299,12 +299,15 @@ pub fn rereads(events: &[EventMessage]) -> Vec<ControlRequest> {
     if any(|e| matches!(e, EventMessage::Resync)) {
         return opening_asks();
     }
-    // No event names a new space: one made by the CLI, the phone or another window shows
-    // up when its first agent does, so the spaces are read with the agents.
-    if any(|e| matches!(e, EventMessage::AgentChanged { .. })) {
+    let agents = any(|e| matches!(e, EventMessage::AgentChanged { .. }));
+    if agents {
         asks.push(ControlRequest::ListAgents {
             id: fresh_id("agents"),
         });
+    }
+    // With the agents too: a space's tabs are counted there, and a daemon from before
+    // `SpacesChanged` names a new space by nothing but its first agent.
+    if agents || any(|e| matches!(e, EventMessage::SpacesChanged)) {
         asks.push(ControlRequest::ListWorkspaces {
             id: fresh_id("spaces"),
         });
@@ -539,6 +542,10 @@ mod tests {
         assert_eq!(asks, ["agents", "spaces", "schedules"]);
         assert_eq!(rereads(&[EventMessage::Resync]).len(), opening_asks().len());
         assert!(rereads(&[EventMessage::TasksChanged]).is_empty());
+        assert!(matches!(
+            rereads(&[EventMessage::SpacesChanged])[..],
+            [ControlRequest::ListWorkspaces { .. }]
+        ));
     }
 
     /// A paste of megabytes while a tab streams megabytes back: with small pipes both ways, the

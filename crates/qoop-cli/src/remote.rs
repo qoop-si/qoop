@@ -8,7 +8,7 @@
 use std::io;
 use std::process::{Command, Stdio};
 
-use qoop_remote::saved::{self, RELAY_MARKER, Remote, remote_command};
+use qoop_remote::saved::{self, RELAY_MARKER, Remote, remote_command, remote_command_words};
 use qoop_remote::{Compatibility, RemoteHello, SshTransport, compatibility};
 
 pub fn run(args: &[String]) -> io::Result<()> {
@@ -128,6 +128,45 @@ pub fn wake(remote: &Remote) {
         .status();
 }
 
+/// Run qoop with `words` on the remote, `input` on its standard input; what it printed. It
+/// never asks anything (a window may be on the screen): [`check`] first where a person is
+/// there to answer, whose connection this one then rides on. An error is what was said there.
+pub fn run_there(remote: &Remote, words: &[&str], input: &[u8]) -> io::Result<Vec<u8>> {
+    use std::io::Write;
+    let mut transport = SshTransport::new(&remote.target).batch();
+    if let Some(path) = qoop_tui::link::control_path() {
+        transport = transport.with_control_path(path);
+    }
+    let argv = transport.argv(&remote_command_words(words));
+    let mut child = Command::new(&argv[0])
+        .args(&argv[1..])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    // One that ended without reading it says why on its standard error.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let out = child.wait_with_output()?;
+    let said = String::from_utf8_lossy(&out.stderr);
+    let said = qoop_tui::link::plain(said.trim().trim_start_matches("qoop: "));
+    // What a login shell there prints comes before the marker.
+    let marker = format!("{RELAY_MARKER}\n");
+    let at = out
+        .stdout
+        .windows(marker.len())
+        .position(|w| w == marker.as_bytes());
+    match at {
+        Some(at) if out.status.success() => Ok(out.stdout[at + marker.len()..].to_vec()),
+        Some(_) => Err(io::Error::other(format!("{}: {said}", remote.name))),
+        None => Err(io::Error::other(format!(
+            "{} does not answer: {said}",
+            remote.name
+        ))),
+    }
+}
+
 fn probe(remote: &Remote) -> io::Result<RemoteHello> {
     let mut transport = SshTransport::new(&remote.target);
     if let Some(path) = qoop_tui::link::control_path() {
@@ -207,6 +246,11 @@ fn rm(name: Option<&str>) -> io::Result<()> {
     list.retain(|r| r.name != name);
     if list.len() == before {
         return Err(refuse(format!("there is no remote called {name}")));
+    }
+    if qoop_tui::config::read().qass_on.as_deref() == Some(name) {
+        return Err(refuse(format!(
+            "qass runs on {name}: bring it back first with `qoop qass move here`"
+        )));
     }
     saved::save_to(&file, &list)?;
     println!("removed {name}");

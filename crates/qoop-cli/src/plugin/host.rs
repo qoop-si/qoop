@@ -2088,11 +2088,13 @@ fn hooks_for_unchecked(home: &Home, id: &str, name: &str) -> bool {
         .is_some_and(|m| !hooks_for(&m.events, name).is_empty())
 }
 
-/// Whether events say something that changes what the daemon lists: a terminal's state or
-/// the whole list. A match over every kind, so a new one is decided here, not missed.
+/// Whether events say something that changes what the daemon lists: a terminal's state, a
+/// space or the whole list. A match over every kind, so a new one is decided here, not missed.
 fn moves_rows(event: &EventMessage) -> bool {
     match event {
-        EventMessage::AgentChanged { .. } | EventMessage::Resync => true,
+        EventMessage::AgentChanged { .. } | EventMessage::SpacesChanged | EventMessage::Resync => {
+            true
+        }
         EventMessage::Focus { .. }
         | EventMessage::TasksChanged
         | EventMessage::AsksChanged

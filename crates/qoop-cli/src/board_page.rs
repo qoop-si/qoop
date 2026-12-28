@@ -3555,6 +3555,9 @@ fn read_qass() -> (Option<u64>, String, bool) {
 /// qass's terminal, when it can be told a line now: running, and not waiting on the owner.
 fn ear(qass: &(Option<u64>, String, bool)) -> Result<u64, String> {
     let (Some(terminal), word, true) = qass else {
+        if qass::elsewhere().is_some() {
+            return Err("qass runs on another computer: write to it with `qoop qass`".into());
+        }
         return Err(format!("qass is {}: `qoop qass` brings it", qass.1));
     };
     qass::hearing(Some(word))?;

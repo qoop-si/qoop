@@ -46,6 +46,26 @@ push, open a PR, rebase-and-merge its own PR, install and clean up. Elsewhere it
 delete, release, production, money and anything external always ask. A repository's `AGENTS.md`
 may ask for more, never allow more.
 
+## On another computer
+
+qass can live on another computer of yours, a server that never sleeps for example. Add it with
+`qoop remote add`, set qass up there (`qoop skills install`, and its agent signed in), then:
+
+```
+qoop qass move devbox
+```
+
+Its goals, notes, lessons and voice go along. From then on `qoop qass`, `ctrl-a Q` and the desktop
+app open the one there, and `qoop qass move here` brings it back. Nothing is deleted: notes a
+computer already had are set aside in `before-move-<time>` in its qass folders. The board, its
+cards and the schedules stay on the computer they are on. New questions the moved qass has for you
+are cards of its own computer: answer them in its chat, or in `qoop --remote devbox`, not in this
+computer's inbox.
+
+qass watches the computers saved where it runs. To have it watch this one too, that computer
+needs to reach it by ssh: the move prints the `qoop remote add` lines to run there. Such a key
+opens a shell on this computer, so give it only to one you trust as much.
+
 ## Learning
 
 When you correct it or say how you want things, it keeps the rule in

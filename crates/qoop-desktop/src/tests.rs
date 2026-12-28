@@ -8871,6 +8871,25 @@ fn staging_link(link: LinkState, reason: Option<&str>) -> ControlResponse {
     }
 }
 
+/// qass may run on a computer whose link is not up yet when the app first reads its switch:
+/// it is read again once that computer is there, and once only.
+#[gpui::test]
+fn the_switch_of_qass_is_read_again_when_a_computer_comes_back(cx: &mut TestAppContext) {
+    let (desk, mut vcx, mut rx) = open(cx);
+    let reads = |rx: &mut UnboundedReceiver<Up>| {
+        request_of(&sent(rx), |r| {
+            matches!(r, ControlRequest::QassWatch { on: None, .. })
+        })
+        .is_some()
+    };
+    answer(&desk, &mut vcx, staging_link(LinkState::Down, None));
+    sent(&mut rx);
+    answer(&desk, &mut vcx, staging_link(LinkState::Up, None));
+    assert!(reads(&mut rx), "read once it is up");
+    answer(&desk, &mut vcx, staging_link(LinkState::Up, None));
+    assert!(!reads(&mut rx), "not at every list");
+}
+
 const TIMED_OUT: &str = "offline: ssh: connect to host staging port 22: Operation timed out";
 
 /// A computer that stops answering: its heading says "not reached", and under it since when
@@ -9996,9 +10015,7 @@ fn the_inbox_draws_nothing_waiting_loading_and_first_run(cx: &mut TestAppContext
     desk.update(&mut vcx, |d, cx| {
         d.listed = true;
         d.model.rows.retain(|r| r.terminal == 9);
-        d.model
-            .spaces
-            .retain(|w| w.name == crate::state::QASS_SPACE);
+        d.model.spaces.retain(|w| crate::state::is_qass(&w.name));
         cx.notify();
     });
     vcx.run_until_parked();

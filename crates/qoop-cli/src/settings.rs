@@ -546,6 +546,11 @@ pub(crate) fn part_titles(pet: &Avatar) -> [(&'static str, String, Option<u8>); 
 
 /// This machine's name for the page, or a plain word when it cannot be read.
 fn host() -> String {
+    host_name().unwrap_or_else(|| "this computer".to_string())
+}
+
+/// This machine's name up to the first dot, `None` when it cannot be read.
+pub(crate) fn host_name() -> Option<String> {
     let mut name = [0u8; 256];
     // SAFETY: `gethostname` writes at most `name.len()` bytes into the buffer owned here.
     let got = unsafe { libc::gethostname(name.as_mut_ptr().cast(), name.len()) };
@@ -554,7 +559,7 @@ fn host() -> String {
     } else {
         String::new()
     };
-    short_host(&full).unwrap_or_else(|| "this computer".to_string())
+    short_host(&full)
 }
 
 /// A host name up to the first dot (`devbox.local` is `devbox`), `None` when there is none.

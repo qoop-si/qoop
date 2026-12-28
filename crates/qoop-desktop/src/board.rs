@@ -388,9 +388,7 @@ impl Desk {
         self.model
             .spaces
             .iter()
-            .filter(|w| {
-                w.name != state::QASS_SPACE && state::machine_of(w.id) == self.board.machine
-            })
+            .filter(|w| !state::is_qass(&w.name) && state::machine_of(w.id) == self.board.machine)
             .collect()
     }
 
