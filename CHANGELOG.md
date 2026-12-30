@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.36.0](https://github.com/qoop-si/qoop/compare/v0.35.0...v0.36.0) (2026-12-30)
+
+
+### New
+
+* **cli:** ship the qoop-move skill ([5810ad4](https://github.com/qoop-si/qoop/commit/5810ad4487fb7643b81d2e64d87b0cc095b86a9e))
+
+
+### Fixed
+
+* **daemon:** tell a daemon that was cut off from one that was stopped ([3748981](https://github.com/qoop-si/qoop/commit/374898195256dff818e0cef41210178f9eec03ed))
+
 ## [0.35.0](https://github.com/qoop-si/qoop/compare/v0.34.0...v0.35.0) (2026-12-28)
 
 
