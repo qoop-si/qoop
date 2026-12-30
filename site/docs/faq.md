@@ -7,7 +7,8 @@ window brings the same tabs back. `qoop stop` is what ends them.
 
 ## What happens after a reboot?
 
-The tabs, spaces and panes come back with their history the next time you run `qoop`. The
+The tabs, spaces and panes come back with their history the next time you run `qoop`. On a
+computer paired with a phone they come back by themselves, unless `qoop stop` ended them. The
 programs inside them do not survive a reboot: see [Detach, stop and restore](#sessions) for
 what comes back and how an agent resumes its conversation.
 
