@@ -1520,7 +1520,12 @@ impl Daemon {
         // a set to absorb rather than an empty map.
         scanner.refresh().await;
         let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let books = Bookkeeping::new(store.clone(), stopping.clone());
+        let mut books = Bookkeeping::new(store.clone(), stopping.clone());
+        let up = paths::up_path(state);
+        if let Err(e) = std::fs::write(&up, "") {
+            crate::say!("qoopd: {} could not be written: {e}", up.display());
+        }
+        books.up = Some(up);
         // What a move onto a new binary passes on: the socket this daemon listens on and
         // the state lock it holds.
         books
@@ -4689,6 +4694,7 @@ async fn handle_control(
             // terminal ending after this is the daemon going rather than a person closing
             // a tab: recorded as closed, none of them would come back.
             stopping.store(true, std::sync::atomic::Ordering::SeqCst);
+            books.leaves_on_purpose();
             let live = terminals.streams();
             for stream in &live {
                 if let Some(handle) = terminals.get(*stream) {
@@ -8993,6 +8999,8 @@ pub struct Bookkeeping {
     /// Whether a schedule is waiting for its time and how many runs are starting: the daemon
     /// does not leave for the first, and does not move onto a new binary for the second.
     pub schedules: Arc<crate::schedules::Schedules>,
+    /// The file that says this daemon is up (`paths::up_path`).
+    up: Option<PathBuf>,
 }
 
 /// What [`Bookkeeping::awake`] holds.
@@ -9239,6 +9247,16 @@ impl Bookkeeping {
             skip: Arc::default(),
             nudge: Arc::default(),
             schedules: Arc::default(),
+            up: None,
+        }
+    }
+
+    /// This daemon goes because it was meant to: nothing brings it back (`paths::up_path`).
+    fn leaves_on_purpose(&self) {
+        if let Some(up) = &self.up
+            && let Err(e) = std::fs::remove_file(up)
+        {
+            crate::say!("qoopd: {} could not be removed: {e}", up.display());
         }
     }
 
@@ -10859,6 +10877,7 @@ async fn leave(watch: &Leaving) -> bool {
         .books
         .stopping
         .store(true, std::sync::atomic::Ordering::SeqCst);
+    watch.books.leaves_on_purpose();
     crate::store::settle_owed(tokio::time::Instant::now() + SHUTDOWN_PATIENCE).await;
     crate::say!("qoopd: nothing is awake and nobody is attached; leaving");
     // The lock goes with the process, and with it the next daemon may bind.

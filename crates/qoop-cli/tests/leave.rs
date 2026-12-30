@@ -87,6 +87,9 @@ fn a_daemon_with_nothing_awake_and_nobody_attached_leaves() {
         !qoop_testkit::socket_in(dir.path()).exists(),
         "the daemon left its socket behind"
     );
+    let session = qoop_testkit::socket_in(dir.path());
+    let up = qoop_runtime::paths::up_path(session.parent().expect("a session directory"));
+    assert!(!up.exists(), "it left on purpose and still reads as up");
 }
 
 #[test]
@@ -251,4 +254,23 @@ fn a_hangup_to_whoever_started_the_daemon_leaves_it_up() {
         "the daemon went with its starter's job: {listed}"
     );
     let _ = qoop(dir.path()).arg("stop").output();
+}
+
+/// What tells the phone bridge, after a reboot, a daemon that was cut off from one that was
+/// stopped: only the second takes its file away.
+#[test]
+fn a_killed_daemon_still_reads_as_up_and_a_stopped_one_does_not() {
+    let dir = private_dir();
+    let session = qoop_testkit::socket_in(dir.path());
+    let up = qoop_runtime::paths::up_path(session.parent().expect("a session directory"));
+
+    // Killed, as a reboot ends it.
+    drop(spawn_daemon(dir.path()));
+    assert!(up.exists(), "a killed daemon reads as stopped");
+
+    let mut daemon = spawn_daemon(dir.path());
+    let out = qoop(dir.path()).arg("stop").output().expect("qoop stop");
+    assert!(out.status.success(), "{out:?}");
+    assert!(ends_within(&mut daemon, LEAVES_WITHIN), "it did not stop");
+    assert!(!up.exists(), "a stopped daemon still reads as up");
 }

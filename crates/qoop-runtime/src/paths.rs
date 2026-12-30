@@ -642,6 +642,14 @@ fn state_location_from(explicit_runtime: bool, data: Option<PathBuf>, session: &
     }
 }
 
+/// The file in the state directory a daemon keeps while it is up, and takes away when it goes
+/// on purpose: `qoop stop`, or nothing awake and nobody attached. With the file there and no
+/// daemon, the last one was cut off (a reboot, a logout, a crash) and its tabs are still
+/// wanted: what the phone bridge brings back when it starts.
+pub fn up_path(state: &Path) -> PathBuf {
+    state.join("qoopd.up")
+}
+
 /// Where a running bridge listens for "look again" (the doorbell).
 ///
 /// Beside the sessions, in the runtime base, so a daemon can find it from its own session
