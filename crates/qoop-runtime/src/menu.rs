@@ -969,12 +969,36 @@ pub fn menu_keys(menu: &Menu, key: &str, app_cursor: bool) -> Option<MenuKeys> {
     })
 }
 
+/// `text` without the time left in Claude Code's "will automatically block this request in
+/// 1:44", on one row or wrapped: it counts down while the question stays the same. Only a time
+/// right after those words is dropped, every other word still counts.
+fn steady(text: &str) -> String {
+    const BEFORE: [&str; 5] = ["automatically", "block", "this", "request", "in"];
+    let mut words: Vec<&str> = Vec::new();
+    let mut kept = String::with_capacity(text.len());
+    for part in text.split_inclusive(char::is_whitespace) {
+        let word = part.trim_end();
+        let left = word.trim_end_matches(',');
+        let time = left.starts_with(|c: char| c.is_ascii_digit())
+            && left
+                .chars()
+                .all(|c| c.is_ascii_digit() || ":ms".contains(c));
+        if !(time && words.ends_with(&BEFORE)) {
+            kept.push_str(part);
+        }
+        if !word.is_empty() {
+            words.push(word);
+        }
+    }
+    kept
+}
+
 /// What makes two readings the same menu: the command it asks about, its question, its tabs
 /// and every key and label.
 #[allow(clippy::type_complexity)]
-fn identity(m: &Menu) -> (&str, &str, Vec<(&str, bool)>, Vec<(&str, &str)>) {
+fn identity(m: &Menu) -> (String, &str, Vec<(&str, bool)>, Vec<(&str, &str)>) {
     (
-        &m.context,
+        steady(&m.context),
         &m.question,
         m.tabs.iter().map(|t| (t.name.as_str(), t.done)).collect(),
         m.options
@@ -989,14 +1013,14 @@ pub fn same_menu(a: &Menu, b: &Menu) -> bool {
     identity(a) == identity(b)
 }
 
-/// What an answer approves, as a number a client carries back, below 2^53: the whole prompt,
-/// its question and tabs, and every option with the rows under it (the scope of a "don't ask
-/// again"). Process-local: `DefaultHasher` is not stable across Rust releases, so it is only
-/// compared within one daemon (a new binary only refuses an old tap). Never recompute it
-/// anywhere else, in a client or for an older daemon.
+/// What an answer approves, as a number a client carries back, below 2^53: the whole prompt
+/// (a countdown in it left out, see [`steady`]), its question and tabs, and every option with
+/// the rows under it (the scope of a "don't ask again"). Process-local: `DefaultHasher` is not
+/// stable across Rust releases, so it is only compared within one daemon (a new binary only
+/// refuses an old tap). Never recompute it anywhere else, in a client or for an older daemon.
 pub fn seal(menu: &Menu) -> u64 {
     let mut h = DefaultHasher::new();
-    (&menu.prompt, &menu.question).hash(&mut h);
+    (steady(&menu.prompt), &menu.question).hash(&mut h);
     for t in &menu.tabs {
         (&t.name, t.done).hash(&mut h);
     }
@@ -2444,6 +2468,44 @@ mod tests {
             ]))
         };
         assert_ne!(seal(&scope("/tmp")), seal(&scope("/")));
+    }
+
+    /// Claude Code counts down to an automatic no: a tick is no other question, another command
+    /// under the same countdown is.
+    #[test]
+    fn a_countdown_in_the_prompt_does_not_change_the_menu() {
+        let ask = |command: &str, warning: &[&str]| {
+            let mut screen = rows(&["  Bash command", command]);
+            screen.extend(rows(warning));
+            screen.extend(rows(&["Do you want to proceed?", "❯ 1. Yes", "  2. No"]));
+            of(&screen)
+        };
+        let one = |time: &str| {
+            format!(
+                "⚠ Claude Code will automatically block this request in {time}, to avoid holding up an unattended session"
+            )
+        };
+        let (a, b) = (one("1:54"), one("0:09"));
+        let first = ask("  rm -rf /tmp/a", &[&a]);
+        let later = ask("  rm -rf /tmp/a", &[&b]);
+        assert_eq!(seal(&first), seal(&later));
+        assert!(same_menu(&first, &later));
+        let other = ask("  rm -rf /tmp/b", &[&a]);
+        assert_ne!(seal(&first), seal(&other));
+        assert!(!same_menu(&first, &other));
+        let wrapped = |time: &str| {
+            let end = format!("{time}, to avoid holding up an unattended session");
+            seal(&ask(
+                "  rm -rf /tmp/a",
+                &[
+                    "⚠ Claude Code will automatically block this request in",
+                    &end,
+                ],
+            ))
+        };
+        assert_eq!(wrapped("1:54"), wrapped("0:09"));
+        let port = |n: &str| seal(&ask(&format!("  kill-port in {n}"), &[]));
+        assert_ne!(port("8080"), port("9090"));
     }
 
     /// "10" typed would pick 1 first: a key of two digits is none.
