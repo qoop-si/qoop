@@ -57,6 +57,7 @@ pub fn asset_for(os: &str, arch: &str) -> Option<&'static str> {
 }
 
 /// What the newest release is: its version and where this platform's asset lives.
+#[derive(Clone)]
 pub struct Release {
     pub version: String,
     /// The tarball's own name, which is also the name its checksum file is written for.
@@ -170,6 +171,23 @@ pub fn fetch_binary(release: &Release) -> Result<Vec<u8>, String> {
         return Err("the release holds no plain qoop file".to_string());
     }
     std::fs::read(&binary).map_err(|e| format!("the release holds no qoop: {e}"))
+}
+
+/// The release's own SHA-256 of its tarball, for a machine that fetches the tarball itself.
+/// Anything but 64 hex digits is no checksum: what is returned goes into a command.
+pub fn checksum(release: &Release) -> Result<String, String> {
+    let url = release
+        .checksum_url
+        .as_ref()
+        .ok_or_else(|| format!("the release lists no checksum for {}", release.asset))?;
+    let text = String::from_utf8_lossy(&fetch(url, "application/octet-stream", "25", None)?)
+        .to_ascii_lowercase();
+    let sum = text.split_whitespace().next().unwrap_or("");
+    if sum.len() == 64 && sum.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(sum.to_string())
+    } else {
+        Err("the checksum file holds no checksum".to_string())
+    }
 }
 
 /// The version and the asset URL out of one releases API answer, so the parsing is
@@ -378,6 +396,26 @@ pub fn check_sha256(tarball: &Path, checksum_file: &Path) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What goes into another machine's command is 64 hex digits or nothing.
+    #[test]
+    fn a_checksum_is_hex_digits_or_an_error() {
+        let dir = tempfile::tempdir().expect("dir");
+        let file = dir.path().join("q.sha256");
+        let release = Release {
+            version: "0.0.2".to_string(),
+            asset: "q".to_string(),
+            asset_url: String::new(),
+            checksum_url: Some(format!("file://{}", file.display())),
+        };
+        let sum = "aB".repeat(32);
+        std::fs::write(&file, format!("{sum}  q.tar.gz\n")).expect("sum");
+        assert_eq!(checksum(&release), Ok(sum.to_lowercase()));
+        for bad in ["", "abc  q", &format!("{}'  q", "a".repeat(63))] {
+            std::fs::write(&file, bad).expect("sum");
+            assert!(checksum(&release).is_err(), "{bad:?}");
+        }
+    }
 
     const MAC_ARM: &str = "qoop-aarch64-apple-darwin.tar.gz";
 
