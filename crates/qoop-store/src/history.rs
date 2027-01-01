@@ -53,7 +53,6 @@ pub struct History {
 }
 
 struct Segment {
-    first_ordinal: u64,
     /// Buffered, and not for tidiness. A row is a four byte length and a few bytes of text,
     /// so an unbuffered writer makes two `write` calls per row. A terminal streaming a
     /// megabyte a second of short lines produces about 145 000 rows a second, which is
@@ -168,7 +167,6 @@ impl History {
             .map_err(io)?;
         let bytes = data.metadata().map_err(io)?.len();
         self.segment = Some(Segment {
-            first_ordinal: first,
             data: BufWriter::with_capacity(256 * 1024, data),
             index: BufWriter::with_capacity(8 * 1024, index),
             bytes,
@@ -268,11 +266,6 @@ impl History {
     /// rows below this gets them from here rather than from where it asked.
     pub fn first_ordinal(&self) -> Result<u64, StoreError> {
         Ok(segments(&self.dir)?.first().map_or(0, |(o, _)| *o))
-    }
-
-    /// The segment currently being written, for diagnostics.
-    pub fn current_segment(&self) -> Option<u64> {
-        self.segment.as_ref().map(|s| s.first_ordinal)
     }
 }
 

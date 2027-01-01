@@ -14467,11 +14467,6 @@ impl ContainmentScanner {
         self.woken.notified().await;
     }
 
-    /// Whether anything has happened since the last scan.
-    pub fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
     /// Run one scan now, on the blocking pool.
     pub async fn refresh(&self) {
         self.dirty.store(false, Ordering::Relaxed);

@@ -36,14 +36,6 @@ impl RemoteShell {
             _ => format!("{name}={value} {command}"),
         }
     }
-
-    /// Redirect stderr away, in this shell's syntax. `fish` does not accept `2>&1`.
-    pub fn discard_stderr(self, command: &str) -> String {
-        match self {
-            RemoteShell::Fish => format!("{command} 2>/dev/null"),
-            _ => format!("{command} 2>/dev/null"),
-        }
-    }
 }
 
 /// A marker around whatever the remote prints.

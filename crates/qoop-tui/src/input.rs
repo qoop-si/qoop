@@ -34,9 +34,8 @@ pub const HOLD: Duration = Duration::from_millis(10);
 /// is a report, and typing it into the pane would be the one wrong answer.
 const DRAG_HOLD: Duration = Duration::from_secs(1);
 
-/// What opens and closes a bracketed paste.
+/// What opens a bracketed paste.
 pub const PASTE_ON: &[u8] = b"\x1b[200~";
-pub const PASTE_OFF: &[u8] = b"\x1b[201~";
 
 /// How long the start of a paste's opening bracket (`ESC [`, `ESC [ 2`, `ESC [ 20`, `ESC [ 200`)
 /// waits for the rest. Longer than [`HOLD`]: the bytes after it are a paste, and typed as keys
