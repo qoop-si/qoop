@@ -769,12 +769,7 @@ impl ConnectionRegistry {
 impl Connection {
     /// How long this connection has had something outstanding.
     fn behind_for(&self, now: std::time::Instant) -> std::time::Duration {
-        let since = self
-            .progress
-            .last_ack
-            .lock()
-            .unwrap()
-            .unwrap_or(self.admitted);
+        let since = self.progress.waiting_since().unwrap_or(self.admitted);
         now.saturating_duration_since(since)
     }
 }
@@ -2534,9 +2529,27 @@ pub struct Progress {
     pub acked: AtomicU64,
     /// When an acknowledgement last arrived. `None` means none ever has.
     pub last_ack: std::sync::Mutex<Option<std::time::Instant>>,
+    /// When something was last sent to a client that had acknowledged everything before it.
+    pub behind_since: std::sync::Mutex<Option<std::time::Instant>>,
 }
 
 impl Progress {
+    /// Messages handed to the socket. The wait for an ack starts with the first one that is
+    /// owed, not with the last ack: after a quiet minute that one is already old, and the
+    /// sweep would end a healthy connection while its ack is still on the way.
+    pub fn note_sent(&self, messages: u64, now: std::time::Instant) {
+        if messages > 0 && self.outstanding() == 0 {
+            *self.behind_since.lock().unwrap() = Some(now);
+        }
+        self.sent.fetch_add(messages, Ordering::Relaxed);
+    }
+
+    /// Since when this client owes an ack, or last gave one. `None` before either.
+    fn waiting_since(&self) -> Option<std::time::Instant> {
+        let last_ack = *self.last_ack.lock().unwrap();
+        last_ack.max(*self.behind_since.lock().unwrap())
+    }
+
     /// Messages sent and not yet acknowledged.
     pub fn outstanding(&self) -> u64 {
         self.sent
@@ -3057,9 +3070,7 @@ async fn serve_client(
                 if wr.write_all(&buf).await.is_err() {
                     return;
                 }
-                writer_progress
-                    .sent
-                    .fetch_add(rendered as u64, Ordering::Relaxed);
+                writer_progress.note_sent(rendered as u64, std::time::Instant::now());
             }
 
             if writer_renders.is_closed() {
@@ -3922,6 +3933,32 @@ fn news(last: &mut Option<String>, e: &io::Error) -> bool {
     }
     *last = Some(text);
     true
+}
+
+#[cfg(test)]
+mod progress_tests {
+    use super::*;
+
+    /// One screen after a quiet minute was held against the ack before the silence: the next
+    /// sweep ended a healthy link whose ack was still on its way.
+    #[test]
+    fn the_wait_for_an_ack_starts_with_the_first_screen_owed() {
+        let start = std::time::Instant::now();
+        let at = |s| start + std::time::Duration::from_secs(s);
+        let progress = Progress::default();
+        progress.note_sent(1, at(0));
+        assert_eq!(progress.waiting_since(), Some(at(0)));
+        progress.acked.store(1, Ordering::Relaxed);
+        *progress.last_ack.lock().unwrap() = Some(at(1));
+        progress.note_sent(0, at(50));
+        assert_eq!(progress.waiting_since(), Some(at(1)), "nothing was sent");
+        progress.note_sent(1, at(60));
+        assert_eq!(progress.waiting_since(), Some(at(60)));
+        // A client that stopped reading gains no time by being sent more.
+        progress.note_sent(1, at(80));
+        assert_eq!(progress.waiting_since(), Some(at(60)));
+        assert_eq!(progress.outstanding(), 2);
+    }
 }
 
 #[cfg(test)]

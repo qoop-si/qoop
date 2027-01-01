@@ -682,7 +682,11 @@ impl RenderStream {
         }
         let due = if self.paced {
             let until = *self.held_until.get_or_insert(now + PACED_ACK_HOLD);
-            outstanding >= PACED_ACK_EVERY || now >= until
+            // Never held after a silence: a daemon from before `Progress::behind_since` counts
+            // its deadline from the last ack, and ends a link whose next one is late.
+            outstanding >= PACED_ACK_EVERY
+                || now >= until
+                || now.duration_since(self.last_ack) >= ACK_INTERVAL
         } else {
             outstanding >= ACK_EVERY || now.duration_since(self.last_ack) >= ACK_INTERVAL
         };
@@ -1025,6 +1029,11 @@ mod tests {
         assert!(
             paced.renders().due_ack(until).is_some(),
             "sent at its time, whatever was asked in between"
+        );
+        paced.renders.received = 4;
+        assert!(
+            paced.renders().due_ack(until + ACK_INTERVAL).is_some(),
+            "the first screen after a silence is not held"
         );
     }
 
