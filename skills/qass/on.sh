@@ -72,10 +72,17 @@ case "$1" in prompt | send)
         { printf '%s %s %s/T%s\n' "$(date +%s)" "$from" "$name" "${2:-}" >> "@QASS_DATA@/prompted.log"; } 2>/dev/null || true
     fi ;;
 esac
-# Short and private: a socket path past 104 bytes is refused on macOS.
-sock="/tmp/qoop-$(id -u)-ssh"
-mkdir -p "$sock"
-chmod 700 "$sock"
+# The shared connection's socket: in this user's own cache folder, never under a name in /tmp
+# that another user of the computer could make first. A socket path past 104 bytes is refused on
+# macOS, and ssh adds 60 to this one. A folder too deep for that, with a character ssh reads
+# its own way, or that cannot be made private shares no connection; the call still goes out.
+# shortcut: a socket left by a killed stream or a power cut stays, and that remote shares no
+# connection until it is deleted; ask ssh to clear it if calls are ever seen to get slow.
+dir="${XDG_CACHE_HOME:-${HOME:-}/.cache}/qoop"
+sock=none
+if [[ "$dir" =~ ^/[A-Za-z0-9._/-]{1,39}$ ]] && { mkdir -p "$dir" && chmod 700 "$dir"; } 2>/dev/null; then
+    sock="$dir/q-%C"
+fi
 # A call that hangs ends after a minute (killed by SIGALRM, exit 142 in a shell) instead of
 # holding qass's turn: one `context` once held it 15 minutes. The alarm survives the exec, so
 # this stays one process. The stream watch.sh keeps open is never cut; with no perl (a slim
@@ -85,5 +92,5 @@ if [ "$master" = no ] && command -v perl >/dev/null 2>&1; then
     limit=(perl -e 'alarm shift; exec @ARGV or die "on.sh: $!\n"' "${QASS_REMOTE_LIMIT:-60}")
 fi
 exec ${limit[@]+"${limit[@]}"} ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=15 \
-    -o ServerAliveCountMax=3 -o ControlMaster="$master" -o "ControlPath=$sock/%C" \
+    -o ServerAliveCountMax=3 -o ControlMaster="$master" -o "ControlPath=$sock" \
     ${opts[@]+"${opts[@]}"} -- "$host" "$cmd"

@@ -950,6 +950,43 @@ fn on_sh_hands_ssh_a_saved_target_whole_and_nothing_that_runs_a_command_here() {
     }
 }
 
+/// The shared connection's socket is in the person's own cache folder, private to them: a name in
+/// `/tmp` could be made first by another user. Too deep for a socket, nothing is shared.
+#[test]
+fn on_sh_keeps_its_socket_in_a_private_folder_of_the_person() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = Home::new();
+    home.exe("bin/ssh", SSH_STUB);
+    remotes(&home, &[("box", "me@box")]);
+    let on = home.at("d/qoop/qass/.claude/skills/qass/on.sh");
+    let cache = tempfile::tempdir_in("/tmp").expect("a short path");
+    let run = |cache: &std::path::Path| {
+        let mut cmd = home.command(&on);
+        cmd.env("XDG_CACHE_HOME", cache).args(["box", "ls"]);
+        let (ok, _, err) = Home::output(cmd);
+        assert!(ok, "{err}");
+        let log = std::fs::read_to_string(home.at("stub/ssh.log")).expect("log");
+        log.lines().last().expect("a call").to_string()
+    };
+    let call = run(cache.path());
+    let dir = cache.path().join("qoop");
+    let path = format!("-o ControlPath={}/q-%C ", dir.display());
+    assert!(call.contains(&path), "{call}");
+    let mode = std::fs::metadata(&dir).expect("made").permissions().mode();
+    assert_eq!(mode & 0o777, 0o700);
+    // No folder it can use: the call still goes out, on a connection of its own.
+    let file = cache.path().join("file");
+    std::fs::write(&file, "").expect("a file where the folder should be");
+    for unusable in [
+        cache.path().join("deep".repeat(10)),
+        cache.path().join("a b"),
+        file,
+    ] {
+        let call = run(&unusable);
+        assert!(call.contains("-o ControlPath=none "), "{call}");
+    }
+}
+
 /// A remote call that hangs ends at qass's limit instead of holding its turn (one `context`
 /// once held it 15 minutes); the watch stream it keeps open is never cut.
 #[test]

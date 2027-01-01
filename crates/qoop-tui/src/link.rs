@@ -224,7 +224,14 @@ impl Platform {
 /// it takes a host key it has not seen before, since the person just typed that address.
 /// What ssh says when it cannot get in is the error, word for word.
 pub async fn probe(target: &str) -> io::Result<Probe> {
-    let hello = run(target, &remote_command("--hello"), None).await?;
+    ask(target, true).await
+}
+
+/// `probe`, and whether this is the first contact a person asked for. An update is not: it
+/// may run with nobody there, and a machine whose key is not known then is not reached.
+async fn ask(target: &str, first: bool) -> io::Result<Probe> {
+    let transport = transport(target, first);
+    let hello = run_over(transport, &remote_command("--hello"), None).await?;
     // Told apart by what happened, not by what was said: the remote command prints the
     // marker and exits 127 when it finds no qoop, and nothing else does both.
     if hello.marked.is_some() && hello.status == Some(127) {
@@ -407,7 +414,7 @@ pub enum Update {
 /// on the new file at once: only for an update a person asked for. A qoop there as new as this one, or newer, is left
 /// alone: nothing is ever moved backwards.
 pub async fn update(target: &str, version: &str, reload: bool) -> io::Result<Update> {
-    let Probe::Ready { version: disk } = probe(target).await? else {
+    let Probe::Ready { version: disk } = ask(target, false).await? else {
         return Err(io::Error::other("no qoop is there any more"));
     };
     if !qoop_runtime::paths::is_newer_version(version, &disk) {
@@ -447,7 +454,7 @@ pub async fn update(target: &str, version: &str, reload: bool) -> io::Result<Upd
     // Another window or another Mac swapped first, maybe to another version than this one:
     // what is on disk now is asked again, and that is what its daemon moves to.
     if swapped.status == Some(SWAPPED_MEANWHILE) {
-        let Probe::Ready { version } = probe(target).await? else {
+        let Probe::Ready { version } = ask(target, false).await? else {
             return Err(io::Error::other("no qoop is there any more"));
         };
         return Ok(Update::OnDisk(version, None));
@@ -705,10 +712,27 @@ impl Answer {
 /// block of input must be taken within 30 seconds, so a stalled link fails without a slow
 /// one being cut off.
 async fn run(target: &str, command: &str, input: Option<Vec<u8>>) -> io::Result<Answer> {
-    let mut transport = SshTransport::new(target).batch().accept_new_host();
-    if let Some(path) = control_path() {
-        transport = transport.with_control_path(path);
+    run_over(transport(target, false), command, input).await
+}
+
+/// How a command reaches `target`: never asking, and taking a host key not seen before only on
+/// the `first` contact. Everything after it finds the key that one stored.
+fn transport(target: &str, first: bool) -> SshTransport {
+    let mut transport = SshTransport::new(target).batch();
+    if first {
+        transport = transport.accept_new_host();
     }
+    match control_path() {
+        Some(path) => transport.with_control_path(path),
+        None => transport,
+    }
+}
+
+async fn run_over(
+    transport: SshTransport,
+    command: &str,
+    input: Option<Vec<u8>>,
+) -> io::Result<Answer> {
     let argv = transport.argv(command);
     let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
@@ -1083,6 +1107,20 @@ mod tests {
         let out = stage(home.path(), FAKE, FAKE.len());
         assert!(!out.status.success());
         assert!(!bin.join("qoop").exists());
+    }
+
+    /// An unseen host key is taken on the first contact only: every later command, an update
+    /// with nobody there among them, leaves the person's own ssh settings as they are.
+    #[test]
+    fn only_the_first_contact_takes_a_new_host_key() {
+        let trusts = |first| {
+            transport("host", first)
+                .argv("true")
+                .iter()
+                .any(|a| a.starts_with("StrictHostKeyChecking"))
+        };
+        assert!(trusts(true));
+        assert!(!trusts(false));
     }
 
     /// An ssh that cannot get in says why, and that is what is shown; with nothing said, the
