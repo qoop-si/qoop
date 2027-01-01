@@ -543,3 +543,77 @@ fn the_closing_words_are_a_flag_the_report_takes() {
     assert!(!err.contains("unknown flag"), "{err}");
     assert!(err.contains("refused"), "it reached the daemon: {err}");
 }
+
+/// A watch prints the whole fleet each time, over ssh for a remote: the next tool call of a
+/// working agent is not worth that, the end of its turn is, and the line then carries the rest.
+#[test]
+fn a_watch_is_quiet_about_the_next_tool_call_and_not_about_the_state() {
+    use std::io::BufRead;
+    let daemon = Daemon::start();
+    let mut watch = qoop_testkit::sandboxed(env!("CARGO_BIN_EXE_qoop"))
+        .args(["agents", "--watch", "--json"])
+        .env("QOOP_RUNTIME_DIR", daemon.dir.path())
+        .env("XDG_CONFIG_HOME", daemon.dir.path().join("config"))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the watch");
+    let out = watch.stdout.take().expect("stdout");
+    let (tx, lines) = std::sync::mpsc::channel::<serde_json::Value>();
+    std::thread::spawn(move || {
+        for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            let rows: serde_json::Value = serde_json::from_str(&line).expect("a JSON array");
+            let _ = tx.send(rows[0].clone());
+        }
+    });
+    // Listening before the turn starts, however slowly the watch came up.
+    lines
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the first listing");
+    let qoop = env!("CARGO_BIN_EXE_qoop");
+    let script = daemon.dir.path().join("turn.sh");
+    let tool = |n: u32| {
+        format!(
+            "'{qoop}' hook-report --state working --event tool --label 'Read {n}.rs'\nsleep 0.5\n"
+        )
+    };
+    std::fs::write(
+        &script,
+        format!(
+            "{}'{qoop}' hook-report --state idle\nsleep 60\n",
+            (1..=5).map(tool).collect::<String>()
+        ),
+    )
+    .expect("script");
+    daemon.qoop(&[
+        "send",
+        "1",
+        &format!("sh '{}'", script.display()),
+        "--enter",
+    ]);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut working = Vec::new();
+    let mut ended = false;
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        let Ok(row) = lines.recv_timeout(left) else {
+            break;
+        };
+        match row["state"].as_str() {
+            Some("working") => working.push(row["activity"].as_str().unwrap_or("").to_string()),
+            _ if !working.is_empty() => {
+                ended = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    let _ = watch.kill();
+    let _ = watch.wait();
+    assert!(ended, "the end of the turn was never printed: {working:?}");
+    let tools: std::collections::BTreeSet<_> = working.iter().filter(|a| !a.is_empty()).collect();
+    assert!(
+        tools.len() < 5,
+        "every tool call printed the whole listing again: {working:?}"
+    );
+}

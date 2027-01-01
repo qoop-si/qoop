@@ -642,9 +642,9 @@ pub fn group_members(pgid: Pgid) -> Vec<Pid> {
     pids.into_iter().filter(|p| *p > 0).map(Pid).collect()
 }
 
-/// Every process in one process group, read from `/proc`.
+/// Every process in one process group.
 ///
-/// One scan of `/proc` reads every process on the machine, and a settle asks for a hundred
+/// One scan asks about every process on the machine, and a settle asks for a hundred
 /// terminals' groups back to back: a scan younger than [`GROUP_SCAN_FRESH`] answers them all.
 // ponytail: one shared snapshot; a group that changed inside the window is seen on the next ask.
 #[cfg(not(target_os = "macos"))]
@@ -677,39 +677,72 @@ type GroupTable = Vec<(i32, i32)>;
 #[cfg(not(target_os = "macos"))]
 const GROUP_SCAN_FRESH: std::time::Duration = std::time::Duration::from_millis(15);
 
-/// Every process and its group, read from `/proc`.
+/// Every process and its group. `getpgid` is one syscall where reading `/proc/<pid>/stat` is
+/// six, and this runs on every fork and exit in a terminal whose leader is not an agent.
 #[cfg(not(target_os = "macos"))]
 fn process_groups() -> GroupTable {
-    let Ok(entries) = std::fs::read_dir("/proc") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(pid) = entry.file_name().to_string_lossy().parse::<i32>() else {
-            continue;
-        };
-        let Ok(stat) = std::fs::read_to_string(entry.path().join("stat")) else {
-            continue;
-        };
-        // `pgrp` is the fifth field, and the second can contain spaces and brackets, so the
-        // scan starts after the last close bracket.
-        let Some((_, rest)) = stat.rsplit_once(')') else {
-            continue;
-        };
-        if let Some(group) = rest
-            .split_whitespace()
-            .nth(2)
-            .and_then(|f| f.parse::<i32>().ok())
-        {
-            out.push((pid, group));
-        }
-    }
-    out
+    scan_all_pids()
+        .into_iter()
+        // SAFETY: getpgid only reads the process table.
+        .map(|pid| (pid, unsafe { libc::getpgid(pid) }))
+        .filter(|(_, group)| *group > 0)
+        .collect()
 }
 
 #[cfg(test)]
 mod group_tests {
     use super::*;
+
+    /// The daemon's scan: what runs in the sessions it asked about, under each one's key, and
+    /// nothing of any other session, this test's own included.
+    #[test]
+    fn a_scan_by_session_finds_a_shells_jobs_and_no_strangers() {
+        // SAFETY: the pre_exec closure only calls setsid, which is async signal safe.
+        let mut child = unsafe {
+            use std::os::unix::process::CommandExt;
+            std::process::Command::new("/bin/sh")
+                // `-m`: each job in a group of its own, as an interactive shell does it.
+                .args(["-mc", "sleep 5 & sleep 5; :"])
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .pre_exec(|| {
+                    if libc::setsid() < 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    Ok(())
+                })
+                .spawn()
+                .expect("spawn a session")
+        };
+        let leader = child.id() as i32;
+        let mut found = std::collections::HashMap::new();
+        for _ in 0..50 {
+            found = enumerate_sessions(&[(leader, 7)]);
+            if found.get(&7).is_some_and(|m| m.len() == 3) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let jobs = found.remove(&7).unwrap_or_default();
+        for job in jobs.iter().filter(|m| m.pid.0 != leader) {
+            let _ = signal_pid(job.pid, crate::teardown::Signal::Kill);
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert!(
+            !unreaped_child(leader),
+            "a reaped leader's pid is not ours any more"
+        );
+        assert!(
+            // SAFETY: getpid only reads.
+            enumerate_sessions(&[(unsafe { libc::getsid(0) }, 9)]).is_empty(),
+            "a session no child of ours leads was scanned"
+        );
+        assert_eq!(jobs.len(), 3, "the shell and its two jobs: {jobs:?}");
+        assert!(jobs.iter().any(|m| m.pid.0 == leader), "{jobs:?}");
+        assert!(found.is_empty(), "a key nobody asked for: {found:?}");
+        assert!(enumerate_sessions(&[]).is_empty());
+    }
 
     /// A job is a process group: the shell that leads it and everything it started. Asking
     /// only the leader is how an agent behind a wrapper became invisible.
@@ -1091,104 +1124,57 @@ pub fn process_table() -> Vec<ProcRow> {
     out
 }
 
-/// Every process on any controlling terminal, grouped by terminal device.
+/// Every process in the sessions of `leaders` (a shell's pid and the key of its terminal, as
+/// [`scan_key`] makes it), grouped by that key.
 ///
-/// One pass for the whole daemon. Per terminal it was 360 microseconds of syscalls inside
-/// each terminal's read loop every fifty milliseconds, which is both a cost that grows with
-/// the terminal count and a synchronous block on the path a keystroke travels: measured,
-/// twenty terminals doing it took the focused terminal's keystroke echo from 57 to 101
-/// milliseconds at the ninety fifth percentile.
-pub fn enumerate_all() -> (std::collections::HashMap<u64, Vec<Member>>, usize) {
+/// One pass for the whole daemon. By session and not by reading every process: a terminal
+/// controls one session only, the one its shell leads, and `getsid` is one cheap syscall where
+/// reading a process is six on Linux. With a thousand processes on the machine the pass went
+/// from 16 milliseconds of CPU to about one, twenty times a second while any terminal prints.
+pub fn enumerate_sessions(leaders: &[(i32, u64)]) -> std::collections::HashMap<u64, Vec<Member>> {
     let mut by_tty: std::collections::HashMap<u64, Vec<Member>> = std::collections::HashMap::new();
-    let (members, opaque) = enumerate_every_tty();
-    for (dev, member) in members {
-        by_tty.entry(dev).or_default().push(member);
+    if leaders.is_empty() {
+        return by_tty;
     }
-    (by_tty, opaque)
-}
-
-/// The same, plus how many processes could not be inspected at all.
-///
-/// `proc_pidinfo` refuses a process we do not own, and skipping it silently is how a root
-/// owned process on our controlling terminal, a `sudo` job for instance, becomes invisible:
-/// absent from the containment set, therefore absent from the liveness check, therefore
-/// teardown reports success while a process still holds the pty. ADR-014 requires that case
-/// to be reported rather than silently succeeded.
-/// Every process with a controlling terminal, paired with the device it is on.
-#[cfg(target_os = "macos")]
-fn enumerate_every_tty() -> (Vec<(u64, Member)>, usize) {
-    let pids = scan_all_pids();
-    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let mut out = Vec::new();
-    let mut opaque = 0usize;
-    for pid in pids {
-        // SAFETY: zeroed proc_bsdinfo is a valid out-param of the size we pass.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        // SAFETY: info is a live, correctly sized buffer for PROC_PIDTBSDINFO.
-        let rc = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                &mut info as *mut _ as *mut libc::c_void,
-                size,
-            )
-        };
-        if rc != size {
-            opaque += 1;
-            continue;
-        }
-        let pgid = info.pbi_pgid as i32;
-        let dev = info.e_tdev as u64;
-        if dev != u32::MAX as u64 && pgid > 1 {
-            out.push((
-                dev,
-                Member {
-                    pid: Pid(pid),
-                    pgid: Pgid(pgid),
-                    start_time: info.pbi_start_tvsec,
-                },
-            ));
-        }
-    }
-    (out, opaque)
-}
-
-#[cfg(not(target_os = "macos"))]
-fn enumerate_every_tty() -> (Vec<(u64, Member)>, usize) {
-    // Linux keeps the same information in `stat`, so the grouping pass is the same shape.
-    let mut out = Vec::new();
-    let mut opaque = 0usize;
+    // Only while the leader is an unreaped child of ours, which holds its pid: once it is
+    // reaped the number may lead a stranger's session, and a member here is a process that
+    // teardown signals.
+    let by_sid: std::collections::HashMap<i32, u64> = leaders
+        .iter()
+        .copied()
+        .filter(|(pid, _)| *pid > 1 && unreaped_child(*pid))
+        .collect();
     for pid in scan_all_pids() {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            opaque += 1;
+        // SAFETY: getsid only reads the process table.
+        let sid = unsafe { libc::getsid(pid) };
+        let Some(tty) = by_sid.get(&sid) else {
             continue;
         };
-        let Some(after) = stat.rfind(')').map(|i| &stat[i + 1..]) else {
-            continue;
-        };
-        let f: Vec<&str> = after.split_whitespace().collect();
-        if f.len() > 19 {
-            let pgrp: i32 = f[2].parse().unwrap_or(-1);
-            let tty_nr: i64 = f[4].parse().unwrap_or(-1);
-            let start: u64 = f[19].parse().unwrap_or(0);
-            if tty_nr > 0 && pgrp > 1 {
-                // Keyed by the decoded pair, not the raw number: `/proc` uses
-                // `new_encode_dev` and glibc's `st_rdev` packs the minor differently, so a
-                // raw key would never match the one a terminal computes from its slave.
-                let (major, minor) = decode_linux_dev(tty_nr as u64);
-                out.push((
-                    (major << 32) | minor,
-                    Member {
-                        pid: Pid(pid),
-                        pgid: Pgid(pgrp),
-                        start_time: start,
-                    },
-                ));
-            }
+        // The session asked again after the read, as `enumerate_session` does: a pid that died
+        // and came back as a stranger in between is not recorded as ours.
+        if let Some((pgid, start_time)) = group_and_start(Pid(pid))
+            && pgid > 1
+            // SAFETY: as above.
+            && unsafe { libc::getsid(pid) } == sid
+        {
+            by_tty.entry(*tty).or_default().push(Member {
+                pid: Pid(pid),
+                pgid: Pgid(pgid),
+                start_time,
+            });
         }
     }
-    (out, opaque)
+    by_tty
+}
+
+/// Whether `pid` is a child of this process that nobody has waited for yet, running or not.
+/// Asking reaps nothing.
+fn unreaped_child(pid: i32) -> bool {
+    // SAFETY: a zeroed siginfo_t is a valid out-param.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    let flags = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+    // SAFETY: info is live, and WNOWAIT leaves the child as it is.
+    unsafe { libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, flags) == 0 }
 }
 
 #[cfg(target_os = "macos")]

@@ -1516,9 +1516,6 @@ impl Daemon {
         let _ = store.run(|s| s.tidy_asks(crate::store::now())).await;
         let agents = Arc::new(crate::agents::AgentRegistry::new()?);
         let scanner = Arc::new(ContainmentScanner::default());
-        // One pass before the first terminal exists, so a terminal created immediately has
-        // a set to absorb rather than an empty map.
-        scanner.refresh().await;
         let stopping = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let mut books = Bookkeeping::new(store.clone(), stopping.clone());
         let up = paths::up_path(state);
@@ -1854,6 +1851,7 @@ impl Daemon {
         // G2.2 asserts: the cost of being idle cannot depend on how many unrelated
         // processes the host happens to be running.
         let scanning = self.scanner.clone();
+        let leading = self.agents.clone();
         tokio::spawn(async move {
             loop {
                 // Parked until something happens, then rate limited. Nothing changed, so
@@ -1866,7 +1864,7 @@ impl Daemon {
                 // appeared. The last terminal's final output costs one scan, then this parks.
                 scanning.wait_for_activity().await;
                 tokio::time::sleep(CONTAINMENT_SCAN_INTERVAL).await;
-                scanning.refresh().await;
+                scanning.refresh(leading.leaders()).await;
             }
         });
 
@@ -9445,6 +9443,11 @@ impl RestoreReport {
 /// opens it again as a shell, resuming its agent, in its place.
 async fn adopt_terminals(into: &Restore, handoff: crate::handoff::Handoff) -> Vec<u32> {
     let mut adopted = Vec::new();
+    // What runs in each of them, looked at once while every shell still has its terminal: one
+    // that is refused below never registers its shell, so no later scan would see it.
+    let leaders = handoff.terminals.iter();
+    let leaders = leaders.map(|c| (c.child, sys::scan_key(c.tty_dev)));
+    into.scanner.refresh(leaders.collect()).await;
     for carried in handoff.terminals {
         let (id, tty_dev, child, start) = (
             carried.id,
@@ -14467,15 +14470,14 @@ impl ContainmentScanner {
         self.woken.notified().await;
     }
 
-    /// Run one scan now, on the blocking pool.
-    pub async fn refresh(&self) {
+    /// Run one scan now, on the blocking pool, over the sessions of these leaders.
+    pub async fn refresh(&self, leaders: Vec<(i32, u64)>) {
         self.dirty.store(false, Ordering::Relaxed);
-        // The scan's own unreadable count is every other user's process on the machine,
-        // which says nothing about one terminal. Teardown reports the ones in its session.
-        let Ok((by_tty, _)) = crate::blocking::run_on(
-            crate::blocking::Pool::Lifecycle,
-            qoop_pty::sys::enumerate_all,
-        )
+        // A member that could not be read is not counted here: teardown reports the ones in
+        // its session.
+        let Ok(by_tty) = crate::blocking::run_on(crate::blocking::Pool::Lifecycle, move || {
+            qoop_pty::sys::enumerate_sessions(&leaders)
+        })
         .await
         else {
             return;
@@ -14487,9 +14489,9 @@ impl ContainmentScanner {
 
 /// How often the containment set is refreshed while the terminal is producing output.
 ///
-/// A scan costs 360 microseconds, measured on this machine, so at this interval continuous
-/// output costs 7 milliseconds of CPU per second, and an idle terminal costs nothing at
-/// all, which is the state the idle budgets are about.
+/// A scan costs about a millisecond with a thousand processes on the machine, so at this
+/// interval continuous output costs about 20 milliseconds of CPU per second, and an idle
+/// terminal costs nothing at all, which is the state the idle budgets are about.
 ///
 /// The interval is also the width of the window in which a job can be started and the
 /// terminal closed without the job ever being seen. 250 milliseconds was the first value
