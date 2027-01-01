@@ -39,7 +39,7 @@ pick a pet and signs you in. Then type `claude` or `codex` in it. macOS and Linu
 | **agent** | Claude Code, Codex and the like, running in a qoop tab. Its dot says what it is doing: breathing while it works, an empty ring when it wants you. |
 | **space** | one project: a group of tabs named after it, in its own colour. |
 | **server** | another computer over ssh. Its spaces sit beside yours and keep working while your laptop sleeps. |
-| **phone** | the same agents on Android ([APK](https://qoop.si/releases/latest/qoop-android-arm64.apk)) and in any browser ([qoop.si/app](https://qoop.si/app)). It buzzes when one asks, finishes or fails; answer from there. |
+| **phone** | the same agents on Android ([APK](https://qoop.si/releases/latest/qoop-android-arm64.apk)) and in any browser ([qoop.si/app](https://qoop.si/app)). The Android app buzzes when one asks, finishes or fails; answer from either. |
 
 `ctrl-a tab` jumps to the agent that needs you. `ctrl-q` leaves; everything keeps running.
 

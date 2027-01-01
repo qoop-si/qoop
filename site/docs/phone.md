@@ -13,6 +13,9 @@ Download [qoop-android-arm64.apk](https://qoop.si/releases/latest/qoop-android-a
 Play Protect says it has not seen an app from this developer, tap More details, then Install
 anyway: qoop is not on Google Play yet, it is coming soon.
 
+The microphone beside the message box takes what you say as text, and Read aloud speaks an
+agent's message; Settings has the language, the speed and the voice.
+
 The app sends notifications: turn them on there and the phone tells you when an agent blocks,
 finishes or fails. Each new release then shows up in the app's Settings as Update to qoop and
 the version: tap it, and the app downloads it and installs it over itself, keeping your sign-in.
