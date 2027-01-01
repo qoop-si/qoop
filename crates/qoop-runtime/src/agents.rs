@@ -1349,6 +1349,11 @@ impl AgentRegistry {
         self.leaders.lock().unwrap().insert(stream, (pid, tty));
     }
 
+    /// Every running terminal's leader pid and terminal device, for the containment scan.
+    pub fn leaders(&self) -> Vec<(i32, u64)> {
+        self.leaders.lock().unwrap().values().copied().collect()
+    }
+
     /// A terminal's leader pid and terminal device, while it runs.
     pub fn leader_of(&self, stream: u32) -> Option<(i32, u64)> {
         self.leaders.lock().unwrap().get(&stream).copied()

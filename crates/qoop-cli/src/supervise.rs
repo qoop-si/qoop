@@ -338,7 +338,8 @@ fn stashed_touches(stashed: Vec<client::Incoming>, watched: &[u32]) -> bool {
 /// one entry, `default`, kept so a reader of `--all` still finds its rows under a name.
 pub(crate) type Sessions = BTreeMap<String, Vec<AgentRow>>;
 
-/// `qoop agents --watch`: the index now, then again each time it reads differently.
+/// `qoop agents --watch`: the index now, then again each time it reads differently in
+/// anything but a working agent's `activity`.
 ///
 /// Woken by the daemon's own news on this connection, never by a timer: a watcher over
 /// a quiet session costs nothing. What it prints is the whole index each time, since a
@@ -349,18 +350,31 @@ pub(crate) fn run_watch(
 ) -> std::io::Result<()> {
     use std::io::Write;
 
-    let line = |rows: &[AgentRow], spaces: &[WorkspaceRow]| {
+    let listing = |rows: Vec<AgentRow>, spaces: &[WorkspaceRow]| {
         line(
-            &Sessions::from([(paths::DEFAULT_SESSION.to_string(), rows.to_vec())]),
+            &Sessions::from([(paths::DEFAULT_SESSION.to_string(), rows)]),
             spaces,
         )
+    };
+    // The listing, and the same without what each working agent is doing this second. That
+    // changes on every tool call and nothing else with it, and over ssh each reprint is the
+    // whole fleet. A failed agent's says why it failed, so that one is compared.
+    let line = |rows: &[AgentRow], spaces: &[WorkspaceRow]| -> std::io::Result<Said> {
+        let mut still = rows.to_vec();
+        for row in still.iter_mut().filter(|row| row.state == "working") {
+            row.activity = None;
+        }
+        Ok(Said {
+            text: listing(rows.to_vec(), spaces)?,
+            still: listing(still, spaces)?,
+        })
     };
     let rt = tokio::runtime::Runtime::new()?;
     let watch = async move {
         let mut last = String::new();
         // Printed only when it changes, so a watcher that reconnects says nothing new.
-        let mut say = |text: String| -> std::io::Result<bool> {
-            if text == last {
+        let mut say = |Said { text, still }: Said| -> std::io::Result<bool> {
+            if still == last {
                 return Ok(true);
             }
             let mut out = std::io::stdout().lock();
@@ -368,7 +382,7 @@ pub(crate) fn run_watch(
             if writeln!(out, "{text}").and_then(|()| out.flush()).is_err() {
                 return Ok(false);
             }
-            last = text;
+            last = still;
             Ok(true)
         };
         loop {
@@ -403,6 +417,12 @@ pub(crate) fn run_watch(
             () = reader_gone() => Ok(()),
         }
     })
+}
+
+/// One listing of a watch: what it prints, and what it is compared by.
+struct Said {
+    text: String,
+    still: String,
 }
 
 /// How long a watch waits for a daemon that just dropped before it says nothing is awake.
@@ -458,8 +478,8 @@ fn daemon_gone(e: &std::io::Error) -> bool {
 /// Follow one daemon's agents until it goes, printing each change through `say`.
 async fn follow(
     link: &mut Link,
-    line: &impl Fn(&[AgentRow], &[WorkspaceRow]) -> std::io::Result<String>,
-    say: &mut impl FnMut(String) -> std::io::Result<bool>,
+    line: &impl Fn(&[AgentRow], &[WorkspaceRow]) -> std::io::Result<Said>,
+    say: &mut impl FnMut(Said) -> std::io::Result<bool>,
 ) -> std::io::Result<()> {
     let mut unsubscribed = false;
     loop {

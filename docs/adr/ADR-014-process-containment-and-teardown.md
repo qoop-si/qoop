@@ -327,8 +327,10 @@ enumeration started at teardown finds nothing whenever the child exited by itsel
 the common case. The set is therefore refreshed while the child is alive, on output,
 throttled by `CONTAINMENT_SCAN_INTERVAL`.
 
-The interval is a real trade. A scan costs 360 microseconds, so 50 milliseconds means 7
-milliseconds of CPU per second of continuous output and nothing at all while idle. It is
+The interval is a real trade. A scan asks `getsid` of every process and reads only the ones in
+a session one of our shells leads: about one millisecond with a thousand processes, so 50
+milliseconds means about 20 milliseconds of CPU per second of continuous output and nothing at
+all while idle. Reading every process instead cost 16 milliseconds a scan on Linux. It is
 also the width of the window in which a job can be started and the terminal closed without
 that job ever being seen. The first value was 250 milliseconds, which sounded conservative
 and was useless: a scripted session that starts a background job and exits runs end to end

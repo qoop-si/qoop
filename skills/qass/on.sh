@@ -92,5 +92,5 @@ if [ "$master" = no ] && command -v perl >/dev/null 2>&1; then
     limit=(perl -e 'alarm shift; exec @ARGV or die "on.sh: $!\n"' "${QASS_REMOTE_LIMIT:-60}")
 fi
 exec ${limit[@]+"${limit[@]}"} ssh -o BatchMode=yes -o ConnectTimeout=3 -o ServerAliveInterval=15 \
-    -o ServerAliveCountMax=3 -o ControlMaster="$master" -o "ControlPath=$sock" \
+    -o ServerAliveCountMax=3 -o Compression=yes -o ControlMaster="$master" -o "ControlPath=$sock" \
     ${opts[@]+"${opts[@]}"} -- "$host" "$cmd"
