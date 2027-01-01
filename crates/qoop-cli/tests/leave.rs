@@ -264,8 +264,13 @@ fn a_killed_daemon_still_reads_as_up_and_a_stopped_one_does_not() {
     let session = qoop_testkit::socket_in(dir.path());
     let up = qoop_runtime::paths::up_path(session.parent().expect("a session directory"));
 
-    // Killed, as a reboot ends it.
-    drop(spawn_daemon(dir.path()));
+    // Killed, as a reboot ends it, once it said that it is up: it listens before that.
+    let daemon = spawn_daemon(dir.path());
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while Instant::now() < deadline && !up.exists() {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    drop(daemon);
     assert!(up.exists(), "a killed daemon reads as stopped");
 
     let mut daemon = spawn_daemon(dir.path());
