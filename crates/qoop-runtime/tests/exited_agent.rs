@@ -258,6 +258,15 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
     // once typed the line without it, and no run since has shown why).
     let held_at_start = d.agents_arc().launch_of(tab);
 
+    // Switched by hand while it ran: the resume must not put it back in bypass.
+    let left = r#"{"type":"permission-mode","permissionMode":"auto"}"#;
+    std::fs::create_dir_all(account.join("projects/-w")).expect("the account's project");
+    std::fs::write(
+        account.join(format!("projects/-w/{SESSION}.jsonl")),
+        format!("{left}\n"),
+    )
+    .expect("the transcript");
+
     kill(pid);
     let row = wait_exited(&mut c, tab, Duration::from_secs(25)).await;
     assert_eq!(row["program"], "claude", "{row}");
@@ -287,7 +296,7 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
     let given = std::fs::read_to_string(env.seen_env()).expect("the environment it ran in");
     assert_eq!(
         args.lines().collect::<Vec<_>>(),
-        ["--resume", SESSION, "--dangerously-skip-permissions"],
+        ["--resume", SESSION, "--allow-dangerously-skip-permissions"],
         "held at the start {held_at_start:?}, at the wake {held_at_wake:?}, stored \
          {stored:?}, ran with {given:?}"
     );
@@ -523,6 +532,53 @@ async fn a_cold_restore_types_the_flags_and_account_the_recorder_kept() {
         ["--resume", SESSION, "--dangerously-skip-permissions"]
     );
     assert_eq!(given, [account.display().to_string().as_str(), "unset"]);
+}
+
+/// A tab started in bypass and switched by hand comes back in the mode it was left in, which
+/// Claude restores itself once the skip flag does not overrule it. The file only ever takes
+/// the flag away: a tab that was never given it does not get it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_does_not_put_a_switched_tab_back_in_bypass() {
+    const SKIP: &str = "--dangerously-skip-permissions";
+    const ALLOW: &str = "--allow-dangerously-skip-permissions";
+    let _seen = SEEN.lock().await;
+    let file = |root: &Path| root.join(format!("projects/-w/{SESSION}.jsonl"));
+    let default = file(&env().dir.path().join("config"));
+    let before = std::fs::read_to_string(&default).expect("the transcript");
+    // An account of its own, whose copy of the conversation is the one Claude goes on with.
+    let account = env().dir.path().join("account-mode");
+    std::fs::create_dir_all(account.join("projects/-w")).expect("the account's folder");
+    let row =
+        |mode: &str| format!("{{\"type\":\"permission-mode\",\"permissionMode\":\"{mode}\"}}\n");
+    let cases: [(&[&str], _, _, _); 7] = [
+        (&[SKIP], Some("auto"), None, ALLOW),
+        (&[SKIP], Some("bypassPermissions"), None, SKIP),
+        (&[SKIP], None, None, SKIP),
+        (&[ALLOW], Some("bypassPermissions"), None, ALLOW),
+        (&[SKIP], Some("bypassPermissions"), Some("plan"), ALLOW),
+        // Held once the tab was woken in a safer mode.
+        (&[ALLOW, SKIP], Some("bypassPermissions"), None, SKIP),
+        (&[ALLOW, SKIP], None, None, ALLOW),
+    ];
+    for (flags, mode, in_account, typed) in cases {
+        std::fs::write(&default, mode.map_or(before.clone(), row)).expect("write");
+        let mut vars = Vec::new();
+        if let Some(mode) = in_account {
+            std::fs::write(file(&account), row(mode)).expect("write");
+            vars.push([
+                "CLAUDE_CONFIG_DIR".to_string(),
+                account.display().to_string(),
+            ]);
+        }
+        let kept = serde_json::json!({"program": "claude", "flags": flags, "env": vars});
+        let (args, _) = cold_restore(Some(("claude", kept.to_string()))).await;
+        assert_eq!(
+            args,
+            ["--resume", SESSION, typed],
+            "{flags:?}, left in {mode:?}, in the account {in_account:?}"
+        );
+    }
+    std::fs::write(&default, before).expect("write");
 }
 
 /// A stored row is data on a disk: whatever it says, only what the manifest lists is typed,

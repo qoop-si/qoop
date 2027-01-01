@@ -973,8 +973,8 @@ impl AgentRegistry {
     /// The one place an agent process is identified, shared by every site that mints an
     /// identity (a new leader, a wrapper looked at again, an exec): when the answer is an
     /// agent, what it was launched with replaces what was held, or clears it when this
-    /// launch has nothing to repeat. A shell or another reading leaves it, since the agent
-    /// that just ended is the one a resume is typed for.
+    /// launch has nothing to repeat (`note_launch` has the one exception). A shell or another
+    /// reading leaves it, since the agent that just ended is the one a resume is typed for.
     fn read_identity(&self, stream: u32, pid: Pid, generation: GenerationId) -> AgentIdentity {
         let (identity, read) = identity_of(pid, generation);
         self.note_launch(stream, &identity, read);
@@ -994,7 +994,19 @@ impl AgentRegistry {
         };
         let mut held = self.launch.lock().unwrap();
         match read {
-            Some(Some(launch)) => {
+            Some(Some(mut launch)) => {
+                // Woken in a safer mode, the agent runs with the flag that only allows bypass
+                // (`in_the_mode_left`). The flag it was given first is held beside it, or a
+                // tab put back in bypass would not come back in it.
+                let has = |l: &qoop_detect::Launch, flag| l.flags.iter().any(|f| f == flag);
+                if let Some(old) = held.get(&stream)
+                    && old.program == launch.program
+                    && has(old, CLAUDE_SKIP)
+                    && has(&launch, CLAUDE_ALLOW_SKIP)
+                    && !has(&launch, CLAUDE_SKIP)
+                {
+                    launch.flags.push(CLAUDE_SKIP.into());
+                }
                 held.insert(stream, launch);
             }
             Some(None) => {
@@ -2682,6 +2694,11 @@ fn launch_of_process(program: &str, pid: Pid, argv: &[String]) -> LaunchRead {
     }))
 }
 
+/// Claude's flag that starts it in bypass, over any mode it would restore by itself.
+pub(crate) const CLAUDE_SKIP: &str = "--dangerously-skip-permissions";
+/// Claude's flag that only lets the person choose bypass.
+pub(crate) const CLAUDE_ALLOW_SKIP: &str = "--allow-dangerously-skip-permissions";
+
 /// What reading a process for its launch found: `None` when it could not be read, and
 /// `Some(None)` when it was read and there is nothing a resume repeats.
 type LaunchRead = Option<Option<qoop_detect::Launch>>;
@@ -3201,6 +3218,21 @@ mod tests {
         r.note_launch(1, &known("codex", true), None);
         assert_eq!(r.launch_of(1), None, "another program's launch goes");
         r.note_launch(1, &known("claude", true), Some(Some(held())));
+        // Woken with the allow flag in its place, it may still be put back in bypass.
+        let flagged = |flag: &str| qoop_detect::Launch {
+            flags: vec![flag.into()],
+            ..held()
+        };
+        let (skip, allow) = (
+            flagged("--dangerously-skip-permissions"),
+            flagged("--allow-dangerously-skip-permissions"),
+        );
+        r.note_launch(1, &known("claude", true), Some(Some(skip.clone())));
+        r.note_launch(1, &known("claude", true), Some(Some(allow.clone())));
+        let both = [allow.flags.clone(), skip.flags].concat();
+        assert_eq!(r.launch_of(1).map(|l| l.flags), Some(both));
+        r.note_launch(2, &known("claude", true), Some(Some(allow.clone())));
+        assert_eq!(r.launch_of(2), Some(allow), "a skip flag was made up");
         r.note_launch(1, &known("claude", true), Some(None));
         assert_eq!(r.launch_of(1), None, "read, and nothing to repeat");
     }
