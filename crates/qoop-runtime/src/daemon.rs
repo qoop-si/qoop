@@ -3770,14 +3770,7 @@ pub(crate) fn agent_dirs() -> Option<qoop_parsed::Dirs> {
 /// ponytail: tail window only; a session whose last title sits further back
 /// than this reads as untitled until Claude writes the pair again.
 fn claude_session_title_at(path: &Path) -> Option<String> {
-    use std::io::{Read, Seek, SeekFrom};
-    const TAIL: u64 = 1 << 20;
-    let mut file = std::fs::File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
-    let mut tail = Vec::new();
-    file.take(TAIL).read_to_end(&mut tail).ok()?;
-    let tail = String::from_utf8_lossy(&tail);
+    let tail = transcript_tail(path)?;
     let (mut custom, mut generated) = (None, None);
     for line in tail.lines().rev() {
         if custom.is_some() {
@@ -3803,6 +3796,35 @@ fn claude_session_title_at(path: &Path) -> Option<String> {
             .map(str::to_string);
     }
     custom.or(generated)
+}
+
+/// The last mebibyte of a transcript, as text.
+fn transcript_tail(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    const TAIL: u64 = 1 << 20;
+    let mut file = std::fs::File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
+    let mut tail = Vec::new();
+    file.take(TAIL).read_to_end(&mut tail).ok()?;
+    Some(String::from_utf8_lossy(&tail).into_owned())
+}
+
+/// The permission mode this Claude conversation was left in: Claude writes a
+/// `permission-mode` row as it changes, and each prompt's row names its own (after a kill
+/// only that one is there).
+///
+/// ponytail: tail window only, as above; a mode further back reads as unknown.
+fn claude_mode_at(path: &Path) -> Option<String> {
+    transcript_tail(path)?.lines().rev().find_map(|line| {
+        if !line.contains("\"permissionMode\"") {
+            return None;
+        }
+        let row = serde_json::from_str::<serde_json::Value>(line).ok()?;
+        let says = matches!(row["type"].as_str(), Some("permission-mode" | "user"))
+            && row["isSidechain"] != true;
+        says.then(|| row["permissionMode"].as_str().map(str::to_string))?
+    })
 }
 
 /// Seconds a tab idles before it sleeps by itself: for every tab, and for the tab of qass's
@@ -8291,7 +8313,8 @@ struct Recorded {
 /// keeps it from another agent's, `launch_of`). An agent running with nothing held in
 /// memory clears the row on purpose, whatever the reason (a launch without the flag, or an
 /// adopted agent whose first process read failed): an old `--dangerously-skip-permissions`
-/// is never silently applied again after a restart that no longer has it.
+/// is never silently applied again after a restart that no longer has it. Claude woken with
+/// the allow flag in its place still has it (`note_launch`).
 async fn keep_launch(
     store: &crate::store::StoreHandle,
     agents: &Arc<crate::agents::AgentRegistry>,
@@ -9792,7 +9815,13 @@ async fn restore_rows(
         // Started as it was: what the agent was launched with is held in memory (a sleep and
         // wake inside one daemon) or kept in the store (a restart, a reboot or a crash). Only
         // a row with none, or one of another program, gets the plain line.
-        let launch = launch_for_resume(into, stream, row.agent.as_deref()).await;
+        let launch = launch_for_resume(
+            into,
+            stream,
+            row.agent.as_deref(),
+            row.agent_session.as_deref(),
+        )
+        .await;
         let mut resume = row
             .agent
             .as_deref()
@@ -10630,22 +10659,61 @@ async fn wake_locked(
 /// What `program` in this tab was launched with, for the line that resumes it: the memory's
 /// first, else the store's (a reboot or a crash leaves only that). The stored one is held in
 /// memory from here, so the resumed agent is judged against it like any other launch. Both
-/// are cut to the manifest's list by `resume_argv_with`, so nothing unlisted is typed.
+/// are cut to the manifest's list by `resume_argv_with`, so nothing unlisted is typed. What is
+/// held stays as it was read; only the answer is fitted to the mode `session` was left in.
 async fn launch_for_resume(
     into: &Restore,
     stream: u32,
     program: Option<&str>,
+    session: Option<&str>,
 ) -> Option<qoop_detect::Launch> {
-    if let Some(held) = into
+    let held = into
         .agents
         .launch_of(stream)
-        .filter(|l| Some(l.program.as_str()) == program)
-    {
-        return Some(held);
+        .filter(|l| Some(l.program.as_str()) == program);
+    let launch = match held {
+        Some(held) => held,
+        None => {
+            let stored = into.books.store.launch_of(stream as i64, program?).await?;
+            into.agents.hold_launch(stream, stored.clone());
+            stored
+        }
+    };
+    Some(in_the_mode_left(launch, session))
+}
+
+/// `--dangerously-skip-permissions` overrules the mode Claude restores by itself, so a tab the
+/// person had switched to another mode would come back in bypass. It is typed as the flag that
+/// only allows bypass when the conversation says it was left in another mode, or says nothing
+/// and the agent last ran with that weaker flag (`note_launch` then holds both). Never the
+/// other way: an agent can write its own transcript, so a row there may only take power away.
+fn in_the_mode_left(mut launch: qoop_detect::Launch, session: Option<&str>) -> qoop_detect::Launch {
+    use crate::agents::{CLAUDE_ALLOW_SKIP, CLAUDE_SKIP};
+    let has = |flag| launch.flags.iter().any(|f| f == flag);
+    if launch.program != "claude" || !has(CLAUDE_SKIP) {
+        return launch;
     }
-    let stored = into.books.store.launch_of(stream as i64, program?).await?;
-    into.agents.hold_launch(stream, stored.clone());
-    Some(stored)
+    // The account the agent ran under has the copy it goes on with.
+    let account = launch.env.iter().find(|(n, _)| n == "CLAUDE_CONFIG_DIR");
+    let roots: Vec<PathBuf> = account
+        .map(|(_, dir)| Path::new(dir).join("projects"))
+        .into_iter()
+        .chain(qoop_parsed::claude_roots_from_env())
+        .collect();
+    let mode = session
+        .and_then(|id| claude_transcript_in(&roots, id))
+        .and_then(|path| claude_mode_at(&path));
+    let weaker = mode.map_or(has(CLAUDE_ALLOW_SKIP), |mode| mode != "bypassPermissions");
+    let typed = if weaker {
+        CLAUDE_ALLOW_SKIP
+    } else {
+        CLAUDE_SKIP
+    };
+    launch
+        .flags
+        .retain(|f| f != CLAUDE_SKIP && f != CLAUDE_ALLOW_SKIP);
+    launch.flags.push(typed.into());
+    launch
 }
 
 /// Type the agent's resume line into the shell its kill left behind, the way `restore_rows`
@@ -10691,7 +10759,7 @@ async fn resume_exited(
             exited.program
         ));
     }
-    let launch = launch_for_resume(into, stream, Some(&exited.program)).await;
+    let launch = launch_for_resume(into, stream, Some(&exited.program), session).await;
     let argv = qoop_detect::resume_argv_with(&exited.program, session, launch.as_ref())
         .ok_or_else(|| {
             format!(
@@ -15014,8 +15082,38 @@ mod nudge_tests {
 #[cfg(test)]
 mod session_title_tests {
     use super::{
-        claude_session_title_at, claude_transcript_in, opencode_session_title_at, resumable,
+        claude_mode_at, claude_session_title_at, claude_transcript_in, opencode_session_title_at,
+        resumable,
     };
+
+    /// The newest mode wins, from a mode row or a prompt's row: after a kill only the prompt's
+    /// says it. A cut last line, a quoted row and a sub agent's row say nothing.
+    #[test]
+    fn a_claude_transcript_says_the_mode_it_was_left_in() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("abc.jsonl");
+        let mode = |lines: &[&str]| {
+            std::fs::write(&path, lines.join("\n")).expect("write");
+            claude_mode_at(&path)
+        };
+        let bypass = r#"{"type":"permission-mode","permissionMode":"bypassPermissions"}"#;
+        let auto = r#"{"type":"permission-mode","permissionMode":"auto"}"#;
+        let prompt = r#"{"type":"user","permissionMode":"default","message":{"content":"hi"}}"#;
+        assert_eq!(mode(&[bypass, auto]).as_deref(), Some("auto"));
+        assert_eq!(mode(&[auto, bypass]).as_deref(), Some("bypassPermissions"));
+        assert_eq!(mode(&[bypass, prompt]).as_deref(), Some("default"));
+        assert_eq!(
+            mode(&[
+                auto,
+                r#"{"type":"assistant","message":{"content":"{\"permissionMode\":\"plan\"}"}}"#,
+                r#"{"type":"user","isSidechain":true,"permissionMode":"bypassPermissions"}"#,
+                r#"{"type":"permission-mode","permissionMode":"bypassPerm"#,
+            ])
+            .as_deref(),
+            Some("auto")
+        );
+        assert_eq!(mode(&[r#"{"type":"user"}"#]), None);
+    }
 
     fn fake_db_with(title: &str) -> (tempfile::TempDir, std::path::PathBuf) {
         let dir = tempfile::tempdir().expect("tempdir");
