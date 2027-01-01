@@ -869,7 +869,8 @@ pub enum ControlRequest {
     /// Record a path or url the owner tapped in `terminal`'s chat (the phone's own): an
     /// absolute, `~` or relative path (under the terminal's folder) to a file the phone can
     /// view, or an `http`/`https` url. Answered `Shows` with that one show, which `ShowFetch`
-    /// and `TunnelOpen` take by its id; it is not listed by `ShowRead`. `auto` is a load
+    /// and `TunnelOpen` take by its id; it is not listed by `ShowRead`. `terminal-picture:<id>`
+    /// is the picture of that id drawn in the terminal (`client::NO_IMAGES`). `auto` is a load
     /// nobody tapped, refused outside the terminal's folder, `/tmp` and `$TMPDIR`.
     ShowOpen {
         id: String,
