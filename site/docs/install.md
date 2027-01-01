@@ -43,7 +43,7 @@ to add to it.
 
 - **The binary**, at `~/.local/bin/qoop`.
 - **Hooks** (`qoop hooks install`): qoop's hook in the settings of every agent it finds on the
-  machine. For Claude Code that is `~/.claude/settings.json`, where it also adds 13 allow rules to
+  machine. For Claude Code that is `~/.claude/settings.json`, where it also adds 14 allow rules to
   `permissions.allow`, one for each `qoop task` command an agent runs on its own task (such as
   `Bash(qoop task new:*)`), so Claude does not ask before each one. They are left out when a rule
   you have, such as `Bash(qoop:*)`, already covers them. Codex runs its hook only once you trust
