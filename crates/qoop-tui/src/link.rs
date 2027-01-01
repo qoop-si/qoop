@@ -439,18 +439,44 @@ pub async fn update(target: &str, version: &str, reload: bool) -> io::Result<Upd
             return no_release(e, anonymous);
         }
     };
-    // A release that is there but fails its checksum, or has none, is said: it is not the
-    // quiet case of a build that has no release at all.
-    let binary = tokio::task::spawn_blocking(move || qoop_runtime::release::fetch_binary(&release))
+    // That machine fetches the release itself, so neither the download nor the copy crosses
+    // this one's link, and a refusal there costs nothing. GitHub's API is left out: its files
+    // may need this person's token, which never leaves here.
+    let asked = release.clone();
+    let sum = tokio::task::spawn_blocking(move || qoop_runtime::release::checksum(&asked))
         .await
-        .map_err(io::Error::other)?
         .map_err(io::Error::other)?;
-    let swapped = run(
-        target,
-        &swap_command(&disk, version, binary.len(), reload),
-        Some(binary),
-    )
-    .await?;
+    let pulled = match sum {
+        Ok(sum) if !qoop_runtime::release::reads_github() => {
+            let from = Source::Url(&release.asset_url, &sum);
+            let command = swap_command(&disk, version, from, reload);
+            Some(
+                run_within(
+                    transport(target, false),
+                    &command,
+                    None,
+                    OPEN_DEADLINE + FETCH_THERE + SET_UP_THERE,
+                )
+                .await?,
+            )
+        }
+        _ => None,
+    };
+    let swapped = match pulled {
+        Some(answer) if answer.status != Some(CANNOT_FETCH) => answer,
+        // It could not (no curl, no way out, the wrong bytes): sent from here instead. A
+        // release that is there but fails its checksum, or has none, is said: it is not the
+        // quiet case of a build that has no release at all.
+        _ => {
+            let fetch = move || qoop_runtime::release::fetch_binary(&release);
+            let binary = tokio::task::spawn_blocking(fetch)
+                .await
+                .map_err(io::Error::other)?
+                .map_err(io::Error::other)?;
+            let command = swap_command(&disk, version, Source::Stdin(binary.len()), reload);
+            run(target, &command, Some(binary)).await?
+        }
+    };
     // Another window or another Mac swapped first, maybe to another version than this one:
     // what is on disk now is asked again, and that is what its daemon moves to.
     if swapped.status == Some(SWAPPED_MEANWHILE) {
@@ -500,16 +526,36 @@ pub const TURNED_OFF_THERE: &str = "automatic updates are turned off there";
 /// The exit status `SWAP` gives when the qoop there is no longer the one asked about.
 const SWAPPED_MEANWHILE: i32 = 6;
 
-/// Swap: find the qoop `remote_command` runs, as the real file behind any link; stage stdin
-/// beside it, so the rename is on one filesystem; check the size against `$3` and that the
-/// copy says it is `$2`; then rename it over the original, but only while the original
+/// The exit status `SWAP` gives when that machine could not fetch the release itself.
+const CANNOT_FETCH: i32 = 9;
+
+/// How long that machine's own download may take.
+const FETCH_THERE: Duration = Duration::from_secs(60);
+
+/// What is left on top of it for the rest of `SWAP`: unpacking, the hooks, skills and icons and
+/// the bridge's reload. Cut off there, the file is swapped and none of those has run.
+const SET_UP_THERE: Duration = Duration::from_secs(120);
+
+/// Where `SWAP` takes the new qoop from.
+enum Source<'a> {
+    /// The binary on stdin, this many bytes.
+    Stdin(usize),
+    /// The release's tarball, fetched by that machine, and the SHA-256 it must have.
+    Url(&'a str, &'a str),
+}
+
+/// Swap: find the qoop `remote_command` runs, as the real file behind any link; stage the new
+/// one beside it, so the rename is on one filesystem: the tarball at `$5` when there is one,
+/// fetched over https and checked against the SHA-256 in `$6`, else stdin, checked against the
+/// size in `$3`; check that the copy says it is `$2`; then rename it over the original, but only while the original
 /// still says it is `$1`. The check and the rename hold a lock beside the file, made only
 /// when it is not there by the shell itself (`set -C`, one exclusive create), so two swaps
 /// never both pass the check: Ubuntu's Rust `mkdir` let two racers both through. Exits 3
 /// when the place is not this user's to write, 4 when the file there is not qoop at all,
 /// 5 when the copy is wrong, 6 only when another version of qoop is there now, 7 when
 /// another swap holds the lock (said, not quiet: a lock left by a swap that was killed
-/// would otherwise hide every update), and leaves nothing staged and no lock of its own
+/// would otherwise hide every update), 9 when the tarball could not be fetched there or is
+/// not the one asked for (the caller then sends the binary), and leaves nothing staged and no lock of its own
 /// behind. A lock older than half an hour is from a swap that was killed, and is swept: the
 /// file says when it was taken, and an older qoop's lock, a directory, goes by its age.
 /// Once swapped, the new qoop refreshes its hooks, skills and icon font there (it skips an
@@ -563,15 +609,27 @@ if [ -f "$l" ]; then
   [ $((now - at)) -le 1800 ] || rm -f "$l"
 fi
 t=
+g=
 h=
-trap '[ -z "$t" ] || rm -f "$t"; [ -z "$h" ] || rm -f "$l"' EXIT
+trap '[ -z "$t" ] || rm -f "$t"; [ -z "$g" ] || rm -f "$g"; [ -z "$h" ] || rm -f "$l"' EXIT
 ( set -C; echo "$now" > "$l" ) 2>/dev/null || { echo "another update of qoop is in progress there; try again later" >&2; exit 7; }
 h=1
 v=$("$r" --version 2>/dev/null) || v=
 case $v in "qoop $1"|"qoro $1") ;; "qoop "*|"qoro "*) echo "qoop changed meanwhile" >&2; exit 6;; *) echo "$r is not qoop" >&2; exit 4;; esac
 t=$(mktemp "$d/.qoop-install.XXXXXX")
-cat > "$t"
-[ "$(wc -c < "$t" | tr -d ' ')" = "$3" ] || { echo "the copy arrived incomplete" >&2; exit 5; }
+if [ -n "$5" ]; then
+  g=$(mktemp "$d/.qoop-install.XXXXXX")
+  case $5 in file://*) only=file ;; *) only=https ;; esac
+  curl -fsSL --proto "=$only" --connect-timeout 10 --max-time FETCH_THERE -o "$g" "$5" 2>/dev/null &&
+    sum=$( { sha256sum "$g" 2>/dev/null || shasum -a 256 "$g" 2>/dev/null; } | cut -d' ' -f1) &&
+    [ "$sum" = "$6" ] && tar -xzOf "$g" qoop > "$t" 2>/dev/null ||
+    { echo "the release could not be fetched there" >&2; exit 9; }
+  rm -f "$g"
+  g=
+else
+  cat > "$t"
+  [ "$(wc -c < "$t" | tr -d ' ')" = "$3" ] || { echo "the copy arrived incomplete" >&2; exit 5; }
+fi
 chmod 755 "$t"
 [ "$("$t" --version 2>/dev/null)" = "qoop $2" ] || { echo "the copy is not qoop $2" >&2; exit 5; }
 mv -f "$t" "$r"
@@ -596,24 +654,31 @@ kill "$k" 2>/dev/null || true
 /// hangs can be seen to be cut off.
 const BRIDGE_WAIT: u32 = if cfg!(test) { 1 } else { 15 };
 
-/// The ssh command for `SWAP`, from the version on disk to `new`, `size` bytes on stdin.
+/// The ssh command for `SWAP`, from the version on disk to `new`, taken from `from`.
 /// `reload` (`$4`) is both "reload the bridge now" and "a person asked for this"; every
 /// automatic push sends false, so the two are kept as one.
 // ponytail: the switch is read from the ssh shell's `XDG_CONFIG_HOME`, which may differ from
 // the daemon's there; that daemon's own Rust reader still calls off a move a miss lets through.
-fn swap_command(disk: &str, new: &str, size: usize, reload: bool) -> String {
+fn swap_command(disk: &str, new: &str, from: Source, reload: bool) -> String {
+    let (size, url, sum) = match from {
+        Source::Stdin(size) => (size.to_string(), "", ""),
+        Source::Url(url, sum) => (String::new(), url, sum),
+    };
     format!(
-        "sh -c {} qoop {} {} {} {}",
+        "sh -c {} qoop {} {} {} {} {} {}",
         shell_quote(
             &SWAP
                 .replace("TURNED_OFF", TURNED_OFF_THERE)
                 .replace("MARKER", RELAY_MARKER)
                 .replace("BRIDGE_WAIT", &BRIDGE_WAIT.to_string())
+                .replace("FETCH_THERE", &FETCH_THERE.as_secs().to_string())
         ),
         shell_quote(disk),
         shell_quote(new),
-        shell_quote(&size.to_string()),
-        if reload { "1" } else { "0" }
+        shell_quote(&size),
+        if reload { "1" } else { "0" },
+        shell_quote(url),
+        shell_quote(sum)
     )
 }
 
@@ -733,6 +798,18 @@ async fn run_over(
     command: &str,
     input: Option<Vec<u8>>,
 ) -> io::Result<Answer> {
+    let size = input.as_ref().map_or(0, Vec::len) as u64;
+    let deadline = OPEN_DEADLINE + Duration::from_secs(size / (32 * 1024));
+    run_within(transport, command, input, deadline).await
+}
+
+/// `run_over`, with its deadline handed in: for a command that works for a while on its own.
+async fn run_within(
+    transport: SshTransport,
+    command: &str,
+    input: Option<Vec<u8>>,
+    deadline: Duration,
+) -> io::Result<Answer> {
     let argv = transport.argv(command);
     let mut child = tokio::process::Command::new(&argv[0])
         .args(&argv[1..])
@@ -756,8 +833,6 @@ async fn run_over(
         .take()
         .ok_or_else(|| io::Error::other("ssh has no stderr"))?;
     let stdin = child.stdin.take();
-    let size = input.as_ref().map_or(0, Vec::len) as u64;
-    let deadline = OPEN_DEADLINE + Duration::from_secs(size / (32 * 1024));
     let limit = MARKER_LIMIT as u64;
     let finished = tokio::time::timeout(deadline, async {
         let feed = async {
@@ -1169,7 +1244,7 @@ mod tests {
         use std::io::Write;
         let mut child = std::process::Command::new("/bin/sh")
             .arg("-c")
-            .arg(swap_command(disk, new, binary.len(), reload))
+            .arg(swap_command(disk, new, Source::Stdin(binary.len()), reload))
             .env("HOME", home)
             .env_remove("XDG_CONFIG_HOME")
             .env("PATH", "/usr/bin:/bin")
@@ -1304,6 +1379,63 @@ mod tests {
             !off(Some("[update]\nauto = false\n"), true, true),
             "a hand update refused"
         );
+    }
+
+    /// That machine takes the release itself when it can: nothing on stdin, and only the bytes
+    /// whose checksum it was given. Otherwise it says so and keeps what it has, for the caller
+    /// to send the binary; and one that turned updates off says that before it fetches.
+    #[test]
+    fn swap_fetches_the_release_itself_and_only_the_one_asked_for() {
+        let home = tempfile::tempdir().expect("home");
+        let qoop = installed(home.path(), &says("0.0.1"));
+        let files = tempfile::tempdir().expect("files");
+        qoop_testkit::write_program(&files.path().join("qoop"), says("0.0.2"));
+        let sh = |script: &str| {
+            let out = std::process::Command::new("/bin/sh")
+                .args(["-c", script])
+                .current_dir(files.path())
+                .env("HOME", home.path())
+                .env_remove("XDG_CONFIG_HOME")
+                .env("PATH", "/usr/bin:/bin")
+                .stdin(std::process::Stdio::null())
+                .output()
+                .expect("sh");
+            (
+                out.status.code(),
+                String::from_utf8_lossy(&out.stdout).into_owned(),
+            )
+        };
+        let (_, sum) = sh(
+            "tar -czf q.tar.gz qoop; { sha256sum q.tar.gz 2>/dev/null || shasum -a 256 q.tar.gz; } | cut -d' ' -f1",
+        );
+        let url = format!("file://{}/q.tar.gz", files.path().display());
+        let pull = |url: &str, sum: &str, reload: bool| {
+            sh(&swap_command(
+                "0.0.1",
+                "0.0.2",
+                Source::Url(url, sum),
+                reload,
+            ))
+            .0
+        };
+        let left = || {
+            let bin = std::fs::read_dir(home.path().join(".local/bin")).expect("bin");
+            bin.count()
+        };
+        let gone = format!("{url}.gone");
+        for (url, sum) in [(url.as_str(), "0".repeat(64)), (&gone, sum.trim().into())] {
+            assert_eq!(pull(url, &sum, true), Some(CANNOT_FETCH), "{url}");
+            assert_eq!(std::fs::read(&qoop).expect("qoop"), says("0.0.1"));
+            assert_eq!(left(), 1, "something staged was left behind");
+        }
+        let off = home.path().join(".config/qoop");
+        std::fs::create_dir_all(&off).expect("config dir");
+        std::fs::write(off.join("no-auto-update"), "").expect("opt out");
+        assert_eq!(pull(&gone, sum.trim(), false), Some(8));
+
+        assert_eq!(pull(&url, sum.trim(), true), Some(0));
+        assert_eq!(std::fs::read(&qoop).expect("qoop"), says("0.0.2"));
+        assert_eq!(left(), 1);
     }
 
     /// The qoop just put there refreshes its hooks and skills and reloads its bridge, and a

@@ -189,9 +189,12 @@ daemon.
 
 A remote machine needs no hand update once its qoop knows how to move. When the interface
 connects to a machine whose daemon runs an older version than this Mac's qoop, and a release
-of this Mac's version exists for that machine's platform, it fetches that release here
-(checksum verified, the same source as above), puts the binary in place of the qoop there in the background with
-one atomic rename beside the real file, and asks the daemon over there to move onto it. A
+of this Mac's version exists for that machine's platform, that machine fetches the release
+itself, checked against the checksum this Mac read, so neither the download nor the copy
+crosses this Mac's link. Where it cannot (no curl, no way out, GitHub's API as the source),
+this Mac fetches it (checksum verified, the same source as above) and sends the binary. Either
+way it goes in place of the qoop there in the background with one atomic rename beside the
+real file, and the daemon over there is asked to move onto it. A
 daemon that can hand its tabs over moves at once and they keep running (next sections). Any
 other moves at the first moment nothing on it is working: a running command, a busy agent,
 an agent that has not named its conversation, or a background job holds it, and the
