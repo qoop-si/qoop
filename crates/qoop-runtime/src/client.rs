@@ -137,6 +137,11 @@ pub const ROW_DELTAS: &str = "row_deltas";
 /// An older daemon ignores it and says every change, which such a client reads as before.
 pub const QUIET_ROWS: &str = "quiet_rows";
 
+/// The hello key a client sets to be told of a terminal's picture without its bytes
+/// (`crate::daemon::ImageWire::notice`): a phone over a metered link, which fetches the picture
+/// with `ShowOpen` once the owner opens it. An older daemon ignores it and sends the bytes.
+pub const NO_IMAGES: &str = "no_images";
+
 /// The hello key a link sets to a random value it keeps across its reconnects (at most 64
 /// bytes). The daemon ends the connections that link made before, which a dropped ssh can
 /// leave open on the far side, holding the size of every terminal they showed (ADR-007).

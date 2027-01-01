@@ -862,6 +862,9 @@ pub struct TerminalHandle {
     /// holds only the latest update, so a picture published while nobody watched
     /// would otherwise be gone before the first viewer arrives.
     pub last_image: Arc<std::sync::Mutex<Option<StoredImage>>>,
+    /// The newest one that is a picture (`crate::shows::drawn`), which is what a phone is told
+    /// of and opens: a command that places or deletes one is an image to `last_image` too.
+    pub last_picture: Arc<std::sync::Mutex<Option<StoredImage>>>,
     /// The newest clipboard write (OSC 52) this terminal's child asked for, numbered from
     /// one so a subscription forwards each once. A program that selects text itself, such
     /// as an agent that took the mouse, copies this way when it has no clipboard tool of
@@ -2884,6 +2887,8 @@ async fn serve_client(
         .and_then(serde_json::Value::as_u64)
         .map(|w| w.clamp(1, 16));
     let deltas = hello.extra.get(crate::client::ROW_DELTAS) == Some(&serde_json::Value::Bool(true));
+    let no_images =
+        hello.extra.get(crate::client::NO_IMAGES) == Some(&serde_json::Value::Bool(true));
     // Told of a row only when what it shows moved, against what it was last given (`SeenRows`).
     let quiet = hello.extra.get(crate::client::QUIET_ROWS) == Some(&serde_json::Value::Bool(true));
     let seen: Arc<std::sync::Mutex<SeenRows>> = Arc::default();
@@ -3153,7 +3158,19 @@ async fn serve_client(
             // ADR-010's rule: a newer daemon may say more than an older client
             // understands.
             for (stream, image) in writer_renders.take_images() {
-                let wire = ImageWire::from(&image);
+                let wire = if no_images {
+                    let picture = writer_terminals.get(stream).and_then(|h| {
+                        h.last_picture
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(ImageWire::notice)
+                    });
+                    let Some(notice) = picture else { continue };
+                    notice
+                } else {
+                    ImageWire::from(&image)
+                };
                 let body = match serde_json::to_vec(&wire) {
                     Ok(b) => b,
                     Err(_) => continue,
@@ -6912,6 +6929,40 @@ async fn handle_control(
             auto,
             ..
         } => {
+            // A picture drawn in the terminal is no file yet: it is kept as an upload is, a
+            // private one that goes after a day.
+            let target = match target.strip_prefix(crate::shows::TERMINAL_PICTURE) {
+                None => target,
+                Some(_) if auto => {
+                    return ControlResponse::Failed {
+                        id,
+                        reason: "the picture is opened only on a tap".into(),
+                    };
+                }
+                Some(wanted) => {
+                    let last = terminals
+                        .get(terminal)
+                        .and_then(|h| h.last_picture.lock().unwrap().clone());
+                    let kept = match (last, uploads_dir) {
+                        (Some(image), Some(dir)) if wanted == image.id.to_string() => {
+                            crate::blocking::run(move || {
+                                let (ext, data) = crate::shows::picture(&image.bytes)?;
+                                // One name for one picture: opened again it is the same show,
+                                // and no second copy counts towards the uploads of a day.
+                                let name = format!("terminal-{terminal}-{}.{ext}", image.id);
+                                keep_upload(&dir, &name, &data)
+                            })
+                            .await
+                            .unwrap_or_else(|e| Err(e.to_string()))
+                        }
+                        _ => Err("the picture is gone".into()),
+                    };
+                    match kept {
+                        Ok(path) => path.to_string_lossy().into_owned(),
+                        Err(reason) => return ControlResponse::Failed { id, reason },
+                    }
+                }
+            };
             Box::pin(crate::shows::open(
                 id, terminal, target, auto, terminals, agents, store,
             ))
@@ -7257,15 +7308,28 @@ pub const UPLOAD_KINDS: [&str; 5] = ["jpg", "png", "heic", "gif", "webp"];
 /// Write one upload into `dir` (made private if missing) under a fresh name, and drop
 /// uploads older than a day while there. Nothing else clears them while the daemon runs.
 fn save_upload(dir: &Path, ext: &str, data: &str) -> Result<PathBuf, String> {
-    use base64::Engine as _;
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
     if !UPLOAD_KINDS.contains(&ext) {
         return Err(format!(
             "qoop keeps only {} pictures",
             UPLOAD_KINDS.join(", ")
         ));
     }
+    // The clock and a count: two uploads in the same instant still get two names.
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    keep_upload(dir, &format!("{stamp:x}-{n}.{ext}"), data)
+}
+
+/// `save_upload` under `name`. A file of that name that already holds `data` is left as it is,
+/// one that holds something else is replaced.
+fn keep_upload(dir: &Path, name: &str, data: &str) -> Result<PathBuf, String> {
+    use base64::Engine as _;
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     // Checked before decoding, so an oversized message never becomes an allocation.
     if data.len() / 4 * 3 > MAX_UPLOAD {
         return Err(format!(
@@ -7277,6 +7341,10 @@ fn save_upload(dir: &Path, ext: &str, data: &str) -> Result<PathBuf, String> {
         .decode(data)
         .map_err(|e| format!("the picture did not arrive whole: {e}"))?;
     crate::paths::ensure_private_dir(dir).map_err(|e| e.to_string())?;
+    let path = dir.join(name);
+    if std::fs::read(&path).is_ok_and(|held| held == bytes) {
+        return Ok(path);
+    }
     let mut held = 0u64;
     if let Ok(entries) = std::fs::read_dir(dir) {
         for entry in entries.flatten() {
@@ -7296,14 +7364,7 @@ fn save_upload(dir: &Path, ext: &str, data: &str) -> Result<PathBuf, String> {
     if held + bytes.len() as u64 > UPLOADS_MOST {
         return Err("too many pictures today: try again tomorrow".into());
     }
-    // The clock and a count: two uploads in the same instant still get two names.
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_nanos();
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let path = dir.join(format!("{stamp:x}-{n}.{ext}"));
+    let _ = std::fs::remove_file(&path);
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -7648,6 +7709,9 @@ pub struct ImageWire {
     pub id: u64,
     pub protocol: String,
     pub data: String,
+    /// The envelope's size, said in place of `data` to a client that asked for no bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
 }
 
 impl ImageWire {
@@ -7656,6 +7720,17 @@ impl ImageWire {
             qoop_terminal::ImageProtocol::Kitty => "kitty",
             qoop_terminal::ImageProtocol::ITerm2 => "iterm2",
             qoop_terminal::ImageProtocol::Sixel => "sixel",
+        }
+    }
+
+    /// That there is a picture, without it (`client::NO_IMAGES`).
+    pub fn notice(image: &StoredImage) -> Self {
+        Self {
+            v: 1,
+            id: image.id,
+            protocol: Self::protocol_name(image.protocol).to_string(),
+            data: String::new(),
+            bytes: Some(image.bytes.len() as u64),
         }
     }
 
@@ -7706,6 +7781,7 @@ impl From<&StoredImage> for ImageWire {
             id: image.id,
             protocol: Self::protocol_name(image.protocol).to_string(),
             data: base64::engine::general_purpose::STANDARD.encode(&image.bytes),
+            bytes: None,
         }
     }
 }
@@ -8056,6 +8132,7 @@ fn open_terminal_with(
         commands,
         updates: updates.clone(),
         last_image: Arc::new(std::sync::Mutex::new(None)),
+        last_picture: Arc::new(std::sync::Mutex::new(None)),
         last_copy: Arc::default(),
         image_flood_dropped: Arc::new(std::sync::atomic::AtomicU64::new(0)),
         discards: Arc::default(),
@@ -14339,6 +14416,14 @@ async fn terminal_task(
                                     };
                                     if let Some(handle) = terminals.get(stream) {
                                         *handle.last_image.lock().unwrap() = Some(image.clone());
+                                        let picture = match crate::shows::drawn(&image.bytes) {
+                                            crate::shows::Drawn::Picture => Some(Some(image.clone())),
+                                            crate::shows::Drawn::Deleted => Some(None),
+                                            crate::shows::Drawn::Nothing => None,
+                                        };
+                                        if let Some(picture) = picture {
+                                            *handle.last_picture.lock().unwrap() = picture;
+                                        }
                                     }
                                     let _ = updates.send(TerminalUpdate::Image(image));
                                 }

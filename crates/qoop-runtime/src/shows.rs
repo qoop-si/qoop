@@ -288,6 +288,83 @@ fn resolve(target: &str, cwd: Option<&str>) -> Result<String, String> {
     Ok(Path::new(&base).join(rest).to_string_lossy().into_owned())
 }
 
+/// What a `ShowOpen` names a picture drawn in the terminal by, its id after it.
+pub(crate) const TERMINAL_PICTURE: &str = "terminal-picture:";
+
+/// What an image envelope does to the picture its terminal shows: a Kitty command carries none,
+/// it deletes, places or asks.
+pub(crate) enum Drawn {
+    Picture,
+    Deleted,
+    Nothing,
+}
+
+pub(crate) fn drawn(envelope: &[u8]) -> Drawn {
+    let Some(rest) = envelope.strip_prefix(b"\x1b_G") else {
+        return Drawn::Picture;
+    };
+    let end = rest.iter().position(|b| *b == b';' || *b == 0x1b);
+    let mut args = rest[..end.unwrap_or(rest.len())].split(|b| *b == b',');
+    match args.find_map(|a| a.strip_prefix(b"a=")) {
+        Some(b"d") => Drawn::Deleted,
+        Some(b"p" | b"q") => Drawn::Nothing,
+        _ => Drawn::Picture,
+    }
+}
+
+/// The picture file inside a terminal's image envelope, as its extension and base64. Only one
+/// carried whole, as a file the phone can view: raw pixels, sixel and a path are refused.
+pub(crate) fn picture(envelope: &[u8]) -> Result<(&'static str, String), String> {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
+    let refused = || "this picture opens on the Mac".to_string();
+    // Kitty ends its arguments with `;`, iTerm2 with `:` after `File=`.
+    let start = if envelope.starts_with(b"\x1b_G") {
+        envelope.iter().position(|b| *b == b';')
+    } else {
+        envelope.iter().position(|b| *b == b':')
+    };
+    let payload = &envelope[start.ok_or_else(refused)? + 1..];
+    let payload = payload
+        .strip_suffix(b"\x07")
+        .or_else(|| payload.strip_suffix(b"\x1b\\"))
+        .unwrap_or(payload);
+    // `base64` folds its lines, and the folds come along.
+    let payload: Vec<u8> = payload
+        .iter()
+        .copied()
+        .filter(|b| !b.is_ascii_whitespace())
+        .collect();
+    // Programs leave the padding out as often as not.
+    let lenient = GeneralPurposeConfig::new()
+        .with_decode_padding_mode(base64::engine::DecodePaddingMode::Indifferent);
+    let file = GeneralPurpose::new(&base64::alphabet::STANDARD, lenient)
+        .decode(&payload)
+        .map_err(|_| refused())?;
+    let ext = match file.as_slice() {
+        [0x89, b'P', b'N', b'G', ..] => "png",
+        [0xff, 0xd8, 0xff, ..] => "jpg",
+        [b'G', b'I', b'F', b'8', ..] => "gif",
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => "webp",
+        _ => return Err(refused()),
+    };
+    Ok((ext, STANDARD.encode(file)))
+}
+
 /// The largest picture loaded without a tap.
 const AUTO_MOST: u64 = 2 << 20;
 
