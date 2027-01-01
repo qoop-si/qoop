@@ -1930,7 +1930,12 @@ impl Daemon {
         tokio::spawn(async move {
             if qoop_pty::procwatch::is_subscription() {
                 let fd = watched_agents.raw_fd();
-                let Ok(afd) = AsyncFd::with_interest(WatchFd(fd), Interest::READABLE) else {
+                // SAFETY: `fd` is the kqueue the registry owns and never replaces or closes
+                // while it lives. This task holds an `Arc` of the registry, captured by the
+                // block and so dropped after its local `afd`, also when the task is cancelled.
+                let afd =
+                    unsafe { AsyncFd::register_with_interest(WatchFd(fd), Interest::READABLE) };
+                let Ok(afd) = afd else {
                     crate::say!("qoopd: cannot watch for process changes");
                     return;
                 };
@@ -13458,7 +13463,12 @@ async fn terminal_task(
     let master_raw = master.as_raw_fd();
     let child_pid = child.id() as i32;
 
-    let afd = AsyncFd::with_interest(MasterIo(master), Interest::READABLE | Interest::WRITABLE)?;
+    // SAFETY: `MasterIo` owns the open master, always answers that descriptor and closes it only
+    // when dropped, which `AsyncFd` does after it has deregistered it. Nothing here swaps it,
+    // and the copies of its number (`master_raw`, the registry's) are never closed.
+    let afd = unsafe {
+        AsyncFd::register_with_interest(MasterIo(master), Interest::READABLE | Interest::WRITABLE)?
+    };
     let mut engine = AlacrittyEngine::new(seed.size.cols, seed.size.rows);
     // The engine's discards as last handed to the index.
     let mut discarded = qoop_terminal::Discards::default();

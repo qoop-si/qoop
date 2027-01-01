@@ -234,7 +234,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     drop(pty.slave);
 
     let master = MasterIo(pty.master);
-    let afd = AsyncFd::with_interest(master, Interest::READABLE | Interest::WRITABLE)?;
+    // SAFETY: `master` owns the open descriptor, always answers that one and closes it only when
+    // dropped, which `AsyncFd` does after it has deregistered it. Nothing here swaps it.
+    let afd = unsafe {
+        AsyncFd::register_with_interest(master, Interest::READABLE | Interest::WRITABLE)?
+    };
 
     // ---- 2. write input, read the echo -------------------------------------------
     let t0 = Instant::now();

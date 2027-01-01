@@ -430,7 +430,11 @@ async fn daemon_answers_within(grace: Duration) -> bool {
 async fn reader_gone() {
     use tokio::io::{Interest, unix::AsyncFd};
 
-    if let Ok(out) = AsyncFd::with_interest(std::io::stdout(), Interest::WRITABLE) {
+    // SAFETY: `Stdout` always answers descriptor 1. The standard library opens it at start when
+    // it was closed, dropping a `Stdout` does not close it, and nothing in this process closes
+    // or redirects it while a watch runs.
+    let out = unsafe { AsyncFd::register_with_interest(std::io::stdout(), Interest::WRITABLE) };
+    if let Ok(out) = out {
         while let Ok(mut ready) = out.writable().await {
             if ready.ready().is_write_closed() {
                 return;
