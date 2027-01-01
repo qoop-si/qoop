@@ -2330,6 +2330,64 @@ fn warn(warnings: &std::sync::Mutex<Vec<Warning>>, warning: Warning) {
 /// because past it the discipline discards rather than blocks.
 pub const MAX_CANON: usize = 1024;
 
+/// How long a link is sent every screen of a terminal after output starts there or the person
+/// types, scrolls, resizes or switches to it. Output after this much silence starts again.
+const LIVELY: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How far apart a link's screens of a terminal are once its output runs on by itself: four a
+/// second. A screen of a working agent is mostly packet and ack, not content, so on a phone
+/// hotspot every spinner frame costs as much as one that says something.
+const CALM_EVERY: std::time::Duration = std::time::Duration::from_millis(250);
+
+/// A held screen goes once no newer one came for this long: output has probably stopped, and
+/// its last screen must not wait for the next turn. Over the 100 ms of a 10 Hz spinner with
+/// room for a late frame, or every frame would look like the last.
+const SETTLED: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// When one terminal's screens may go to a link.
+struct Pace {
+    last_put: std::time::Instant,
+    lively_until: std::time::Instant,
+    /// The next turn of a terminal that is no longer lively.
+    turn: std::time::Instant,
+}
+
+impl Pace {
+    fn new(now: std::time::Instant) -> Self {
+        Self {
+            last_put: now,
+            lively_until: now + LIVELY,
+            turn: now,
+        }
+    }
+
+    fn put(&mut self, now: std::time::Instant) {
+        if now.duration_since(self.last_put) >= LIVELY {
+            self.lively_until = now + LIVELY;
+        }
+        self.last_put = now;
+    }
+
+    /// When the screen held now may go.
+    fn due(&self, now: std::time::Instant) -> std::time::Instant {
+        if now < self.lively_until {
+            return now;
+        }
+        // A settled screen borrows the next turn and never the one after it, so output that
+        // pauses longer than `SETTLED` between frames still gets four a second on average.
+        self.turn
+            .min((self.last_put + SETTLED).max(self.turn - CALM_EVERY))
+    }
+
+    fn sent(&mut self, now: std::time::Instant) {
+        self.turn = if now < self.lively_until {
+            now + CALM_EVERY
+        } else {
+            self.turn.max(now) + CALM_EVERY
+        };
+    }
+}
+
 /// One connection's pending renders, one per terminal, latest wins.
 ///
 /// This is ADR-013's rule made structural rather than remembered. A plain queue would let a
@@ -2358,6 +2416,10 @@ pub struct RenderQueue {
     /// Every connection's queue adds to the same counter, which is what makes ADR-004's
     /// ceiling a property of the daemon rather than of one connection.
     global: Arc<std::sync::atomic::AtomicUsize>,
+    /// When each terminal's screens may go, on a link from another computer's interface.
+    /// Per terminal, so an agent in one pane neither slows nor hurries the one beside it.
+    /// `None` for every other client: whatever is pending goes at once.
+    pace: Option<std::sync::Mutex<BTreeMap<u32, Pace>>>,
 }
 
 /// Whether to print the internal latency breakdown.
@@ -2387,6 +2449,25 @@ impl RenderQueue {
             closed: std::sync::atomic::AtomicBool::new(false),
             bytes: std::sync::atomic::AtomicUsize::new(0),
             global,
+            pace: None,
+        }
+    }
+
+    /// For a link from another computer's interface: [`CALM_EVERY`] applies.
+    fn calm(mut self) -> Self {
+        self.pace = Some(Default::default());
+        self
+    }
+
+    /// The person did something in this terminal, or its next screen must not be held.
+    fn hurry(&self, stream: u32) {
+        if let Some(pace) = &self.pace {
+            let now = std::time::Instant::now();
+            pace.lock()
+                .unwrap()
+                .entry(stream)
+                .or_insert_with(|| Pace::new(now))
+                .lively_until = now + LIVELY;
         }
     }
 
@@ -2397,6 +2478,13 @@ impl RenderQueue {
     /// Replace this terminal's pending snapshot. Never awaits, because the caller is on a
     /// path that must not block (invariant I14).
     pub fn put(&self, stream: u32, snapshot: Snapshot) {
+        if let Some(pace) = &self.pace {
+            let now = std::time::Instant::now();
+            let mut pace = pace.lock().unwrap();
+            pace.entry(stream)
+                .or_insert_with(|| Pace::new(now))
+                .put(now);
+        }
         let added = snapshot_bytes(&snapshot);
         let removed = {
             let mut pending = self.pending.lock().unwrap();
@@ -2441,6 +2529,41 @@ impl RenderQueue {
             crate::say!("trace: queue to writer {:?}", at.elapsed());
         }
         taken
+    }
+
+    /// Take what may go now, and when the first screen still held may: a held one stays in the
+    /// queue, replaced by its terminal's next.
+    fn take_due(
+        &self,
+        now: std::time::Instant,
+    ) -> (Vec<(u32, Snapshot)>, Option<std::time::Instant>) {
+        let Some(pace) = &self.pace else {
+            return (self.take(), None);
+        };
+        let mut pace = pace.lock().unwrap();
+        let mut pending = self.pending.lock().unwrap();
+        // A terminal silent this long starts again with its next screen, known or not.
+        pace.retain(|stream, pace| {
+            pending.contains_key(stream)
+                || now < pace.lively_until
+                || now.duration_since(pace.last_put) < LIVELY
+        });
+        let mut next: Option<std::time::Instant> = None;
+        let mut taken = Vec::new();
+        for (stream, snapshot) in std::mem::take(&mut *pending) {
+            let pace = pace.entry(stream).or_insert_with(|| Pace::new(now));
+            let due = pace.due(now);
+            if due <= now {
+                pace.sent(now);
+                taken.push((stream, snapshot));
+            } else {
+                next = Some(next.map_or(due, |next| next.min(due)));
+                pending.insert(stream, snapshot);
+            }
+        }
+        let freed: usize = taken.iter().map(|(_, s)| snapshot_bytes(s)).sum();
+        self.charge(-(freed as isize));
+        (taken, next)
     }
 
     /// Replace this terminal's pending image. Never awaits, like `put`: the caller
@@ -2771,7 +2894,16 @@ async fn serve_client(
 
     let (mut rd, mut wr) = stream.into_split();
     let writer_progress = progress.clone();
-    let renders = Arc::new(RenderQueue::new(outbound.clone()));
+    let renders = RenderQueue::new(outbound.clone());
+    // Only another computer's interface says both: one on this machine asks for no window, and
+    // the phone, which asks for a window and deltas too, has an id of its own.
+    let renders = Arc::new(
+        if window.is_some() && hello.client_id == qoop_proto::INTERFACE_ID {
+            renders.calm()
+        } else {
+            renders
+        },
+    );
     let (control_tx, mut control_rx) = mpsc::channel::<BytesMut>(32);
     // The bytes of this connection's preview tunnels, and the tunnels themselves.
     let (blob_tx, mut blob_rx) = mpsc::channel::<BytesMut>(crate::tunnel::LANE);
@@ -2974,10 +3106,10 @@ async fn serve_client(
             // Held while the window is full: the renders stay in the queue, each replaced by
             // its terminal's next, so what goes out after the ack is the newest screen.
             let paced = window.is_some_and(|w| writer_progress.outstanding() >= w);
-            let fresh = if paced {
-                Vec::new()
+            let (fresh, held_until) = if paced {
+                (Vec::new(), None)
             } else {
-                writer_renders.take()
+                writer_renders.take_due(std::time::Instant::now())
             };
             // A closed terminal's base goes with it.
             sent.retain(|stream, _| writer_terminals.get(*stream).is_some());
@@ -3082,6 +3214,10 @@ async fn serve_client(
             tokio::select! {
                 _ = writer_renders.wait(), if !paced => {}
                 _ = writer_renders.wait_ack(), if paced => {}
+                // Only while a screen is held: an idle connection sets no timer.
+                _ = tokio::time::sleep_until(
+                    held_until.unwrap_or_else(std::time::Instant::now).into()
+                ), if held_until.is_some() => {}
                 Some(bytes) = control_rx.recv() => {
                     if wr.write_all(&bytes).await.is_err() {
                         return;
@@ -3353,6 +3489,13 @@ async fn serve_client(
                     Ok(c) => c,
                     Err(_) => continue,
                 };
+                // After a resize the person waits for the new screen as after a key.
+                if matches!(
+                    cmd,
+                    ClientWire::Input { .. } | ClientWire::Paste { .. } | ClientWire::Resize { .. }
+                ) {
+                    renders.hurry(message.stream);
+                }
                 if let ClientWire::Audio { data } = cmd {
                     // Only from a window that said it lends a microphone.
                     if connections.lends(&client)
@@ -3516,6 +3659,8 @@ fn subscribe(
     let Some(handle) = terminals.get(stream) else {
         return false;
     };
+    // A tab switched to shows its screen at once, also one left a moment ago.
+    renders.hurry(stream);
     if handle.watchers.lock().unwrap().insert(client.clone()) {
         let _ = handle.commands.try_send(ClientCommand::Watchers);
     }
@@ -3577,6 +3722,8 @@ fn subscribe(
                 TerminalUpdate::Ended(snapshot) => {
                     // The last screen is delivered, then the subscription ends. Returning
                     // without delivering it is how the child's final output disappears.
+                    // Never held: the terminal leaves the registry, and its history count.
+                    queue.hurry(stream);
                     queue.put(stream, snapshot);
                     return;
                 }
@@ -3961,6 +4108,100 @@ mod progress_tests {
         progress.note_sent(1, at(80));
         assert_eq!(progress.waiting_since(), Some(at(60)));
         assert_eq!(progress.outstanding(), 2);
+    }
+}
+
+#[cfg(test)]
+mod pace_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// Milliseconds at which screens put at `puts` go out, after a lively start at 0.
+    fn sends(puts: &[u64]) -> Vec<u64> {
+        let start = Instant::now() + Duration::from_secs(10);
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut pace = Pace::new(start);
+        let (mut held, mut sends) = (false, Vec::new());
+        for ms in 0..puts.last().unwrap() + 1_000 {
+            if puts.contains(&ms) {
+                pace.put(at(ms));
+                held = true;
+            }
+            if held && pace.due(at(ms)) <= at(ms) {
+                pace.sent(at(ms));
+                held = false;
+                sends.push(ms);
+            }
+        }
+        sends
+    }
+
+    #[test]
+    fn output_that_runs_on_gets_every_screen_for_two_seconds_and_then_four_a_second() {
+        // A 10 Hz spinner, one that hides from the settled rule, one slower, and a flood.
+        for every in [100, 160, 240, 16] {
+            let puts: Vec<u64> = (0..12_000).step_by(every).collect();
+            let sends = sends(&puts);
+            let lively = sends.iter().filter(|ms| **ms < 2_000).count();
+            assert_eq!(lively, puts.iter().filter(|ms| **ms < 2_000).count());
+            let calm = sends
+                .iter()
+                .filter(|ms| (2_000..12_000).contains(*ms))
+                .count();
+            assert!(
+                (38..=42).contains(&calm),
+                "{calm} in 10 s, one every {every} ms"
+            );
+        }
+    }
+
+    #[test]
+    fn the_last_screen_of_a_run_goes_once_output_settled() {
+        // Wherever in a turn the output stops.
+        for last in (4_000..4_500).step_by(100) {
+            let puts: Vec<u64> = (0..=last).step_by(100).collect();
+            let waited = sends(&puts).last().unwrap() - last;
+            assert!(waited <= SETTLED.as_millis() as u64, "{waited} ms");
+        }
+        // And output after a silence starts again: nothing is held.
+        let mut puts: Vec<u64> = (0..=4_000).step_by(100).collect();
+        puts.extend([6_000, 6_050, 6_100]);
+        assert!(sends(&puts).ends_with(&[6_000, 6_050, 6_100]));
+    }
+
+    #[test]
+    fn a_held_terminal_keeps_its_newest_screen_and_holds_no_other() {
+        let screen = |text: &str| {
+            let mut engine = AlacrittyEngine::new(20, 2);
+            engine.feed(text.as_bytes());
+            engine.snapshot()
+        };
+        let global = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let queue = RenderQueue::new(global.clone()).calm();
+        let now = Instant::now();
+        queue.pace.as_ref().unwrap().lock().unwrap().insert(
+            1,
+            Pace {
+                last_put: now,
+                lively_until: now,
+                turn: now + CALM_EVERY,
+            },
+        );
+        queue.put(1, screen("old"));
+        queue.put(2, screen("other"));
+        let (taken, held_until) = queue.take_due(now);
+        assert_eq!(taken.iter().map(|(s, _)| *s).collect::<Vec<_>>(), [2]);
+        assert!(held_until.is_some_and(|at| at > now && at <= now + CALM_EVERY));
+        queue.put(1, screen("new"));
+        assert!(queue.take_due(now).0.is_empty());
+        // Typing in another terminal is not typing in this one.
+        queue.hurry(2);
+        assert!(queue.take_due(now).0.is_empty());
+        queue.hurry(1);
+        let (taken, held_until) = queue.take_due(now);
+        assert_eq!(taken[0].1.lines[0], "new");
+        assert_eq!((taken.len(), held_until), (1, None));
+        assert_eq!(global.load(Ordering::Relaxed), 0);
     }
 }
 
@@ -4693,6 +4934,7 @@ async fn handle_control(
         ControlRequest::Scrollback {
             terminal, up, rows, ..
         } => {
+            renders.hurry(terminal);
             let dir = match history_of(terminals, history_dir.as_ref(), terminal) {
                 Ok(dir) => dir,
                 // A tab of a sleeping space has no terminal but keeps its history, which
