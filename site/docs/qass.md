@@ -80,7 +80,8 @@ day (`qoop history --since <when>`, which leaves out what qoop and qass typed fo
 agents' messages, pasted blocks and runs nobody sat at) and keeps what you said in two or more
 sessions in `$(qoop paths qass-config)/owner.md`. Every agent is handed it with
 `qoop task rules`; a rule you keep repeating although it is written moves to the line said beside
-each request. It also learns from what you had to ask for: proof that something works, where a job
+each request. It looks at when you say a thing, by what the agent had just written, so a rule names
+its situation. It also learns from what you had to ask for: proof that something works, where a job
 stands, a question you could not follow. Asked in three or more sessions, it becomes a rule for the
 moment before you ask. A learned rule never lets an agent do what it asks about today; one that would
 waits for your word.
