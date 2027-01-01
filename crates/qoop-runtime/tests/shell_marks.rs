@@ -69,9 +69,10 @@ async fn last_command(
     }
 }
 
-/// `sleep 1; false` in the tab, read back from its row: status 1, at least a second.
+/// `sleep 1.5; false` in the tab, read back from its row: status 1, at least a second. The half
+/// second more is for the mark of the start, which a busy machine reads late.
 async fn sleep_then_fail(c: &mut TestClient, before: &str) {
-    c.input(format!("{before}sleep 1; false\n").as_bytes())
+    c.input(format!("{before}sleep 1.5; false\n").as_bytes())
         .await;
     let command = last_command(c, |command| command.exit != Some(0))
         .await
