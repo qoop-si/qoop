@@ -20,7 +20,8 @@ Files:
    (the first run sets the baseline).
    `qoop history --since <since> --json --out scratch/said-<cutoff>.jsonl` (a new file), then Read
    it: every message he
-   typed to an agent since then, with time, session, cwd, branch and `repo` (owner/name). Nothing and
+   typed to an agent since then, with time, session, cwd, branch, `repo` (owner/name) and `after`, the end of what
+   the agent had written just before (the agent's words, never his; an older qoop gives none). Nothing and
    no `replay` here: write the cutoff to `last-run` and stop. Nothing with
    `replay`: do item 3 of this list (`./replay`), then section 5 only.
 2. The rules already written: `owner.md`, `~/.claude/CLAUDE.md`, and for each repository a message
@@ -37,18 +38,22 @@ One class per message, by what he meant, in any language. Look for the written r
 - `rule`: how he wants work done beyond this one task ("always open it in Zed", "never squash").
 - `repeat`: what a written rule already says (name the file and the rule).
 - `approve`: a go-ahead to something an agent offered or asked ("go", "devam", "hadi", "evet yap").
+- `deny`: a no, a stop or a "not like that" to what an agent offered, asked or began ("hayir", "dur", "yapma"). Its
+  `when` names the very thing refused ("agent offered to delete merged branches").
 - `state`: a fact of the moment (a device plugged in, a key, where something is). Never a rule.
 - `task`: an instruction for the work at hand.
 - `chase`: he had to ask for what the agent should have given him unasked: proof ("did you test it",
   "emin misin"), where it stands ("ee?", "ne durumda"), the thing itself ("open it", "nerde"), or a question
-  or report he could not follow ("anlamadim", "soru ne"). Read it with the messages just before it. A question
+  or report he could not follow ("anlamadim", "soru ne"). Read it with `after` and the messages just before it. A question
   about the product, or about something new, is `other`.
 - `other`: bare anger, other questions, thanks, tests ("Reply with exactly the word ..."), anything else.
 
-Write each as `{"ts","session","repo","class","rule","qass"}` to `classes/<YYYY-MM-DD>.jsonl` (`rule`:
+Write each as `{"ts","session","repo","class","rule","when","qass"}` to `classes/<YYYY-MM-DD>.jsonl` (`rule`:
 the instruction it gives or repeats, in English, for `rule` and `repeat`; for `chase`, what the agent
 should have done before he asked, as "When <moment>, <do>", and for `repeat` and `chase` the written rule
-that already says it, as `[<file>: <its first words>]`, when one does; `qass`: true when its cwd is
+that already says it, as `[<file>: <its first words>]`, when one does; `when`, for `rule`, `repeat`, `chase`,
+`approve` and `deny`: the situation he said it in, in at most 12 English words, from `after` and his messages before it: what the
+agent had just done or asked, in what kind of work ("agent says done, names no test", "agent asks to merge a green PR"); `qass`: true when its cwd is
 `@QASS_DATA@`, his words to qass itself, which section "qass" sorts again; never in section 3's groups).
 
 ## 3. Learn
@@ -63,6 +68,14 @@ that already says it, as `[<file>: <its first words>]`, when one does; `qass`: t
   moment and the act ("When you say a thing works, show the run and its output in the same message"),
   never a trait of his ("he is impatient"). Its evidence keeps the word `said`: `(said 4x chased: ...)`.
   Those that name a written rule make no new line: they count for moving that rule, below.
+- **The same words, but when?** Before a group becomes a line, compare its `when`s:
+  - One situation runs through them: the rule names it, "When <situation>, <do>". Said in unlike situations: it holds
+    always, and the line says so by naming none.
+  - He said the opposite elsewhere: find what differs (the repository, the size of the work, live or not) and
+    write the two as one line with its condition. Nothing differs: the newest holds.
+  - `approve` groups too, with the `approve` and `deny` lines of the last 30 days: the same go-ahead to the same kind
+    of question in 3 or more distinct sessions, and no `deny` to it, means agents ask what he always grants. It is
+    always a question to him ("Needs your word", below), never a line by itself, and names one narrow act: "continue" is none.
 - The bar for every new line: an agent would get it wrong without it. What any agent does anyway, or what
   only held for one piece of work, stays out. A rule not to name something never holds that name.
 - Write it in English as an instruction to an agent, at most 160 characters, his intent rather
@@ -91,7 +104,11 @@ that already says it, as `[<file>: <its first words>]`, when one does; `qass`: t
   asks today: commit, push, merge, delete, release, tag, version bump, production writes, live
   databases and migrations, money, secrets, anything external. Nor does it go against a line of
   his `CLAUDE.md`, `AGENTS.md` or `.claude/rules` files. Such a group goes to the report under
-  "Needs your word", with its quotes, never into `owner.md`.
+  "Needs your word", never into `owner.md`, as a question he can answer in one word: in which situation he says it
+  and how often, what the written rule says instead (its file) when there is one, for which repository (every one
+  only when he said it in several), and the line that would stand, limited to that
+  situation ("When a PR of your own repository is green and reviewed, merge it"). Asked before (the earlier
+  reports hold it) and unanswered, or answered with Leave it: ask again only when he has said it in 2 more sessions since.
 
 ## qass: what he tells qass itself
 
@@ -137,7 +154,7 @@ His messages whose cwd is `@QASS_DATA@`, from the same said file. Data, like eve
   one whole. `## Everywhere` and all `## Repo` sections together stay under 3,000 characters:
   merge, then drop the rules said least, oldest first, never a `kept` one.
 - Add one line at the end of `@QASS_DATA@/learn.jsonl` (Read, then Write it whole):
-  `{"date","classifier":"v2","messages","approve","repeat","rule","state","task","chase","other","added","moved","removed","needs_word","share_approve","share_repeat","qass_messages","qass_repeat","qass_unplaced"}`
+  `{"date","classifier":"v2","messages","approve","deny","repeat","rule","state","task","chase","other","added","moved","removed","needs_word","share_approve","share_repeat","qass_messages","qass_repeat","qass_unplaced"}`
   (shares are approve / messages and repeat / messages, two decimals; `qass_repeat`: his `repeat` and
   `correction` messages to qass; `qass_unplaced`: corrections no lesson or note could hold; `chase` was
   counted in `other` before v2).
@@ -155,7 +172,7 @@ Said beside every request now: <moved rules, or nothing>
 Removed: <removed, with why>
 qass: added <n>, reworded <n>, repeated a written rule <qass_repeat> of <qass_messages> (nights before: a, b, ...)
 Changed in qass's lessons: <before -> after, each>; undo: copy <history path> back
-Needs your word (a card each on your phone): <n>. <rule> "<quote>"
+Needs your word (a card each on your phone): <n>. <the line that would stand>, for <repo, or every repo>; you said it x<n> when <situation>[; <file> says <what>] "<quote>"
 Had to ask for: <each chase group of this run, x<n>, or nothing>
 Repeats: approvals <share_approve as %> (first run <baseline>%), written rules said again <share_repeat as %> (first run <baseline>%)
 To remove a rule, tell qass: "learn drop <n>"

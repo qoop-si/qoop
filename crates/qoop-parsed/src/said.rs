@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use agentparse::{EntryKind, Roots};
+use agentparse::{EntryKind, Role, Roots};
 use serde::Serialize;
 
 /// One message he typed. `ts` is unix milliseconds.
@@ -23,6 +23,10 @@ pub struct Said {
     /// in by the caller; a transcript names the branch, not the repository).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repo: Option<String>,
+    /// The end of what the agent last wrote before it: the moment he said this in. The agent's
+    /// words, never his.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<String>,
     pub text: String,
 }
 
@@ -45,6 +49,9 @@ const PROMPTED_AFTER_MS: i64 = 15_000;
 /// A message this short is matched to what qoop typed only when it is the whole of it: "go"
 /// inside a long prompt is not that prompt.
 const SHORT: usize = 20;
+/// How much of the agent's words before a message is kept: its last lines, where it says what it
+/// did and asks.
+const AFTER: usize = 400;
 
 /// What qoop's hooks put into every session of an agent in a qoop terminal (task.rs `RULES`
 /// and the line beside each request), under its old name too.
@@ -109,14 +116,32 @@ pub fn said(
             continue;
         }
         let git = session.git.as_ref();
+        let mut before = None;
+        // What stood there when he put a message in the queue: by the time it is taken up the
+        // agent has written more, which he had not seen.
+        let mut queued = std::collections::HashMap::new();
         for entry in &session.entries {
+            if let EntryKind::Other(o) = &entry.kind
+                && o.data["operation"] == "enqueue"
+                && let Some(text) = o.data["content"].as_str()
+            {
+                queued.insert(norm(text), before.clone());
+            }
             let (EntryKind::Message(m), Some(ts)) = (&entry.kind, entry.ts) else {
                 continue;
             };
+            if m.role == Role::Assistant {
+                let text = m.text();
+                if !text.trim().is_empty() {
+                    before = Some(text);
+                }
+                continue;
+            }
             // A queued prompt is said again when it is taken up: once is enough.
             if ts < since || !m.is_human() || m.phase.as_deref() == Some("queued") {
                 continue;
             }
+            let then = queued.remove(&norm(&m.text()));
             let text = unpasted(&m.text());
             if text.trim().is_empty() || by_qoop(&norm(&text), ts, &typed) {
                 continue;
@@ -140,12 +165,21 @@ pub fn said(
                 branch: git.and_then(|g| g.branch.clone()),
                 remote: git.and_then(|g| g.remote.clone()),
                 repo: None,
+                after: then.as_ref().unwrap_or(&before).as_deref().map(ending),
                 text: crate::redact(text.trim()),
             });
         }
     }
     out.sort_by_key(|s| s.ts);
     out
+}
+
+/// The last [`AFTER`] characters of a text on one line, its secrets masked before the cut: half a
+/// key is not known for one.
+fn ending(text: &str) -> String {
+    let text = norm(&crate::redact(text));
+    let cut = text.chars().count().saturating_sub(AFTER);
+    text.chars().skip(cut).collect()
 }
 
 /// Whether qoop typed this message: soon after a text it typed that it starts with, or that
@@ -264,6 +298,56 @@ mod tests {
             session_id: "s".into(),
         };
         assert!(!his(&db, None, None));
+    }
+
+    #[test]
+    fn each_message_carries_what_the_agent_wrote_before_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects/-w");
+        std::fs::create_dir_all(&project).unwrap();
+        let line = |role: &str, at: &str, content: serde_json::Value| {
+            serde_json::json!({"type": role, "sessionId": "s1", "uuid": at, "cwd": "/w",
+                "entrypoint": "cli", "timestamp": format!("2027-01-01T10:{at}:00Z"),
+                "message": {"role": role, "content": content}})
+            .to_string()
+        };
+        let text = |t: &str| serde_json::json!([{"type": "text", "text": t}]);
+        let long = format!("{} All done, it works.", "x ".repeat(400));
+        let lines = [
+            line(
+                "user",
+                "00",
+                "fix the login, You are running inside qoop".into(),
+            ),
+            line("assistant", "01", text(&long)),
+            line(
+                "assistant",
+                "02",
+                serde_json::json!([{"type": "tool_use", "id": "t", "name": "Bash", "input": {}}]),
+            ),
+            serde_json::json!({"type": "queue-operation", "operation": "enqueue",
+                "sessionId": "s1", "timestamp": "2027-01-01T10:02:30Z",
+                "content": "did you test it"})
+            .to_string(),
+            line("assistant", "03", text("Written after he had typed.")),
+            serde_json::json!({"type": "queue-operation", "operation": "dequeue",
+                "sessionId": "s1", "timestamp": "2027-01-01T10:03:30Z"})
+            .to_string(),
+            line("user", "04", "did you test it".into()),
+            line("user", "05", "and now".into()),
+        ];
+        std::fs::write(project.join("s1.jsonl"), lines.join("\n")).unwrap();
+        let roots = Roots {
+            claude: Some(dir.path().to_path_buf()),
+            ..Roots::default()
+        };
+        let got = said(&roots, 0, &[], &[], None);
+        assert_eq!(got.len(), 3, "{got:?}");
+        assert_eq!(got[0].after, None);
+        let after = got[1].after.as_deref().unwrap();
+        assert!(after.ends_with("All done, it works."), "{after}");
+        assert_eq!(after.chars().count(), AFTER);
+        assert_eq!(got[2].after.as_deref(), Some("Written after he had typed."));
     }
 
     #[test]

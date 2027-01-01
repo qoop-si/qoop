@@ -2944,7 +2944,8 @@ fn run_history_dir(args: &[String]) -> std::io::Result<()> {
 /// `qoop history --since <when> [--json]`: what the person typed to any agent on this computer
 /// since then, every repo and every agent, less what qoop typed for someone else (an agent's or
 /// qass's prompt, an agent started with words, the inbox's lines), his pasted blocks and other
-/// agents' messages. qass's nightly learning reads it.
+/// agents' messages. With `--json` each has the end of what the agent wrote before it (`after`).
+/// qass's nightly learning reads it.
 fn run_history_since(args: &[String]) -> std::io::Result<()> {
     let usage_line = "usage: qoop history --since <Nd|Nh|unix seconds> [--json] [--out FILE]";
     let mut since = None;

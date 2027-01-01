@@ -38,7 +38,7 @@ in Cards of SKILL.md: terminal `-`, `later`, handle `learn`, one item a card.
 ```
 doing: the learning run of <date> found a rule you said that needs your yes
 why: it would let agents do what they ask you for today, so only your word adds it
-asks: keep "<rule>" for every agent? you said "<quote>"
+asks: you said "<quote>" x<n> when <situation>[; <file> says <what>]. from now on, for <repo, or every repo>: "<rule>"?
 A: Keep it | your words | learn keep <n> of <date>
 B: Leave it | it stays how it is | leave learn <n> of <date>
 ```
