@@ -184,6 +184,11 @@ const WATCH_AGAIN: Duration = Duration::from_secs(30);
 /// moves without an event, so it is not forever.
 const LIST_STANDS: Duration = Duration::from_secs(10);
 
+/// The least time between two asks of one remote for its agents. Every step of every agent there
+/// is news, and each list is packets both ways however small it is. Changes inside it share one
+/// ask at its end, so a tab out of sight reads at most this old.
+const LIST_GAP: Duration = Duration::from_secs(2);
+
 /// The id of the mux's own ask that a remote's daemon move to the newer qoop on its disk.
 const RESTART_ID: &str = "mux-restart";
 
@@ -277,6 +282,13 @@ struct Link {
     /// machine send its lists over the network again.
     agents_asked: Option<Instant>,
     spaces_asked: Option<Instant>,
+    /// When an ask for the agents last went to this remote, whatever moved since, and the one
+    /// held back because that was less than [`LIST_GAP`] ago.
+    agents_sent: Option<Instant>,
+    agents_owed: Option<ControlRequest>,
+    /// When the person last did something on this remote. For [`LIST_GAP`] after it no ask is
+    /// held: what moved is likely theirs, and they are watching for it.
+    acted: Option<Instant>,
     /// An agent list (and its splits) this link answered without an agent its last space list
     /// does not call asleep, kept here until the space list asked for it says where the agent
     /// went; meanwhile the interface gets this link's rows as they were. A sleep ends a tab after
@@ -317,6 +329,9 @@ impl Link {
             stale_spaces: false,
             agents_asked: None,
             spaces_asked: None,
+            agents_sent: None,
+            agents_owed: None,
+            acted: None,
             agents_seen: false,
             held_agents: None,
         }
@@ -340,16 +355,32 @@ impl Link {
         } else {
             self.spaces_asked
         };
-        if asked.is_some_and(|at| at.elapsed() < LIST_STANDS) || !self.send(request) {
+        if asked.is_some_and(|at| at.elapsed() < LIST_STANDS) {
+            return false;
+        }
+        let recent = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() < LIST_GAP);
+        if agents && recent(self.agents_sent) && !recent(self.acted) {
+            self.agents_owed = Some(request.clone());
+            return false;
+        }
+        if !self.send(request) {
             return false;
         }
         let now = Some(Instant::now());
         if agents {
             self.agents_asked = now;
+            self.agents_sent = now;
+            self.agents_owed = None;
         } else {
             self.spaces_asked = now;
         }
         true
+    }
+
+    /// When the ask held back goes out.
+    fn owed_at(&self) -> Option<Instant> {
+        self.agents_owed.as_ref()?;
+        Some(self.agents_sent? + LIST_GAP)
     }
 
     /// Something may have moved this machine's lists: the next ask for one goes there.
@@ -794,6 +825,21 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
         Ok(())
     }
 
+    /// When the next held ask for agents is due, if any machine is owed one.
+    fn owed_at(&self) -> Option<Instant> {
+        self.links.iter().flatten().filter_map(Link::owed_at).min()
+    }
+
+    fn send_owed(&mut self) {
+        for l in self.links.iter_mut().flatten() {
+            if l.owed_at().is_some_and(|at| at <= Instant::now())
+                && let Some(request) = l.agents_owed.take()
+            {
+                l.send_list(&request);
+            }
+        }
+    }
+
     /// Something was asked of a link that is down: try it now rather than after the wait.
     fn wake(&mut self, link: usize) {
         if let Some(l) = self.link(link)
@@ -994,6 +1040,18 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
             return Ok(());
         }
         let sent = self.link(link).is_some_and(|l| {
+            if matches!(
+                request,
+                ControlRequest::AnswerMenu { .. }
+                    | ControlRequest::AnswerMenuText { .. }
+                    | ControlRequest::HandToQass { .. }
+                    | ControlRequest::Seen { .. }
+                    | ControlRequest::PutAway { .. }
+                    | ControlRequest::SetKeepAwake { .. }
+                    | ControlRequest::SetQassSkip { .. }
+            ) {
+                l.acted = Some(Instant::now());
+            }
             let sent = l.send(&request);
             if sent {
                 l.inflight.insert(id.clone());
@@ -1029,6 +1087,7 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                     other => other,
                 };
                 if let Some(l) = self.link(link) {
+                    l.acted = Some(Instant::now());
                     l.send_wire(id, &wire);
                     self.last_link = link;
                 }
@@ -1810,6 +1869,9 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                     return Ok(());
                 }
                 l.conn = None;
+                // The next connection asks for its lists as it comes up.
+                l.agents_sent = None;
+                l.agents_owed = None;
                 // Its part of an order, asked and never answered, may never have been taken.
                 l.order_off |= l.order_owed > 0;
                 l.order_owed = 0;
@@ -1919,6 +1981,12 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
             && let Some(l) = self.link(link)
         {
             l.lists_moved();
+        }
+        // Somebody asked to be shown a tab, which may not be listed here yet.
+        if let Incoming::Event(EventMessage::Focus { .. }) = &incoming
+            && let Some(l) = self.link(link)
+        {
+            l.acted = Some(Instant::now());
         }
         match incoming {
             // A screen or a picture, passed on as it came: only the terminal it is for is
@@ -2708,6 +2776,7 @@ impl<W> Mux<W> {
         if let Some(l) = self.links.get_mut(link).and_then(Option::as_mut) {
             l.stale_agents = true;
             l.stale_spaces = true;
+            l.acted = Some(Instant::now());
             l.lists_moved();
         }
     }
@@ -2799,6 +2868,7 @@ async fn pump<S>(
 {
     let (mut rd, mut wr) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::unbounded_channel::<BytesMut>();
+    let (asks, mut asked) = mpsc::unbounded_channel::<BytesMut>();
     // The only writer to this connection: requests from the mux and this pump's own acks
     // both queue here, so two writes can never interleave inside a frame.
     let mut writer = tokio::spawn(async move {
@@ -2812,7 +2882,7 @@ async fn pump<S>(
         .send(FromLink::Up {
             link,
             conn,
-            writer: tx.clone(),
+            writer: asks,
             server_version,
         })
         .await
@@ -2825,7 +2895,10 @@ async fn pump<S>(
     let mut inbuf = leftover;
     let mut tick = tokio::time::interval(client::ACK_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    // tokio's clock, so a test can move it.
+    let now = || tokio::time::Instant::now().into_std();
     loop {
+        let held = connection.renders().held_until();
         tokio::select! {
             read = rd.read_buf(&mut inbuf) => {
                 if !matches!(read, Ok(n) if n > 0) {
@@ -2843,12 +2916,32 @@ async fn pump<S>(
                         return;
                     }
                 }
-                if let Some(ack) = connection.renders().due_ack(std::time::Instant::now()) {
+                if let Some(ack) = connection.renders().due_ack(now()) {
                     let _ = tx.send(ack);
                 }
             }
+            // A held ack goes up in front of whatever is going anyway: it costs no packet of
+            // its own, and a typed key never reaches a daemon whose window it would have opened.
+            Some(mut bytes) = asked.recv() => {
+                if held.is_some() && let Some(mut ack) = connection.renders().take_ack(now()) {
+                    ack.unsplit(bytes);
+                    bytes = ack;
+                }
+                let _ = tx.send(bytes);
+            }
             _ = tick.tick() => {
-                if let Some(ack) = connection.renders().due_ack(std::time::Instant::now()) {
+                if let Some(ack) = connection.renders().due_ack(now()) {
+                    let _ = tx.send(ack);
+                }
+            }
+            // The last screen of a burst, acknowledged though nothing follows it.
+            _ = async {
+                match held {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Some(ack) = connection.renders().due_ack(now()) {
                     let _ = tx.send(ack);
                 }
             }
@@ -3152,8 +3245,18 @@ async fn route<W: AsyncWrite + Unpin>(
     let mut saved_tick = tokio::time::interval(client::ACK_INTERVAL);
     saved_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
+        let owed = mux.owed_at();
         let step = tokio::select! {
             _ = saved_tick.tick(), if follows_saved => mux.adopt_saved().await,
+            _ = async {
+                match owed {
+                    Some(at) => tokio::time::sleep_until(at.into()).await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                mux.send_owed();
+                Ok(())
+            }
             message = tui_rx.recv() => match message {
                 Some(message) => mux.on_tui(message).await,
                 // The interface is gone, and so is the reason for everything else here.
@@ -4896,6 +4999,8 @@ mod tests {
         let (mut mux, mut home_rx, mut remote_rx, _events) = two_links();
         let agents = || ControlRequest::ListAgents { id: "index".into() };
         let mut asked = async |mux: &mut Mux<Vec<u8>>| {
+            // Not about how soon after the last: see the next test.
+            mux.link(1).expect("remote").agents_sent = None;
             mux.control(agents()).await.expect("asked");
             assert!(home_rx.try_recv().is_ok(), "home answers every time");
             remote_rx.try_recv().is_ok()
@@ -4936,6 +5041,179 @@ mod tests {
 
         mux.link(1).expect("remote").agents_asked = Instant::now().checked_sub(LIST_STANDS);
         assert!(asked(&mut mux).await, "asked long ago");
+    }
+
+    /// Eight agents at work are news every second, and each list is packets both ways. A remote
+    /// is asked at the first change and then once for all those of the next two seconds, at
+    /// their end and though nothing more is said; what the person does there is never held.
+    #[tokio::test]
+    async fn a_busy_remote_is_asked_for_its_agents_once_in_two_seconds_and_the_last_ask_is_kept() {
+        let (mut mux, mut home_rx, mut remote_rx, _events) = two_links();
+        let (tui, mut tui_rx) = mpsc::unbounded_channel();
+        let (link, mut link_rx) = mpsc::channel(64);
+        let news = async || {
+            let incoming = Incoming::Event(EventMessage::AgentChanged { terminal: 3 });
+            let said = FromLink::Said {
+                link: 1,
+                conn: 1,
+                incoming,
+            };
+            link.send(said).await.expect("news");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let index = ControlRequest::ListAgents { id: "index".into() };
+            tui.send(FromTui::Control(index)).expect("asked");
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        let mut asks = || std::iter::from_fn(|| remote_rx.try_recv().ok()).count();
+        let routed = route(&mut mux, &mut tui_rx, &mut link_rx, false);
+        let script = async {
+            let start = Instant::now();
+            news().await;
+            assert_eq!(asks(), 1, "the first change goes out at once");
+            for _ in 0..5 {
+                news().await;
+            }
+            assert!(start.elapsed() < LIST_GAP, "too slow a machine to tell");
+            assert_eq!(asks(), 0, "the next ones wait");
+            tokio::time::sleep(LIST_GAP).await;
+            assert_eq!(asks(), 1, "one ask for all of them, with nothing more said");
+            tokio::time::sleep(LIST_GAP + Duration::from_millis(100)).await;
+            assert_eq!(asks(), 0, "an idle link is not polled");
+
+            news().await;
+            news().await;
+            assert_eq!(asks(), 1);
+            let wire = ClientWire::Input {
+                bytes: b"y".to_vec(),
+                from_terminal: None,
+                from_token: None,
+            };
+            let terminal = terminal_out(1, 3).expect("in range");
+            tui.send(FromTui::Wire { terminal, wire }).expect("typed");
+            news().await;
+            news().await;
+            assert_eq!(asks(), 3, "the key, and both changes after it");
+        };
+        tokio::select! {
+            _ = routed => panic!("the mux ended"),
+            _ = script => {}
+        }
+        assert!(home_rx.try_recv().is_ok());
+    }
+
+    /// The far end of a link as a daemon with a window of four keeps it: a screen every 100 ms
+    /// for `screens` of them, each held while four are unacknowledged, and every ack read a
+    /// round trip of 150 ms after it was sent. Then silence. Answers how many screens were
+    /// held, how many acks came, and how many screens were never acknowledged.
+    async fn paced_link(screens: u64) -> (u64, u64, u64) {
+        let (near, far) = tokio::io::duplex(1 << 20);
+        let (events, mut said) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let (left, version) = (BytesMut::new(), String::new());
+            pump(
+                1,
+                1,
+                near,
+                left,
+                version,
+                Connection::raw().paced(),
+                &events,
+            )
+            .await;
+        });
+        tokio::spawn(async move {
+            let mut up = Vec::new();
+            while let Some(message) = said.recv().await {
+                up.push(message);
+            }
+        });
+        let (mut rd, mut wr) = tokio::io::split(far);
+        let (acks_tx, mut acks) = mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            let mut inbuf = BytesMut::new();
+            while rd.read_buf(&mut inbuf).await.is_ok_and(|n| n > 0) {
+                while let Ok(Some(frame)) = Frame::decode(&mut inbuf) {
+                    let (ack, acks_tx) = (frame.ack.expect("an ack"), acks_tx.clone());
+                    tokio::spawn(async move {
+                        tokio::time::sleep(Duration::from_millis(150)).await;
+                        let _ = acks_tx.send(ack);
+                    });
+                }
+            }
+        });
+        let (mut sent, mut acked, mut held, mut came) = (0u64, 0, 0, 0);
+        let mut draw = tokio::time::interval(Duration::from_millis(100));
+        let quiet = tokio::time::Instant::now() + Duration::from_millis(100 * screens + 1_000);
+        loop {
+            tokio::select! {
+                _ = draw.tick(), if sent < screens => {
+                    if sent - acked >= client::LINK_WINDOW {
+                        held += 1;
+                        continue;
+                    }
+                    let body = Bytes::from_static(b"{}");
+                    for frame in qoop_proto::chunk(Channel::Terminal, 1, sent as u32, None, body) {
+                        let mut buf = BytesMut::new();
+                        frame.encode(&mut buf).expect("encoded");
+                        wr.write_all(&buf).await.expect("sent");
+                    }
+                    sent += 1;
+                }
+                Some(ack) = acks.recv() => {
+                    came += 1;
+                    acked = ack;
+                }
+                _ = tokio::time::sleep_until(quiet) => return (held, came, sent - acked),
+            }
+        }
+    }
+
+    /// A held ack goes up in front of a request, in one write with it, not after its time.
+    #[tokio::test(start_paused = true)]
+    async fn a_held_ack_goes_up_with_the_next_request() {
+        let (near, mut far) = tokio::io::duplex(1 << 20);
+        let (events, mut said) = mpsc::channel(64);
+        tokio::spawn(async move {
+            let connection = Connection::raw().paced();
+            let left = BytesMut::new();
+            pump(1, 1, near, left, String::new(), connection, &events).await;
+        });
+        let Some(FromLink::Up { writer, .. }) = said.recv().await else {
+            panic!("not up");
+        };
+        let body = Bytes::from_static(b"{}");
+        for frame in qoop_proto::chunk(Channel::Terminal, 1, 0, None, body) {
+            let mut buf = BytesMut::new();
+            frame.encode(&mut buf).expect("encoded");
+            far.write_all(&buf).await.expect("sent");
+        }
+        said.recv().await.expect("the screen");
+        let asked = tokio::time::Instant::now();
+        writer.send(BytesMut::from(&b"key"[..])).expect("asked");
+        let mut up = BytesMut::new();
+        far.read_buf(&mut up).await.expect("read");
+        let ack = Frame::decode(&mut up).expect("a frame").expect("whole");
+        assert_eq!(ack.ack, Some(1));
+        assert_eq!(&up[..], b"key", "behind it, in the same write");
+        assert!(
+            asked.elapsed() < Duration::from_millis(50),
+            "its time was not waited for"
+        );
+    }
+
+    /// Every screen was answered with a packet of its own, half of what a working agent cost
+    /// over ssh. One ack for two keeps the daemon's window open all the same, and the last
+    /// screen is acknowledged though nothing follows it.
+    #[tokio::test(start_paused = true)]
+    async fn a_link_acknowledges_two_screens_at_once_and_its_window_never_fills() {
+        let (held, acks, owed) = paced_link(41).await;
+        assert_eq!((held, owed), (0, 0), "{acks} acks");
+        assert!(acks <= 22, "{acks} acks for 41 screens");
+        assert_eq!(
+            paced_link(1).await,
+            (0, 1, 0),
+            "a single screen, then silence"
+        );
     }
 
     #[test]

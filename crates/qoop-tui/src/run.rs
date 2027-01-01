@@ -22,27 +22,27 @@ use crate::screen::{self, Frame};
 use crate::theme::SPACE_INK_COUNT;
 use crate::{present, sidebar, tabs};
 
-/// What to ask for, given where the person has scrolled to.
+/// How many rows are asked for past each end of the view: two windows, so the next ask can go
+/// out with one still in hand ([`fetch_behind`]) and a scroll finds its rows already here.
 ///
-/// A window's worth, plus the same again above it, so an unhurried scroll finds the next
-/// rows already here rather than waiting for a round trip at every notch.
+/// Never more than fits inside what the daemon will answer with. It keeps the oldest end of
+/// what it is asked for, so a request larger than that ceiling loses its newest rows, which
+/// are exactly the ones next to the screen.
+fn behind_margin(pane_rows: usize) -> usize {
+    (qoop_runtime::daemon::MAX_SCROLLBACK_ROWS.saturating_sub(pane_rows) / 2).min(2 * pane_rows)
+}
+
+/// What to ask for, given where the person has scrolled to: the window, and a margin on each
+/// side of it.
 fn behind_request(terminal: u32, rows_back: usize, pane_rows: usize) -> ControlRequest {
     // At most a pane's worth of the window is ever read from behind the screen, so that is
-    // what has to be covered. A margin above it is prefetch, so an unhurried scroll finds
-    // the next rows already here rather than waiting for a round trip at every notch.
-    //
-    // The margin is whatever is left inside what the daemon will answer with. It has to be
-    // this way round: the daemon keeps the oldest end of what it is asked for, so a request
-    // larger than that ceiling loses its newest rows, which are exactly the ones next to
-    // the screen.
-    let margin = qoop_runtime::daemon::MAX_SCROLLBACK_ROWS
-        .saturating_sub(pane_rows)
-        .min(pane_rows);
+    // what has to be covered.
+    let margin = behind_margin(pane_rows);
     ControlRequest::Scrollback {
         id: "behind".to_string(),
         terminal,
         up: rows_back + margin,
-        rows: pane_rows + margin,
+        rows: pane_rows + 2 * margin,
     }
 }
 
@@ -1650,9 +1650,10 @@ struct Modes {
     divider_click: Option<(Grab, std::time::Instant)>,
     /// A close waiting for its `y`: the terminal, and the question on the notice row.
     confirm_close: Option<(u32, String)>,
-    /// Rows for a pinned view that went behind the screen have been asked for and not
-    /// answered yet, so a streaming terminal asks once per answer rather than per frame.
-    refetching: bool,
+    /// The rows last asked for the view and not answered yet, which take the place of the
+    /// ones held: a wheel turned inside them asks for nothing, and a streaming terminal asks
+    /// once per answer rather than per frame.
+    refetching: Option<std::ops::Range<u64>>,
     /// The start of a key sequence the last read ended inside, held for the next one.
     pending: Vec<u8>,
     /// The last screen of the sleeping tab the keyboard rests on, once the daemon has
@@ -8609,21 +8610,52 @@ fn leave_copy(state: &mut State) {
         return;
     };
     state.anchor = copy.restore;
-    if let Some(top) = copy.restore {
-        copy_fetch(state, top);
+    fetch_behind(state);
+}
+
+/// Whether every row in `rows` is here, or will be once what was asked for arrives.
+fn holds_behind(state: &State, rows: &std::ops::Range<u64>) -> bool {
+    match &state.modes.refetching {
+        Some(asked) => asked.start <= rows.start && rows.end <= asked.end,
+        None => {
+            state.behind.terminal == state.focused
+                && state.behind.row(rows.start).is_some()
+                && state.behind.row(rows.end - 1).is_some()
+        }
     }
 }
 
-/// Ask for the rows behind a view whose top row is `top`, when it reaches behind the screen.
-fn copy_fetch(state: &mut State, top: u64) {
+/// Ask for the rows behind the view, and remember which.
+fn ask_behind(state: &mut State, top: u64, page: usize) {
     let total = state.live_behind();
-    if state.focused != 0 && top < total {
-        let want = behind_request(
-            state.focused,
-            (total - top) as usize,
-            focused_rect(state).rows,
-        );
-        state.modes.outbox.push(want);
+    let margin = behind_margin(page) as u64;
+    state.modes.refetching =
+        Some(top.saturating_sub(margin)..(top + page as u64 + margin).min(total));
+    state
+        .modes
+        .outbox
+        .push(behind_request(state.focused, (total - top) as usize, page));
+}
+
+/// The view moved or changed size: ask for the rows behind it, when it reaches behind the
+/// screen and comes near the end of those held.
+///
+/// Near is half the margin, a window on all but the tallest pane, so the answer has as long to
+/// arrive as it had when every notch asked, and a turned wheel costs one ask per window of
+/// rows rather than one per notch. Rows once written never change, so one held stays good.
+fn fetch_behind(state: &mut State) {
+    let Some(top) = state.anchor else {
+        return;
+    };
+    let total = state.live_behind();
+    if state.focused == 0 || top >= total {
+        return;
+    }
+    let page = focused_rect(state).rows;
+    let near = behind_margin(page) as u64 / 2;
+    let wanted = top.saturating_sub(near)..(top + page as u64 + near).min(total);
+    if !holds_behind(state, &wanted) {
+        ask_behind(state, top, page);
     }
 }
 
@@ -8638,27 +8670,14 @@ fn refetch_pinned(state: &mut State) {
     let Some(top) = state.anchor else {
         return;
     };
-    if state.focused == 0 || state.modes.refetching {
+    if state.focused == 0 || state.modes.refetching.is_some() {
         return;
     }
-    let total = state.live_behind();
-    let page = focused_rect(state).rows as u64;
-    let end = (top + page).min(total);
-    if top >= end {
-        return;
+    let page = focused_rect(state).rows;
+    let end = (top + page as u64).min(state.live_behind());
+    if top < end && !holds_behind(state, &(top..end)) {
+        ask_behind(state, top, page);
     }
-    let held = state.behind.terminal == state.focused
-        && state.behind.row(top).is_some()
-        && state.behind.row(end - 1).is_some();
-    if held {
-        return;
-    }
-    state.modes.refetching = true;
-    state.modes.outbox.push(behind_request(
-        state.focused,
-        (total - top) as usize,
-        page as usize,
-    ));
 }
 
 /// Decide what one read of stdin meant in copy mode.
@@ -8821,7 +8840,7 @@ fn copy_key(state: &mut State, bytes: &[u8], prefix: u8, request: &mut u64) -> M
     }
     state.anchor = Some(copy.top);
     if copy.top != top_before {
-        copy_fetch(state, copy.top);
+        fetch_behind(state);
     }
     state.modes.copy = Some(copy);
     outcome
@@ -8961,9 +8980,8 @@ fn copy_found(state: &mut State, id: &str, row: Option<u64>, cell: usize, resume
         }
         if copy.top != top {
             state.anchor = Some(copy.top);
-            let top = copy.top;
             state.modes.copy = Some(copy);
-            copy_fetch(state, top);
+            fetch_behind(state);
             return;
         }
     }
@@ -10261,15 +10279,8 @@ where
                     // shorter one stops at the row the shorter one needed: without asking
                     // again, growing the window while scrolled back fills the new rows at
                     // the top with blanks until the person turns the wheel.
-                    if state.anchor.is_some() && state.focused != 0 {
-                        let want = behind_request(
-                            state.focused,
-                            state.rows_back() as usize,
-                            focused_rect(&state).rows,
-                        );
-                        wr.write_all(&client::encode_control_seq(&want, &mut control_seq)?)
-                            .await?;
-                    }
+                    fetch_behind(&mut state);
+                    drain_modes(&mut state, &mut control_seq, &mut wr, &mut dirty).await?;
                     dirty = true;
                 }
                 typed = next_input(&mut replay, &mut stdin_rx) => {
@@ -11800,15 +11811,7 @@ where
                                             }
                                             state.sidebar_sized = state.sidebar_width;
                                         }
-                                        let want = behind_request(
-                                            state.focused,
-                                            state.rows_back() as usize,
-                                            focused_rect(&state).rows,
-                                        );
-                                        wr.write_all(&client::encode_control_seq(
-                                            &want, &mut control_seq,
-                                        )?)
-                                        .await?;
+                                        fetch_behind(&mut state);
                                     }
                                     // The paint after a release sizes the tabs off screen
                                     // that waited out the drag.
@@ -11973,8 +11976,7 @@ where
                                     // A shell on the ordinary screen. Arrow keys here
                                     // would walk the command history, so the wheel moves
                                     // this client's own view back through what has
-                                    // scrolled past instead. Sized to the focused tile.
-                                    let tile_rows = focused_rect(&state).rows;
+                                    // scrolled past instead.
                                     // The row the top of the pane is pinned to. Moving
                                     // the wheel moves the pin, and everything else about
                                     // the view follows from where it is.
@@ -12002,21 +12004,7 @@ where
                                         }
                                         dirty = true;
                                     }
-                                    // Asked for whether or not the pin moved: the first
-                                    // wheel of all is the one that discovers what is
-                                    // there to be read.
-                                    if state.focused != 0 {
-                                        let want = behind_request(
-                                            state.focused,
-                                            state.rows_back() as usize,
-                                            tile_rows,
-                                        );
-                                        wr.write_all(&client::encode_control_seq(
-                                            &want,
-                                            &mut control_seq,
-                                        )?)
-                                        .await?;
-                                    }
+                                    fetch_behind(&mut state);
                                 }
                             }
                             Action::Redraw => {
@@ -15460,6 +15448,8 @@ fn move_focus(
     }
     state.anchor = None;
     state.behind = Behind::default();
+    // What the last tab asked for is not coming for this one.
+    state.modes.refetching = None;
     state.selection = None;
     // Copy mode and a close waiting for its answer belong to the terminal they were
     // opened over.
@@ -16457,9 +16447,12 @@ fn open_answer_list(state: &mut State, id: &str, kind: MenuKind) {
 
 /// Fold one answer into what is on screen.
 fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty: &mut bool) {
-    if response.request_id() == "behind" {
-        state.modes.refetching = false;
-    }
+    // An answer for a terminal left since is not the one this view waits for.
+    let asked = match &response {
+        ControlResponse::Scrollback { terminal, .. } if *terminal != state.focused => None,
+        _ if response.request_id() == "behind" => state.modes.refetching.take(),
+        _ => None,
+    };
     match response {
         ControlResponse::AgentSessions {
             id,
@@ -16672,12 +16665,25 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
             // kept: painting them would put another terminal's output under this one's
             // tab bar.
             if terminal == state.focused {
-                state.behind = Behind {
+                let top = state.view_top();
+                let end = (top + focused_rect(state).rows as u64).min(state.live_behind());
+                let shown =
+                    |rows: &Behind| rows.row(top).is_some() && rows.row(end.max(1) - 1).is_some();
+                let answer = Behind {
                     terminal,
                     from,
                     lines,
                     total,
                 };
+                // Of two asks out at once the later answer can be for where the view was: it
+                // never takes away the rows on screen, which nothing would ask for again.
+                let stale = top < end
+                    && state.behind.terminal == terminal
+                    && shown(&state.behind)
+                    && !shown(&answer);
+                if !stale {
+                    state.behind = answer;
+                }
                 // What there is may be less than what was asked for, so the view is
                 // pulled back to what exists rather than showing blank rows above the
                 // oldest line.
@@ -16688,6 +16694,12 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
                 // back as the deeper answer landed. A row the client does not hold is
                 // drawn blank for a frame instead, and the next answer fills it.
                 let _ = from;
+                // The view moved out of what was asked while the answer was on its way, or
+                // rows went behind it, and nothing else may come to ask for them. Not when
+                // the answer itself fell short: the same ask would, over and over.
+                if asked.is_some_and(|asked| top < asked.start || end > asked.end) {
+                    refetch_pinned(state);
+                }
                 *dirty = true;
             }
         }
@@ -26130,6 +26142,112 @@ mod tests {
         assert_eq!(copy_row(&state, 1_000).as_deref(), Some("row 1000"));
         refetch_pinned(&mut state);
         assert!(state.modes.outbox.is_empty(), "everything shown is held");
+    }
+
+    /// What the daemon answers a scrollback ask with, for a terminal with `total` rows behind.
+    fn rows_behind(ask: ControlRequest, total: u64) -> ControlResponse {
+        let ControlRequest::Scrollback {
+            id,
+            terminal,
+            up,
+            rows,
+        } = ask
+        else {
+            panic!("{ask:?}");
+        };
+        let from = total.saturating_sub(up as u64);
+        ControlResponse::Scrollback {
+            id,
+            terminal,
+            from,
+            total,
+            lines: (from..total.min(from + rows as u64))
+                .map(|at| format!("row {at}"))
+                .collect(),
+        }
+    }
+
+    /// Every notch asked for rows nearly all of which the last answer had brought: a packet
+    /// each way per notch. The wheel now asks once per window of rows, and early enough that
+    /// with an answer five notches away (30 a second over 150 ms) no row is ever missing once
+    /// the first answer came: turned back, turned forward, and at either end.
+    #[test]
+    fn a_turned_wheel_asks_once_per_window_and_never_shows_a_row_it_does_not_hold() {
+        let mut state = copy_state();
+        state.lines += 44;
+        let page = focused_rect(&state).rows as u64;
+        assert_eq!(page, 48);
+        let (mut asks, mut dirty) = (0, false);
+        let mut on_the_way = std::collections::VecDeque::new();
+        let up = (1..=333).map(|n| 1_000 - 3 * n);
+        let down = (1..333).map(|n| 1 + 3 * n);
+        for (notch, top) in up.chain(down).enumerate() {
+            state.anchor = Some(top);
+            fetch_behind(&mut state);
+            for ask in std::mem::take(&mut state.modes.outbox) {
+                asks += 1;
+                on_the_way.push_back((notch + 5, ask));
+            }
+            while on_the_way.front().is_some_and(|(at, _)| *at <= notch) {
+                let (_, ask) = on_the_way.pop_front().unwrap();
+                apply(&mut state, rows_behind(ask, 1_000), &mut 0, &mut dirty);
+            }
+            let missing = (top..(top + page).min(1_000))
+                .find(|at| copy_row(&state, *at) != Some(format!("row {at}")));
+            assert!(
+                notch < 5 || missing.is_none(),
+                "notch {notch}, at {top}: row {missing:?} is blank"
+            );
+        }
+        assert!(asks <= 2 * 1_000 / 48 + 2, "{asks} asks for 665 notches");
+    }
+
+    /// A fling leaves the rows asked for before their answer lands, and the view it stops at
+    /// asks for its own without another notch. One that fell short does not ask for ever, and
+    /// a tab switched to asks although the last one's answer is still out.
+    #[test]
+    fn a_view_that_left_what_was_asked_for_asks_again_on_its_own() {
+        let mut state = copy_state();
+        let mut dirty = false;
+        state.anchor = Some(997);
+        fetch_behind(&mut state);
+        fetch_behind(&mut state);
+        let ask = state.modes.outbox.pop().expect("asked");
+        assert!(state.modes.outbox.is_empty(), "once while it is out");
+        // Three rows printed meanwhile went behind a view that showed them live.
+        state.snapshot.as_mut().unwrap().behind = 1_003;
+        refetch_pinned(&mut state);
+        assert!(state.modes.outbox.is_empty(), "one at a time");
+        apply(&mut state, rows_behind(ask, 1_000), &mut 0, &mut dirty);
+        let ask = state.modes.outbox.pop().expect("the rows that went behind");
+        // The daemon has not written them yet: the next screen or notch asks, not this.
+        apply(&mut state, rows_behind(ask, 1_000), &mut 0, &mut dirty);
+        assert!(state.modes.outbox.is_empty());
+
+        // Turned far back and then forward again: the far answer, last, is not for this view.
+        state.anchor = Some(900);
+        fetch_behind(&mut state);
+        let near = state.modes.outbox.pop().expect("asked");
+        state.anchor = Some(500);
+        fetch_behind(&mut state);
+        let far = state.modes.outbox.pop().expect("asked");
+        apply(&mut state, rows_behind(near, 1_003), &mut 0, &mut dirty);
+        state.anchor = Some(900);
+        fetch_behind(&mut state);
+        assert!(state.modes.outbox.is_empty(), "held");
+        apply(&mut state, rows_behind(far, 1_003), &mut 0, &mut dirty);
+        assert_eq!(copy_row(&state, 900).as_deref(), Some("row 900"));
+
+        state.anchor = Some(500);
+        fetch_behind(&mut state);
+        let old = state.modes.outbox.pop().expect("asked");
+        state.focused = 2;
+        state.modes.refetching = None;
+        fetch_behind(&mut state);
+        assert_eq!(state.modes.outbox.len(), 1, "the new tab's own");
+        apply(&mut state, rows_behind(old, 1_003), &mut 0, &mut dirty);
+        fetch_behind(&mut state);
+        assert_eq!(state.modes.outbox.len(), 1, "still on its way");
     }
 
     #[test]

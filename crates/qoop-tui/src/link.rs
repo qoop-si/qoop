@@ -75,8 +75,8 @@ pub fn control_path() -> Option<String> {
 /// started for it, as a window wants; an update nobody asked for does not start one (a qoop
 /// there from before `--no-start` starts it anyway).
 /// The link asks for a render window and row deltas, so it is read through
-/// `Connection::raw().paced().deltas()`, which acknowledges every read and gives back whole
-/// screens.
+/// `Connection::raw().paced().deltas()`, which acknowledges every second screen and gives back
+/// whole screens.
 pub async fn open(remote: &Remote, batch: bool, key: &str, start: bool) -> io::Result<Link> {
     // A qoop there that does not know a word after `relay` ignores it.
     let words: &[&str] = if start {

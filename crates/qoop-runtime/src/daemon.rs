@@ -7539,13 +7539,14 @@ pub enum ClientWire {
         /// Defaulted: older clients send no claim and get today's behavior.
         /// TUI typing and attach never fill it: only CLI send/prompt mints
         /// edges.
-        #[serde(default)]
+        /// Left out when empty: typing never fills it, and it would be most of a key's bytes.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         from_terminal: Option<u32>,
         /// The claimed terminal's token, binding the claim to its sender
         /// (same strength as hook admission). Verified by equality, ignored
         /// when absent or wrong: a wait edge only ever keeps a tab awake,
         /// and a forgery without the token cannot mint one.
-        #[serde(default)]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         from_token: Option<String>,
     },
     Resize {
