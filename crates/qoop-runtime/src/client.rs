@@ -580,6 +580,15 @@ pub fn spawn_stdin_reader(tx: tokio::sync::mpsc::Sender<Vec<u8>>) {
 pub const ACK_EVERY: u64 = 16;
 pub const ACK_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
+/// How many screens a paced reader answers with one ack: over ssh each ack is a packet of its
+/// own, about a hundred bytes for twenty two. Under [`LINK_WINDOW`], so at most one screen
+/// waits for its ack and the daemon always has room for the next.
+const PACED_ACK_EVERY: u64 = 2;
+/// How long a paced reader holds the ack of a screen no second one followed. Longer than the
+/// 250 ms between screens that come four a second, or every ack would go out alone. The window
+/// has room for three more meanwhile, so nothing waits on it.
+const PACED_ACK_HOLD: std::time::Duration = std::time::Duration::from_millis(400);
+
 /// The client half of the render lane: reassembly, snapshot selection and acknowledgement.
 ///
 /// It lives here rather than in each caller so the CLI and the test harness cannot drift
@@ -590,9 +599,11 @@ pub struct RenderStream {
     received: u64,
     acked: u64,
     last_ack: std::time::Instant,
-    /// Asked for a render window: every read is acknowledged, or the daemon holds the
-    /// window full until the two second tick.
+    /// Asked for a render window: acknowledged every [`PACED_ACK_EVERY`] screens or after
+    /// [`PACED_ACK_HOLD`], or the daemon holds the window full until the two second tick.
     paced: bool,
+    /// When a paced reader's held ack goes out whatever came since.
+    held_until: Option<std::time::Instant>,
 }
 
 impl Default for RenderStream {
@@ -609,6 +620,7 @@ impl RenderStream {
             acked: 0,
             last_ack: std::time::Instant::now(),
             paced: false,
+            held_until: None,
         }
     }
 
@@ -661,20 +673,35 @@ impl RenderStream {
         Ok(all)
     }
 
-    /// The acknowledgement to send, if one is due.
+    /// The acknowledgement to send, if one is due. A paced reader asks again at
+    /// [`held_until`](Self::held_until).
     pub fn due_ack(&mut self, now: std::time::Instant) -> Option<BytesMut> {
         let outstanding = self.received - self.acked;
         if outstanding == 0 {
             return None;
         }
-        if !self.paced
-            && outstanding < ACK_EVERY
-            && now.duration_since(self.last_ack) < ACK_INTERVAL
-        {
+        let due = if self.paced {
+            let until = *self.held_until.get_or_insert(now + PACED_ACK_HOLD);
+            outstanding >= PACED_ACK_EVERY || now >= until
+        } else {
+            outstanding >= ACK_EVERY || now.duration_since(self.last_ack) >= ACK_INTERVAL
+        };
+        if due { self.take_ack(now) } else { None }
+    }
+
+    /// When an ack [`due_ack`](Self::due_ack) held back is due, if it holds one.
+    pub fn held_until(&self) -> Option<std::time::Instant> {
+        self.held_until
+    }
+
+    /// The acknowledgement of everything received, due or not. `None` when nothing is owed.
+    pub fn take_ack(&mut self, now: std::time::Instant) -> Option<BytesMut> {
+        if self.received == self.acked {
             return None;
         }
         self.acked = self.received;
         self.last_ack = now;
+        self.held_until = None;
         let mut frame = Frame::new(Channel::Terminal, 1, Bytes::new());
         frame.ack = Some(self.acked);
         let mut buf = BytesMut::new();
@@ -760,7 +787,8 @@ impl Connection {
         }
     }
 
-    /// For a connection made with [`handshake_link`]: acknowledged on every read.
+    /// For a connection made with [`handshake_link`]: acknowledged every second screen, and a
+    /// last one on its own a moment later ([`RenderStream::held_until`]).
     pub fn paced(mut self) -> Self {
         self.renders.paced = true;
         self
@@ -971,20 +999,32 @@ mod tests {
         assert!(!lends(&declined));
     }
 
-    /// A paced reader acknowledges every screen it takes. Acknowledging every sixteen or two
-    /// seconds, as an unpaced one does, held a link's window of four full until the tick.
+    /// A paced reader acknowledges every second screen, and one nothing followed after a
+    /// moment. Acknowledging every sixteen or two seconds, as an unpaced one does, held a
+    /// link's window of four full until the tick.
     #[test]
-    fn a_paced_reader_acknowledges_every_screen() {
+    fn a_paced_reader_acknowledges_two_screens_at_once_and_never_forgets_the_last() {
         let now = std::time::Instant::now();
         let mut unpaced = Connection::raw();
-        unpaced.renders.received = 1;
+        unpaced.renders.received = 2;
         assert!(unpaced.renders().due_ack(now).is_none());
+        assert!(unpaced.renders().held_until().is_none());
         let mut paced = Connection::raw().paced();
         paced.renders.received = 1;
+        assert!(paced.renders().due_ack(now).is_none(), "one is held");
+        paced.renders.received = 2;
         assert!(paced.renders().due_ack(now).is_some());
         assert!(
             paced.renders().due_ack(now).is_none(),
             "nothing new to acknowledge"
+        );
+        assert!(paced.renders().held_until().is_none());
+        paced.renders.received = 3;
+        assert!(paced.renders().due_ack(now).is_none());
+        let until = paced.renders().held_until().expect("the last one is owed");
+        assert!(
+            paced.renders().due_ack(until).is_some(),
+            "sent at its time, whatever was asked in between"
         );
     }
 

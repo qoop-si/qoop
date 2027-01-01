@@ -188,7 +188,7 @@ impl Wire {
     /// Say this client has taken everything that arrived. Sent once the window has, so a
     /// window that stalls reads as one that stalled.
     async fn ack(&mut self) -> io::Result<()> {
-        if let Some(ack) = self.conn.renders().due_ack(Instant::now()) {
+        if let Some(ack) = self.conn.renders().take_ack(Instant::now()) {
             self.wr.write_all(&ack).await?;
         }
         Ok(())
@@ -291,7 +291,7 @@ async fn session(
         rd,
         wr,
         inbuf,
-        conn: Connection::new().paced(),
+        conn: Connection::new(),
         control_seq: 0,
         terminal_seqs: HashMap::new(),
     };
