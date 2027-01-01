@@ -1793,6 +1793,8 @@ mod tests {
             .collect();
         assert_eq!(edits.len(), 6, "{edits:?}");
         assert!(brief.contains("## qass: what he tells qass itself"));
+        // What he had to ask for teaches too, and the counts keep it apart from `other`.
+        assert!(brief.contains("- `chase`:") && brief.contains("\"chase\",\"other\""));
         // What needs their word reaches their phone as a card, not a report line.
         assert!(brief.contains("Needs your word (a card each on your phone)"));
         let learned =
