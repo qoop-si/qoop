@@ -63,7 +63,10 @@ mod mac {
     /// Wait on that timer; none when it could not be set up, and the caller waits on the tokio
     /// clock instead.
     pub async fn sleep(d: Duration) -> Option<()> {
-        let queue = AsyncFd::with_interest(armed(d)?, Interest::READABLE).ok()?;
+        let timer = armed(d)?;
+        // SAFETY: `timer` is the only owner of the open kqueue. It moves into the `AsyncFd`,
+        // which deregisters it before closing it, and nothing here swaps it.
+        let queue = unsafe { AsyncFd::register_with_interest(timer, Interest::READABLE) }.ok()?;
         // A kqueue is readable once an event is pending, which is the timer firing.
         drop(queue.readable().await.ok()?);
         Some(())
