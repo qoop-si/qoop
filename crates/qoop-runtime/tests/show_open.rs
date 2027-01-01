@@ -308,3 +308,79 @@ async fn only_what_the_phone_views_is_opened() {
         "file"
     );
 }
+
+/// The next picture message of a raw connection, acknowledging nothing.
+async fn picture_message(stream: &mut tokio::net::UnixStream) -> serde_json::Value {
+    use tokio::io::AsyncReadExt as _;
+    let mut buf = bytes::BytesMut::new();
+    let mut whole = qoop_proto::Reassembler::default();
+    let by = tokio::time::Instant::now() + PATIENCE;
+    loop {
+        while let Some(frame) = qoop_proto::Frame::decode(&mut buf).expect("frame") {
+            if let Some(message) = whole
+                .push(frame, std::time::Instant::now())
+                .expect("message")
+                && let Ok(value) = serde_json::from_slice::<serde_json::Value>(&message.body)
+                && value.get("protocol").is_some()
+            {
+                return value;
+            }
+        }
+        let read = tokio::time::timeout_at(by, stream.read_buf(&mut buf)).await;
+        assert!(read.expect("no picture came").expect("read") > 0);
+    }
+}
+
+#[tokio::test]
+async fn a_picture_in_a_terminal_reaches_a_phone_only_once_it_is_opened() {
+    sandbox();
+    let d = TestDaemon::start().await;
+    let mut driver = d.attach("driver").await;
+    let terminal = d.terminals().streams()[0];
+    let (mut old, _) = d.connect_phone_with(serde_json::json!({})).await;
+    let (mut new, _) = d
+        .connect_phone_with(serde_json::json!({ qoop_runtime::client::NO_IMAGES: true }))
+        .await;
+    // "\x89PNG\r\n\x1a\nhello" without its padding, and then a command, which is no picture.
+    driver
+        .input(b"printf '\\033_Gf=100,a=t;iVBORw0KGgpoZWxsbw\\033\\\\\\033_Ga=p\\033\\\\'\n")
+        .await;
+
+    let sent = picture_message(&mut old).await;
+    assert!(!sent["data"].as_str().unwrap().is_empty(), "{sent}");
+    assert!(sent.get("bytes").is_none(), "{sent}");
+    let told = picture_message(&mut new).await;
+    assert_eq!(told["data"], "", "{told}");
+    assert!(told["bytes"].as_u64().unwrap() > 18, "{told}");
+
+    let mut phone = d.attach_phone().await;
+    let name = |id: &serde_json::Value| format!("terminal-picture:{id}");
+    let show = open(&mut phone, terminal, &name(&told["id"]), false)
+        .await
+        .unwrap();
+    assert_eq!(show.kind, "image");
+    assert!(show.name.ends_with(".png"), "{}", show.name);
+    assert_eq!(
+        fetch(&mut phone, show.show).await,
+        b"\x89PNG\r\n\x1a\nhello"
+    );
+    let again = open(&mut phone, terminal, &name(&told["id"]), false)
+        .await
+        .unwrap();
+    assert_eq!(again.show, show.show, "one picture, one show");
+    let other = open(&mut phone, terminal, "terminal-picture:999", false).await;
+    assert_eq!(other.unwrap_err(), "the picture is gone");
+
+    // iTerm2's form, its base64 folded as `base64` folds it.
+    driver
+        .input(b"printf '\\033]1337;File=inline=1:iVBORw0K\\nGgpoZWxsbyE=\\007'\n")
+        .await;
+    let told = picture_message(&mut new).await;
+    let folded = open(&mut phone, terminal, &name(&told["id"]), false)
+        .await
+        .unwrap();
+    assert_eq!(
+        fetch(&mut phone, folded.show).await,
+        b"\x89PNG\r\n\x1a\nhello!"
+    );
+}
