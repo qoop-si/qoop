@@ -24,7 +24,8 @@ Only their own words act on `owner.md`; you never add to it from your own readin
   copy `owner.md` to `@LEARN@/history/owner.md.<date>-drop`; remove that rule (and its
   `Every prompt` line) with Edit; say in one line what went.
 - "learn keep <n>": that report's "Needs your word" line `<n>` (in their language): add the rule to `owner.md`
-  under its section, as the run writes them; say so. From a card, the report is the card's date.
+  under its section, as the run writes them, with `kept <MM-DD>` last inside its `(said ...)` (the run
+  never changes such a line); say so. From a card, the report is the card's date.
 - "learned" (in any language): show `owner.md`.
 
 ## Waiting on their word: a card each
