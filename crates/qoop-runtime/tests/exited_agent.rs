@@ -77,12 +77,13 @@ fn env() -> &'static Env {
             "{}",
             String::from_utf8_lossy(&built.stderr)
         );
-        // The `claude` a resume runs: it only records its arguments.
+        // The `claude` a resume runs: it only records its arguments, moved into place whole since
+        // a test reads the file as soon as it is there.
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin).expect("bin");
         let script = bin.join("claude");
         qoop_testkit::write_program(&script, format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" \"${{ANTHROPIC_API_KEY-unset}}\" > '{}'\nprintf '%s\\n' \"$@\" > '{}'\n",
+                "#!/bin/sh\nprintf '%s\\n' \"$CLAUDE_CONFIG_DIR\" \"${{ANTHROPIC_API_KEY-unset}}\" > '{0}'\nprintf '%s\\n' \"$@\" > '{1}.new'\nmv '{1}.new' '{1}'\n",
                 root.join("seen-env").display(),
                 root.join("seen").display()
             ));
