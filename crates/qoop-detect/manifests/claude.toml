@@ -102,7 +102,9 @@ all = [
 # a background tab, so none of them is seen unless qoop says so): the theme picker, the
 # custom API key question, the security notes (`Press Enter to continue…`) and, under
 # `--dangerously-skip-permissions`, the Bypass Permissions warning. They sit before any
-# composer, so a composer box under the same words means they were quoted.
+# composer, so a composer box under the same words means they were quoted. A narrow pane wraps
+# a title or scrolls it off (35 columns, 2.1.358), so each is known by rows that stay: the start
+# of a line, or what sits at its bottom.
 [[rules]]
 id = "first_run_dialog"
 state = "blocked"
@@ -112,21 +114,21 @@ visible_blocker = true
 setup_gate = true
 any = [
   { all = [
-    { line_regex = '^\s*Let.s get started\.' },
-    { line_regex = '^\s*Choose the text style that looks best with your terminal' },
-    { line_regex = '^\s*([❯>]\s+)?(✔\s+)?(\d+\.\s+)?Dark mode' },
+    { line_regex = '^\s*To change this later, run /theme' },
+    { line_regex = '^\s*([❯>↓↑]\s+)?(✔\s+)?(\d+\.\s+)?(Dark|Light) mode' },
   ] },
   { all = [
-    { line_regex = '^\s*Detected a custom API key in your environment' },
-    { line_regex = '^\s*Do you want to use this API key\?' },
+    { line_regex = '^\s*Detected a custom API key in\b' },
+    { line_regex = '^\s*Do you want to use this API\b' },
   ] },
   { all = [
     { line_regex = '^\s*Security notes:' },
     { line_regex = '^\s*Press Enter to continue' },
   ] },
   { all = [
-    { line_regex = '^\s*WARNING: Claude Code running in Bypass Permissions mode' },
-    { contains = "Yes, I accept" },
+    { line_regex = '\bBypass\b' },
+    { line_regex = '^\s*([❯>]\s+)?(\d+\.\s+)?No, exit\s*$' },
+    { line_regex = '^\s*([❯>]\s+)?(\d+\.\s+)?Yes, I accept\s*$' },
   ] },
 ]
 not = [{ regex = '(?m)^─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[^\n]*\n)*?─{3,}' }]
@@ -134,7 +136,8 @@ not = [{ regex = '(?m)^─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[^\n]*\n)*?─{3,}' }]
 # Sign-in: `Select login method:` over `Claude account with subscription · ...`. Where it is
 # drawn relative to a rule is not sourced, so it is read from the bottom rows, and the
 # composer box (a pointer row between two rules) under the same words means they were
-# quoted: the login screen comes before any composer.
+# quoted: the login screen comes before any composer. After the choice it waits for the browser
+# or a pasted code.
 [[rules]]
 id = "login_method"
 state = "blocked"
@@ -142,9 +145,15 @@ priority = 300
 region = "bottom_non_empty_lines(20)"
 visible_blocker = true
 setup_gate = true
-all = [
-  { line_regex = '^\s*Select login method:' },
-  { line_regex = '^\s*([❯>]\s+)?(\d+\. )?Claude account with subscription' },
+any = [
+  { all = [
+    { line_regex = '^\s*Select login method:' },
+    { line_regex = '^\s*([❯>]\s+)?(\d+\. )?Claude account with\b' },
+  ] },
+  { all = [
+    { line_regex = '^\s*Paste code here if prompted' },
+    { line_regex = '^\s*esc to go back' },
+  ] },
 ]
 not = [{ regex = '(?m)^─{3,}[^\n]*\n[❯>!][^\n]*\n(?:[^\n]*\n)*?─{3,}' }]
 

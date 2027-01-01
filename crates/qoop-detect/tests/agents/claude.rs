@@ -387,6 +387,138 @@ fn the_first_run_dialogs_are_setup_gates() {
     assert_no_blocker("claude", &quoted);
 }
 
+/// The same dialogs as a real 2.1.358 draws them in a pane of 34 or 35 columns and 21 rows,
+/// about what an 80 column window leaves beside the side list: titles wrap or have scrolled off.
+#[test]
+fn the_first_run_dialogs_read_in_a_narrow_pane() {
+    let screens: [(&str, &[&str]); 6] = [
+        // The list itself scrolls too: the first row after the chosen one carries the arrow.
+        (
+            "first_run_dialog",
+            &[
+                " Choose the text style that looks",
+                " best with your terminal",
+                " To change this later, run /theme",
+                "",
+                " ❯ ✔ Auto (match terminal)",
+                " ↓   Dark mode",
+                "",
+                " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+                "  1  function greet() {",
+                "  3  }",
+                " enter to continue · ctrl+t to",
+                " disable highlighting",
+            ],
+        ),
+        (
+            "first_run_dialog",
+            &[
+                " Choose the text style that looks",
+                " best with your terminal",
+                "",
+                " To change this later, run /theme",
+                "",
+                " ❯ ✔ Auto (match terminal)",
+                "     Dark mode",
+                "     Light mode",
+                "     Dark mode (colorblind-friend…",
+                "   ↓ 3 more",
+                "",
+                " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+                "  1  function greet() {",
+                "  2 -  console.log(\"Hello, World",
+                "    -!\");",
+                "  2 +  console.log(\"Hello, Claud",
+                "    +e!\");",
+                "  3  }",
+                " ╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌╌",
+                " enter to continue · ctrl+t to",
+                " disable highlighting",
+            ],
+        ),
+        (
+            "first_run_dialog",
+            &[
+                "───────────────────────────────────",
+                "  Detected a custom API key in",
+                "  your environment",
+                "",
+                "  ANTHROPIC_API_KEY:",
+                "  sk-ant-...abcd",
+                "",
+                "  Do you want to use this API",
+                "  key?",
+                "",
+                "    Yes",
+                "  ❯ No (recommended)",
+                "",
+                "  enter to confirm · esc to",
+                "  cancel",
+            ],
+        ),
+        (
+            "first_run_dialog",
+            &[
+                "  potentially dangerous commands.",
+                "",
+                "  This mode should only be used",
+                "  in a sandboxed container/VM",
+                "  that has restricted internet",
+                "  access and can easily be",
+                "  restored if damaged.",
+                "",
+                "  By proceeding, you accept all",
+                "  responsibility for actions",
+                "  taken while running in Bypass",
+                "  Permissions mode.",
+                "",
+                "  https://code.claude.com/docs/en",
+                "  /security",
+                "",
+                "  ❯ No, exit",
+                "    Yes, I accept",
+                "",
+                "  enter to confirm · esc to",
+                "  cancel",
+            ],
+        ),
+        (
+            "login_method",
+            &[
+                " Select login method:",
+                "",
+                " ❯ 1. Claude account with",
+                "      subscription · Individual,",
+                "      Team, or Enterprise",
+                "",
+                "   2. Anthropic Console account ·",
+                "      API usage billing",
+            ],
+        ),
+        (
+            "login_method",
+            &[
+                " Browser didn't open? Use the URL",
+                " below to sign in (c to copy)",
+                "",
+                "https://claude.ai/oauth/authorize?",
+                "",
+                " Paste code here if prompted",
+                " >",
+                "",
+                " esc to go back",
+            ],
+        ),
+    ];
+    for (rule, screen) in screens {
+        assert_rule("claude", screen, rule, Blocked);
+        assert!(verdict("claude", screen).is_some_and(|v| v.setup_gate));
+        let quoted = idle_under(screen);
+        assert_not_rule("claude", &quoted, rule);
+        assert_no_blocker("claude", &quoted);
+    }
+}
+
 #[test]
 fn the_login_choice_is_a_setup_gate() {
     let screen = [
