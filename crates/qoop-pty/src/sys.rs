@@ -792,6 +792,23 @@ mod argv_tests {
         assert!(argv.first().is_some_and(|a| a.contains("sh")), "{argv:?}");
     }
 
+    /// A spawn returns while the exec is still under way: the program is there, its command
+    /// line not yet.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_process_in_the_middle_of_its_exec_still_reports_its_arguments() {
+        for _ in 0..5 {
+            let mut child = std::process::Command::new("/bin/sleep")
+                .arg("5")
+                .spawn()
+                .expect("spawn");
+            let argv = argv_of(Pid(child.id() as i32));
+            let _ = child.kill();
+            let _ = child.wait();
+            assert!(!argv.is_empty(), "read in the middle of its exec");
+        }
+    }
+
     /// What `a_live_process_reports_the_environment_it_was_started_with` reads: this test
     /// binary, sleeping. Not `/bin/sleep`, since macOS hides the environment of its own
     /// platform binaries, which no agent is.
@@ -930,7 +947,17 @@ fn procargs(pid: Pid) -> (usize, Vec<u8>) {
 /// A process's argument vector. See the macOS version for what this is for.
 #[cfg(not(target_os = "macos"))]
 pub fn argv_of(pid: Pid) -> Vec<String> {
-    let argv = raw_argv_of(pid);
+    let mut argv = raw_argv_of(pid);
+    // An exec shows the new program a moment (about 1 ms) before its command line, which reads
+    // as empty until then. An agent known by its program is not read again: looked at in that
+    // moment, its flags and account were never kept and a resume left them out.
+    for _ in 0..20 {
+        if !argv.is_empty() || exe_of(pid).is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+        argv = raw_argv_of(pid);
+    }
     exe_of(pid)
         .and_then(|exe| emulated_argv(&exe, &argv))
         .unwrap_or(argv)
