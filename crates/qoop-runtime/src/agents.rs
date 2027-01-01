@@ -52,6 +52,11 @@ pub struct TerminalAgent {
     pub capability: TerminalCapability,
     pub identity: AgentIdentity,
     pub belief: AgentBelief,
+    /// The screen showed a dialog at its last reading, whoever holds the belief.
+    pub dialog: bool,
+    /// What a hook last said while that dialog stood: believed once it is gone (see
+    /// `AgentRegistry::dialog_gone`).
+    pub held: Option<qoop_domain::AgentObservation>,
     /// When this agent last did something, as unix seconds on the daemon's
     /// own clock. Stamped beside every accepted belief change and generation
     /// bump, never inside the domain belief and never from a hook's advisory
@@ -180,6 +185,8 @@ impl TerminalAgent {
     fn advance(&mut self) -> GenerationId {
         let generation = self.capability.advance();
         self.belief = fresh_belief(generation);
+        self.dialog = false;
+        self.held = None;
         self.born = Some(std::time::Instant::now());
         generation
     }
@@ -1244,6 +1251,8 @@ fn settle_exit(agent: &mut TerminalAgent, stream: u32, now_unix: i64) {
     agent.identity = AgentIdentity::None;
     agent.leader = None;
     agent.belief = fresh_belief(agent.capability.generation);
+    agent.dialog = false;
+    agent.held = None;
     // A dead process shows no dialog: the exit voids any gate the old
     // screen set, with the old belief. The old screen's rule reading goes
     // with it, for the same reason.
@@ -1380,6 +1389,8 @@ impl AgentRegistry {
                 },
                 identity: AgentIdentity::None,
                 belief: fresh_belief(generation),
+                dialog: false,
+                held: None,
                 last_active_at_unix: None,
                 last_io_unix: None,
                 setup_gate: false,
@@ -1447,6 +1458,9 @@ impl AgentRegistry {
         agent.capability.generation = carry.generation;
         agent.identity = carry.identity;
         agent.belief = carry.belief;
+        // The screen stays as quiet after an update as before it. Wrong at worst until the
+        // first report held for it, which asks for a look.
+        agent.dialog = agent.belief.visible_blocker;
         agent.last_active_at_unix = carry.last_active_at_unix;
         agent.last_io_unix = carry.last_io_unix;
         agent.setup_gate = carry.setup_gate;
@@ -2224,6 +2238,7 @@ impl AgentRegistry {
         // does.
         agent.screen_rule = Some(verdict.rule.clone());
         agent.screen_manifest = Some(manifest.to_string());
+        agent.dialog = verdict.visible_blocker;
         let generation = agent.belief.generation;
         let observation = qoop_domain::AgentObservation {
             agent_id: qoop_domain::AgentId::new(stream.to_string()),
@@ -2283,6 +2298,31 @@ impl AgentRegistry {
             self.announce(stream);
         }
         changed
+    }
+
+    /// The screen was read and shows no dialog: what a hook said while one stood is believed
+    /// now. Called ahead of that reading's own observation, so the screen still has its say.
+    pub fn dialog_gone(&self, stream: u32, now_unix: i64) {
+        let mut terminals = self.terminals.lock().unwrap();
+        let Some(agent) = terminals.get_mut(&stream) else {
+            return;
+        };
+        agent.dialog = false;
+        let Some(mut held) = agent.held.take() else {
+            return;
+        };
+        held.sequence = agent.belief.sequence.saturating_add(1);
+        let before = agent.belief.state;
+        let Ok(next) = agent.belief.clone().accept(&held) else {
+            return;
+        };
+        agent.belief = next;
+        self.note_turn(stream, agent, before, now_unix);
+        agent.setup_gate = false;
+        agent.last_active_at_unix = Some(now_unix);
+        agent.last_io_unix = Some(now_unix);
+        drop(terminals);
+        self.announce(stream);
     }
 
     /// What an accepted belief change does to the terminal's stop: work ends it, as a hook's
@@ -2494,6 +2534,29 @@ impl AgentRegistry {
             visible_working: false,
             turn_line: false,
         };
+        // A dialog the screen shows is no lag of the hook's: Claude Code draws a sub-agent's
+        // permission dialog while its lead works on or ends its turn, and the lead's report
+        // took the tab off `blocked` until the next output, which a waiting dialog never
+        // makes. The report waits until the screen shows the dialog gone. Not for a startup
+        // gate: it comes before the session, which the report shows is running.
+        if agent.dialog
+            && !agent.setup_gate
+            && !matches!(
+                state,
+                AgentRuntimeState::Blocked | AgentRuntimeState::Failed
+            )
+        {
+            agent.held = Some(observation);
+            drop(terminals);
+            if stopped {
+                self.announce(stream);
+            }
+            return Ok(false);
+        }
+        // A `blocked` is the dialog's own, and the word held behind it still stands.
+        if state != AgentRuntimeState::Blocked {
+            agent.held = None;
+        }
         let before = agent.belief.state;
         let before_blocker = agent.belief.visible_blocker;
         let before_gate = agent.setup_gate;
@@ -4699,6 +4762,27 @@ mod tests {
         )
         .expect("a hook from the live session applies");
         assert!(!r.agent(1).expect("agent").setup_gate);
+    }
+
+    /// A dialog that waits over an update of the daemon still outlives the lead's next word.
+    #[test]
+    fn a_dialog_carried_over_an_update_holds_a_hook_report() {
+        let old = registry();
+        old.register(1, TerminalId::new("1"), mint_token(1));
+        let dialog = screen_verdict(AgentRuntimeState::Blocked, true);
+        assert!(old.observe_screen(1, "test-manifest", &dialog, NOW));
+
+        let new = registry();
+        let token = mint_token(1);
+        new.register(1, TerminalId::new("1"), token.clone());
+        new.adopt(1, old.export(1).expect("a record"));
+        let idle = AgentRuntimeState::Idle;
+        new.observe_hook(1, &TerminalId::new("1"), &token, idle, false, false, NOW)
+            .expect("heard");
+        let state = || new.agent(1).expect("agent").belief.state;
+        assert_eq!(state(), AgentRuntimeState::Blocked);
+        new.dialog_gone(1, NOW);
+        assert_eq!(state(), idle);
     }
 
     /// Focus: the per-terminal log caps at MAX_FOCUS_EVENTS, oldest first.
