@@ -200,7 +200,6 @@ fn is_python(name: &str) -> bool {
 /// The first argv entry that names a program, or nothing if the runtime was handed a
 /// payload instead.
 fn wrapped_script<'a>(runtime: &str, argv: &'a [String]) -> Option<&'a str> {
-    let _ = runtime;
     let mut rest = argv;
     // Leading interpreters are skipped by what they are, not by whether they match the
     // executable's name, because those two disagree in the ordinary case: a shebang script
@@ -214,13 +213,19 @@ fn wrapped_script<'a>(runtime: &str, argv: &'a [String]) -> Option<&'a str> {
     {
         rest = &rest[1..];
     }
-    for arg in rest {
+    let mut rest = rest.iter();
+    while let Some(arg) = rest.next() {
+        // The file after these is read as the shell starts. qoop starts bash this way.
+        if is_shell(runtime) && matches!(arg.as_str(), "--rcfile" | "--init-file") {
+            rest.next();
+            continue;
+        }
         if EVAL_FLAGS.contains(&arg.as_str()) {
             return None;
         }
         // ponytail: a flag that takes a separate value would have that value read as the
-        // script. No runtime we unwrap needs one before the script path, so the case is
-        // left until a real invocation produces it.
+        // script. No other runtime we unwrap needs one before the script path, so the case
+        // is left until a real invocation produces it.
         if arg.starts_with('-') {
             continue;
         }
@@ -395,6 +400,22 @@ mod shebang {
         let p = identify("/bin/zsh", &argv(["-zsh", "-i"].as_slice()));
         assert_eq!(p.name, "zsh");
         assert!(!p.agent);
+    }
+
+    #[test]
+    fn a_startup_file_is_not_the_script() {
+        // How qoop itself starts bash: the file after the flag is read, not run.
+        for flag in ["--rcfile", "--init-file"] {
+            let shell = ["/bin/bash", flag, "/run/qoop/shell/qoop.bash", "-i"];
+            assert_eq!(identify("/bin/bash", &argv(&shell)).name, "bash");
+            let script = [
+                "/bin/bash",
+                flag,
+                "/run/qoop/shell/qoop.bash",
+                "./deploy.sh",
+            ];
+            assert_eq!(identify("/bin/bash", &argv(&script)).name, "deploy.sh");
+        }
     }
 
     #[test]
