@@ -93,15 +93,17 @@ so; [Usage counts](#telemetry) shows exactly what and how to stop it.
 ## The desktop app (macOS)
 
 A window for the same agents: the Inbox first, a sidebar of spaces and agents, each agent's own page, New agent, qass, the Board, schedules and settings. It uses the
-`qoop` the install line puts in place, so install that first. Download the zip for your Mac:
+`qoop` the install line puts in place, so install that first. There is no download of it yet. Build it on a Mac, from the [source](https://github.com/qoop-si/qoop):
 
-- Apple silicon: [qoop-desktop-aarch64-apple-darwin.zip](https://qoop.si/releases/latest/qoop-desktop-aarch64-apple-darwin.zip)
-- Intel: [qoop-desktop-x86_64-apple-darwin.zip](https://qoop.si/releases/latest/qoop-desktop-x86_64-apple-darwin.zip)
+```sh
+cargo build -p qoop-desktop --release --locked
+sh crates/qoop-desktop/bundle.sh --binary target/release/qoop-desktop dist
+```
 
-Unzip it and move `qoop.app` into `/Applications` or `~/Applications`. The app finds `qoop` on your
+Move `dist/qoop.app` into `/Applications` or `~/Applications`. The app finds `qoop` on your
 `PATH` or at `~/.local/bin/qoop`; with neither it says "qoop is not installed. Install it with the
-one-line install" and shows the line. `qoop update` does not update the app yet: download the new zip
-when a release has one. `qoop-desktop --version` prints the version it was built as.
+one-line install" and shows the line. `qoop update` does not update the app: build it again.
+`qoop-desktop --version` prints the version it was built as.
 
 ## Source
 
