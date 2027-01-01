@@ -62,7 +62,7 @@ The main limits:
 
 - no floating popups: a popup opens as a split beside its pane, zoomed to fill the tab until
   it closes;
-- no layout changes or moving panes (swapping and resizing panes work);
+- no layout changes (swapping, resizing and moving panes work);
 - herdr's desktop app mods and layouts are a different thing and do not run;
 - a plugin's pane metadata, such as quota marks, is kept for the plugin and not drawn;
 - plugins have no key bindings of their own: they run from the palette and

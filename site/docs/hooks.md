@@ -44,10 +44,10 @@ after installing.
 
 ## Claude Code
 
-Besides the hook, the install adds 13 allow rules to `permissions.allow` in Claude's
+Besides the hook, the install adds 14 allow rules to `permissions.allow` in Claude's
 `settings.json`, one for each `qoop task` command an agent runs on its own task:
 `Bash(qoop task new:*)`, `stage`, `plan`, `evidence`, `done`, `show`, `ls`, `rules`, `goal`,
-`link`, `check`, `steps` and `describe`. Without them Claude asks before each of these, several
+`link`, `check`, `steps`, `describe` and `ask`. Without them Claude asks before each of these, several
 times per task. `close`, `add` and `start` are left out on purpose: they end somebody's task or
 put new work on the board, so Claude still asks. The rules are not added when one you have
 already covers them (`Bash(qoop task:*)`, `Bash(qoop task *)`, `Bash(qoop:*)` or `Bash(qoop *)`).

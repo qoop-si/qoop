@@ -120,7 +120,7 @@ was having, and a `latest` line that does mention it would pass the placeholder 
 an argument. Both are parse errors naming the manifest.
 
 Only `claude`, `codex`, `opencode`, `gemini`, `cursor`, `amp`, `droid`, `qwen`, `grok`,
-`copilot` and `crush` carry a `latest` line. Every other agent is resumed only into a
+`copilot`, `crush`, `aider` and `goose` carry a `latest` line. Every other agent is resumed only into a
 conversation whose id was reported, never into whichever one is newest. Each line comes from
 the agent's own flag definitions or documentation, named in the file's header. `aider` has
 no `session` line, because it has no session ids at all: its conversation is a file in the project.
