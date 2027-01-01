@@ -4785,6 +4785,31 @@ mod tests {
         assert_eq!(state(), idle);
     }
 
+    /// Behind a dialog the lead's last word waits, also past the dialog's own `blocked`. A
+    /// failure does not wait.
+    #[test]
+    fn a_blocked_report_keeps_the_word_held_and_a_failure_counts_at_once() {
+        let r = registry();
+        let token = mint_token(1);
+        r.register(1, TerminalId::new("1"), token.clone());
+        let dialog = screen_verdict(AgentRuntimeState::Blocked, true);
+        assert!(r.observe_screen(1, "test-manifest", &dialog, NOW));
+        let hook = |state, blocker| {
+            r.observe_hook(1, &TerminalId::new("1"), &token, state, blocker, false, NOW)
+                .expect("heard");
+            r.agent(1).expect("agent").belief.state
+        };
+        let (blocked, idle) = (AgentRuntimeState::Blocked, AgentRuntimeState::Idle);
+        assert_eq!(hook(idle, false), blocked);
+        assert_eq!(hook(blocked, true), blocked);
+        r.dialog_gone(1, NOW);
+        assert_eq!(r.agent(1).expect("agent").belief.state, idle);
+
+        assert!(r.observe_screen(1, "test-manifest", &dialog, NOW));
+        let failed = AgentRuntimeState::Failed;
+        assert_eq!(hook(failed, false), failed);
+    }
+
     /// Focus: the per-terminal log caps at MAX_FOCUS_EVENTS, oldest first.
     #[test]
     fn a_focus_log_caps_at_fifty_and_reads_oldest_first() {
