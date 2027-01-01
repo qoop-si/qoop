@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.36.1](https://github.com/qoop-si/qoop/compare/v0.36.0...v0.36.1) (2027-01-01)
+
+
+### Fixed
+
+* **daemon:** keep a menu's seal while its countdown ticks ([82d049a](https://github.com/qoop-si/qoop/commit/82d049a7a38905b5c281a3433b95fa7896fd09d1))
+* **daemon:** take a bash tab for the shell it is ([84abbc0](https://github.com/qoop-si/qoop/commit/84abbc0b91896d023c0c7c688dd521c71dbec4e7))
+* **daemon:** wake a Claude tab in the mode it was left in ([4d345ec](https://github.com/qoop-si/qoop/commit/4d345ec14907f007214a95596b71b9e71b39a145))
+* **detect:** read Claude's first screens in a narrow pane ([52c22d1](https://github.com/qoop-si/qoop/commit/52c22d14763301460566b6a5517c7ed4c85a96a6))
+
 ## [0.36.0](https://github.com/qoop-si/qoop/compare/v0.35.0...v0.36.0) (2026-12-30)
 
 
