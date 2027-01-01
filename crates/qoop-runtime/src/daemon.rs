@@ -5936,7 +5936,9 @@ async fn handle_control(
                     // is what normally triggers a read, so ask for one: a composer on the
                     // screen then ends the claim instead of the row waiting for output
                     // that never comes.
-                    if reported == qoop_domain::AgentRuntimeState::Starting
+                    // A report held back by a dialog on the screen waits on a look the same way.
+                    if (reported == qoop_domain::AgentRuntimeState::Starting
+                        || agents.agent(terminal).is_some_and(|a| a.held.is_some()))
                         && let Some(handle) = terminals.get(terminal)
                     {
                         let _ = handle.commands.try_send(ClientCommand::Look);
@@ -14249,6 +14251,15 @@ async fn terminal_task(
                         let known = qoop_detect::for_program(&program)
                             .is_some_and(|m| m.id.to_lowercase() != "generic");
                         let reading = manifest.read_with_osc(&screen, &osc);
+                        // A view of the past covers the dialog and says nothing about it.
+                        let gone = match &reading {
+                            qoop_detect::Reading::Verdict(v) => !v.visible_blocker,
+                            qoop_detect::Reading::Skip { .. } => false,
+                            qoop_detect::Reading::Nothing => true,
+                        };
+                        if gone {
+                            agents.dialog_gone(stream, crate::agents::now_unix());
+                        }
                         // A program inside its startup grace is still drawing:
                         // claiming idle from a half drawn first frame is what let a
                         // task be typed at Claude Code over a trust dialog that exits
