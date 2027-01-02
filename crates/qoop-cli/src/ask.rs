@@ -350,6 +350,8 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                         .is_some_and(|a| c.agent.as_deref() == Some(a))
                         && c.status == "open"
                         && &c.card != card
+                        // The agent's own question stays open beside it (`add_ask`).
+                        && !c.card.starts_with('Q')
                 })
                 .map(|c| line("replaced", c))
                 .collect();

@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use qoop_domain::ClientId;
+use qoop_store::ask::HANDED_NOTE;
 use qoop_store::{Added, AskError, AskRow};
 
 use crate::agents::AgentRegistry;
@@ -2805,9 +2806,6 @@ pub(crate) async fn type_into(
     Ok(())
 }
 
-/// The claim note of a card the owner handed to qass: kept while it is queued, so the route
-/// recomputed when it is typed still goes to qass. A reopen clears it.
-const HANDED_NOTE: &str = "to qass";
 /// What qass reads after the card's handle for a hand-off: `<card> <handle> you decide`. The card
 /// leads, since one agent's cards share a handle and qass relays by the card's id.
 const HANDED_WORDS: &str = "you decide";

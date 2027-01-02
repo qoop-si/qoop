@@ -942,6 +942,24 @@ fn a_newer_card_for_an_agent_replaces_the_old_and_a_closed_terminal_ends_it() {
     assert!(stack.wait(|| stack.card_status("E2") == "closed"));
 }
 
+/// A card about an agent does not end the question that agent asked itself, and does not say so.
+#[test]
+fn a_card_does_not_claim_to_replace_the_agents_own_question() {
+    let stack = Stack::start();
+    let api = stack.agent("work", "api", Some("sess-api"));
+    let shell = stack.open("qass", "qassshell", &[]);
+    let _qass = stack.agent("qass", "qass", None);
+    stack.send(&api, "TASK");
+    assert!(stack.wait(|| !stage(&stack, &api).is_empty()));
+    stack.send(&api, "QASK");
+    assert!(stack.wait(|| asked_card(&stack.log("api")).is_some()));
+    let question = asked_card(&stack.log("api")).unwrap();
+    let said = add(&stack, &shell, "E1", &format!("T{api}"), "api");
+    assert!(said.contains("E1 Added"), "{said}");
+    assert!(!said.contains("replaced"), "{said}");
+    assert_eq!(stack.card_status(&question), "open");
+}
+
 /// An agent that takes a prompt in its tab (his answer there, or new work) has moved past the
 /// question: qass's open card about it ends by itself.
 #[test]
