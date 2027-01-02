@@ -1104,12 +1104,13 @@ impl TerminalRegistry {
         stream: u32,
         session: String,
         program: Option<&str>,
+        launch: Option<&qoop_detect::Launch>,
         store: &crate::store::StoreHandle,
     ) {
         if self.saved_sessions.lock().unwrap().get(&stream) == Some(&session) {
             return;
         }
-        if !resumable(program, &session) {
+        if !resumable(program, &session, launch) {
             return;
         }
         if store
@@ -3755,8 +3756,19 @@ pub use qoop_detect::resume_argv;
 /// conversation down only once it has a message, so the id of a session opened and never
 /// used (a `/clear`, a fresh start) names nothing and `claude --resume` on it fails. Other
 /// agents are taken at their word.
-fn resumable(program: Option<&str>, session: &str) -> bool {
-    program != Some("claude") || claude_transcript(session).is_some()
+fn resumable(program: Option<&str>, session: &str, launch: Option<&qoop_detect::Launch>) -> bool {
+    program != Some("claude") || claude_transcript_in(&claude_roots_of(launch), session).is_some()
+}
+
+/// Where a Claude launched like this keeps its conversations: the account it ran under first,
+/// which has the copy it goes on with, then this daemon's own.
+fn claude_roots_of(launch: Option<&qoop_detect::Launch>) -> Vec<PathBuf> {
+    launch
+        .and_then(|l| l.env.iter().find(|(n, _)| n == "CLAUDE_CONFIG_DIR"))
+        .map(|(_, dir)| Path::new(dir).join("projects"))
+        .into_iter()
+        .chain(qoop_parsed::claude_roots_from_env())
+        .collect()
 }
 
 /// The transcript of this Claude conversation, found the way the chat view finds it
@@ -6205,7 +6217,13 @@ async fn handle_control(
                             said.map(|(program, generation)| Said::By(program, generation)),
                         );
                         terminals
-                            .save_session(terminal, session, program.as_deref(), store)
+                            .save_session(
+                                terminal,
+                                session,
+                                program.as_deref(),
+                                agents.launch_of(terminal).as_ref(),
+                                store,
+                            )
                             .await;
                     }
                     ControlResponse::AgentStateReported { id, terminal }
@@ -6265,7 +6283,13 @@ async fn handle_control(
                     .map(|program| Said::By(program, generation.0)),
             );
             terminals
-                .save_session(terminal, session, program.as_deref(), store)
+                .save_session(
+                    terminal,
+                    session,
+                    program.as_deref(),
+                    agents.launch_of(terminal).as_ref(),
+                    store,
+                )
                 .await;
             ControlResponse::AgentStateReported { id, terminal }
         }
@@ -9854,12 +9878,6 @@ async fn restore_rows(
         };
         report.brought_back += 1;
         report.opened.push(stream);
-        // A conversation the agent never wrote down cannot be carried on: the newest one
-        // in the directory is asked for instead, rather than a resume that fails.
-        let session = row
-            .agent_session
-            .as_deref()
-            .filter(|session| resumable(row.agent.as_deref(), session));
         // Started as it was: what the agent was launched with is held in memory (a sleep and
         // wake inside one daemon) or kept in the store (a restart, a reboot or a crash). Only
         // a row with none, or one of another program, gets the plain line.
@@ -9870,6 +9888,12 @@ async fn restore_rows(
             row.agent_session.as_deref(),
         )
         .await;
+        // A conversation the agent never wrote down cannot be carried on: the newest one
+        // in the directory is asked for instead, rather than a resume that fails.
+        let session = row
+            .agent_session
+            .as_deref()
+            .filter(|session| resumable(row.agent.as_deref(), session, launch.as_ref()));
         let mut resume = row
             .agent
             .as_deref()
@@ -10741,15 +10765,8 @@ fn in_the_mode_left(mut launch: qoop_detect::Launch, session: Option<&str>) -> q
     if launch.program != "claude" || !has(CLAUDE_SKIP) {
         return launch;
     }
-    // The account the agent ran under has the copy it goes on with.
-    let account = launch.env.iter().find(|(n, _)| n == "CLAUDE_CONFIG_DIR");
-    let roots: Vec<PathBuf> = account
-        .map(|(_, dir)| Path::new(dir).join("projects"))
-        .into_iter()
-        .chain(qoop_parsed::claude_roots_from_env())
-        .collect();
     let mode = session
-        .and_then(|id| claude_transcript_in(&roots, id))
+        .and_then(|id| claude_transcript_in(&claude_roots_of(Some(&launch)), id))
         .and_then(|path| claude_mode_at(&path));
     let weaker = mode.map_or(has(CLAUDE_ALLOW_SKIP), |mode| mode != "bypassPermissions");
     let typed = if weaker {
@@ -10795,10 +10812,10 @@ async fn resume_exited(
     {
         return Err(format!("tab {stream}: someone is typing there"));
     }
-    let session = exited
-        .session
-        .as_deref()
-        .filter(|session| resumable(Some(&exited.program), session));
+    let session = exited.session.as_deref();
+    let launch = launch_for_resume(into, stream, Some(&exited.program), session).await;
+    let session =
+        session.filter(|session| resumable(Some(&exited.program), session, launch.as_ref()));
     // Without the conversation, a program that resumes by id would pick the newest one of the
     // directory, which may be another.
     if session.is_none() && qoop_detect::resumes_by_id(&exited.program) {
@@ -10807,7 +10824,6 @@ async fn resume_exited(
             exited.program
         ));
     }
-    let launch = launch_for_resume(into, stream, Some(&exited.program), session).await;
     let argv = qoop_detect::resume_argv_with(&exited.program, session, launch.as_ref())
         .ok_or_else(|| {
             format!(
@@ -15217,8 +15233,8 @@ mod session_title_tests {
         assert!(claude_transcript_in(&roots, "ac935191").is_none());
         assert!(claude_transcript_in(&roots, "../dc1edc15").is_none());
         // Other agents keep their ids: nothing here can say they are gone.
-        assert!(resumable(Some("opencode"), "ses_x"));
-        assert!(resumable(None, "whatever"));
+        assert!(resumable(Some("opencode"), "ses_x", None));
+        assert!(resumable(None, "whatever", None));
     }
 
     /// Claude's transcript names the conversation: the newest generated
