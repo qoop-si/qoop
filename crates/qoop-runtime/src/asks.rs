@@ -633,7 +633,7 @@ pub(crate) fn turn_asks_him(
 /// ...`, which sets it to the work the question does not hold up and keeps the question open for
 /// his answer.
 pub(crate) fn not_his(prompt: &str) -> bool {
-    let prompt = untagged(prompt.trim_start()).trim_start();
+    let prompt = untagged(unwrapped(prompt)).trim_start();
     prompt.starts_with("<task-notification")
         || prompt.starts_with("<agent-message")
         || prompt.starts_with("Another Claude session sent a message")
@@ -647,7 +647,7 @@ pub(crate) fn not_his(prompt: &str) -> bool {
 /// [`sender_tag`] of another tab in front of it, and not the line that carries his inbox
 /// answer (`The owner answered Q12`). What brings back a question he left.
 pub fn his_own(prompt: &str) -> bool {
-    let head = prompt.trim_start();
+    let head = unwrapped(prompt);
     !head.is_empty()
         && !not_his(head)
         && untagged(head).len() == head.len()
@@ -1334,7 +1334,7 @@ pub(crate) async fn relayed(
 /// answered E7`, matched whole so it never reads E70 as E7.
 fn card_in_prompt(head: &str) -> Option<String> {
     card_after(
-        untagged(head.trim_start()).trim_start(),
+        untagged(unwrapped(head)).trim_start(),
         "The owner answered ",
     )
 }
@@ -1343,6 +1343,15 @@ fn card_in_prompt(head: &str) -> Option<String> {
 /// agent reading it knows who wrote and where to answer. `name` comes in already plain.
 pub fn sender_tag(name: &str, tab: u32) -> String {
     format!("[from {name}, tab {tab}]")
+}
+
+/// A prompt head without the `<pasted_content ..>` tag a long typed text comes wrapped in: the
+/// agent's program adds it, whoever typed.
+fn unwrapped(head: &str) -> &str {
+    let head = head.trim_start();
+    head.strip_prefix("<pasted_content")
+        .and_then(|rest| rest.split_once('>'))
+        .map_or(head, |(_, body)| body.trim_start())
 }
 
 /// A prompt head without the [`sender_tag`] in front of it, if one is there: what follows is
@@ -3696,6 +3705,14 @@ mod tests {
             "{} While E7 waits on the owner: do the rest",
             sender_tag("qass", 473)
         )));
+        // A long text typed into a tab reaches the hook wrapped as a paste, whoever wrote it.
+        let wrapped = |text: &str| format!("\n\n<pasted_content id=\"9879\">\n{text}");
+        assert_eq!(card_in_prompt(&wrapped(&tagged)).as_deref(), Some("E7"));
+        assert!(not_his(&wrapped(
+            "[from qass, tab 473] While E7 waits on the owner: go"
+        )));
+        assert!(!his_own(&wrapped("[from qass, tab 473] look at the logs")));
+        assert!(his_own(&wrapped("here is the log, look at it")));
         assert_eq!(
             untagged("[from x] The owner answered E7"),
             "[from x] The owner answered E7"

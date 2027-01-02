@@ -23,11 +23,21 @@ pub const PLAN_NOTE: &str = "plan waits for qass";
 /// The note of a waiting draft closed because its agent worked again.
 const WORKS_AGAIN: &str = "it works again";
 
+/// The agent's own open question from a task that ended: it waits for him beside the next
+/// task's cards, and nothing of that task touches it.
+const OUTLIVED: &str = "(status = 'open' AND card LIKE 'Q%' AND EXISTS \
+     (SELECT 1 FROM task WHERE task.id = ask.task AND task.closed_at IS NOT NULL))";
+
+/// The live cards of terminal `?1` that stand for the work it is on.
+fn live_here() -> String {
+    format!("terminal = ?1 AND status IN ('open', 'queued', 'passed') AND NOT {OUTLIVED}")
+}
+
 /// How long an ended card is kept.
 pub const KEEP_SECS: i64 = 14 * 24 * 3600;
 
-/// The note of a card he left unanswered ([`Store::leave_asks`]), or whose tab or agent ended
-/// while it waited: its agent's conversation is told of it once, at his next prompt.
+/// The note of a card he left unanswered ([`Store::leave_asks`]), whose tab or agent ended while it
+/// waited, or its own question his prompt there did not name: its agent's conversation is told of it once, at his next prompt.
 pub const LEFT: &str = "left";
 
 /// The note of a left card once its conversation was told of it ([`Store::raise_left`]).
@@ -270,7 +280,7 @@ impl Store {
     ) -> Result<Option<String>, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let live: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM ask WHERE terminal = ?1 AND status IN ('open', 'queued', 'passed'))",
+            &format!("SELECT EXISTS(SELECT 1 FROM ask WHERE {})", live_here()),
             params![terminal],
             |r| r.get(0),
         )?;
@@ -331,8 +341,11 @@ impl Store {
     ) -> Result<Option<String>, StoreError> {
         let tx = self.conn.unchecked_transaction()?;
         let asked: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM ask WHERE terminal = ?1 \
-             AND (status IN ('open', 'queued', 'passed') OR opened_at > ?2))",
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM ask WHERE ({}) \
+                 OR (terminal = ?1 AND opened_at > ?2))",
+                live_here()
+            ),
             params![terminal, since],
             |r| r.get(0),
         )?;
@@ -426,13 +439,23 @@ impl Store {
 
     /// A prompt reached the agent in `terminal` after his input in its tab at `input` (his
     /// answer, or new work): it moved past the question, so its open cards end, written before
-    /// that input. An answer he gave that waits to be typed or passed on stays. Answers how
-    /// many ended.
-    pub fn prompt_taken(&self, terminal: i64, input: i64, now: i64) -> Result<usize, StoreError> {
+    /// that input. Its own question (`Q<n>`) is no step it moved past: another tab's prompt
+    /// (not `his`) leaves it open, his own ends it noted [`LEFT`], as it may answer it without
+    /// naming it or be about something else, which only the agent can tell. An answer he gave
+    /// that waits to be typed or passed on stays. Answers how many ended.
+    pub fn prompt_taken(
+        &self,
+        terminal: i64,
+        input: i64,
+        his: bool,
+        now: i64,
+    ) -> Result<usize, StoreError> {
         Ok(self.conn.execute(
-            "UPDATE ask SET status = 'closed', note = 'it took a prompt in its tab', \
-             closed_at = ?3 WHERE terminal = ?1 AND status = 'open' AND opened_at < ?2",
-            params![terminal, input, now],
+            "UPDATE ask SET status = 'closed', closed_at = ?3, \
+             note = CASE WHEN card LIKE 'Q%' THEN ?5 ELSE 'it took a prompt in its tab' END \
+             WHERE terminal = ?1 AND status = 'open' AND opened_at < ?2 \
+             AND (?4 OR card NOT LIKE 'Q%')",
+            params![terminal, input, now, his, LEFT],
         )?)
     }
 
@@ -620,8 +643,10 @@ impl Store {
         let tx = self.conn.unchecked_transaction()?;
         let live: Option<String> = tx
             .query_row(
-                "SELECT card FROM ask WHERE terminal = ?1 \
-                 AND status IN ('open', 'queued', 'passed') ORDER BY id LIMIT 1",
+                &format!(
+                    "SELECT card FROM ask WHERE {} ORDER BY id LIMIT 1",
+                    live_here()
+                ),
                 params![terminal],
                 |r| r.get(0),
             )
@@ -745,30 +770,44 @@ impl Store {
     }
 }
 
+/// What ending a terminal's cards does to the agent's own (`Q<n>`).
+#[derive(Clone, Copy)]
+pub(crate) enum Own {
+    /// Its stage moved: it goes on, and so does its question.
+    Stands = 0,
+    /// It claimed done, was verified or got an answer: an open question still wants his, one
+    /// passed to qass has it.
+    OpenStands = 1,
+    /// Its work ended otherwise, its question with it.
+    Ends = 2,
+}
+
 /// End a terminal's live cards: its agent no longer waits on the owner (its stage moved, it
 /// took a prompt, it claimed or ended its task), so a question about it left open is stale.
 /// Drafts end whatever their state; qass's own cards only while open and written before now,
 /// so one written in the same second as the move stands. With `keep_queued` an answer he
 /// already gave stays queued for delivery.
 ///
-/// The agent's own card (`Q<n>`, `qoop task ask`) asks about work it goes on with: its own
-/// stage moves (`stage_move`) leave it alone, and an answer of his that waits to be typed to it
-/// is never dropped here; anything else ends it while open or passed to qass.
+/// The agent's own card (`Q<n>`, `qoop task ask`) asks about more than the step it is on: what
+/// happens to it is `own`. An answer of his that waits to be typed to it is never dropped here.
 pub(crate) fn close_cards(
     tx: &Connection,
     terminal: i64,
     note: &str,
     keep_queued: bool,
-    stage_move: bool,
+    own: Own,
     now: i64,
 ) -> rusqlite::Result<usize> {
     tx.execute(
-        "UPDATE ask SET status = 'closed', note = ?2, closed_at = ?3 \
-         WHERE terminal = ?1 AND ((card LIKE 'W%' AND status IN ('open', 'queued', 'passed') \
+        &format!(
+            "UPDATE ask SET status = 'closed', note = ?2, closed_at = ?3 \
+         WHERE terminal = ?1 AND NOT {OUTLIVED} \
+         AND ((card LIKE 'W%' AND status IN ('open', 'queued', 'passed') \
          AND NOT (?4 AND status = 'queued')) \
          OR (card LIKE 'E%' AND status = 'open' AND opened_at < ?3) \
-         OR (card LIKE 'Q%' AND NOT ?5 AND status IN ('open', 'passed')))",
-        params![terminal, note, now, keep_queued, stage_move],
+         OR (card LIKE 'Q%' AND ((status = 'open' AND ?5 > 1) OR (status = 'passed' AND ?5 > 0))))"
+        ),
+        params![terminal, note, now, keep_queued, own as i64],
     )
 }
 
@@ -798,7 +837,7 @@ mod tests {
         assert_eq!(s.add_notice(body, 11).unwrap(), None, "not twice");
         let other = r#"{"handle":"else"}"#;
         assert!(s.add_notice(other, 12).unwrap().is_some());
-        s.prompt_taken(t, 20, 21).unwrap();
+        s.prompt_taken(t, 20, true, 21).unwrap();
         s.close_dialog_drafts(t, 22).unwrap();
         let tx = s.conn.unchecked_transaction().unwrap();
         close_for_terminals(&tx, &[t], 23).unwrap();
@@ -1456,7 +1495,7 @@ mod tests {
         let (s, t) = store_with_terminal();
         s.add_ask("E1", Some("T5"), Some(t), None, "{}", 10)
             .unwrap();
-        assert_eq!(s.prompt_taken(t, 20, 20).unwrap(), 1);
+        assert_eq!(s.prompt_taken(t, 20, true, 20).unwrap(), 1);
         let e1 = s.ask("E1").unwrap().unwrap();
         assert_eq!(
             (e1.status.as_str(), e1.note.as_deref()),
@@ -1464,7 +1503,11 @@ mod tests {
         );
         s.add_ask("E2", Some("T5"), Some(t), None, "{}", 30)
             .unwrap();
-        assert_eq!(s.prompt_taken(t, 30, 30).unwrap(), 0, "written this second");
+        assert_eq!(
+            s.prompt_taken(t, 30, true, 30).unwrap(),
+            0,
+            "written this second"
+        );
         let task = s.open_task(t, "ship it", false, 31).unwrap();
         let stage = s.task(task).unwrap().unwrap().stage;
         s.set_task_stage(task, &stage, 36).unwrap();
@@ -1487,8 +1530,29 @@ mod tests {
         assert_eq!(s.ask("E3").unwrap().unwrap().status, "closed");
         // His answer waiting to be typed survives a prompt; only open cards end.
         let w = draft_on(&s, t, "T5", true, 80);
-        assert_eq!(s.prompt_taken(t, 90, 90).unwrap(), 0);
+        assert_eq!(s.prompt_taken(t, 90, true, 90).unwrap(), 0);
         assert_eq!(s.ask(&w).unwrap().unwrap().status, "queued");
+    }
+
+    /// A prompt that does not name the agent's own question never ends it without a word:
+    /// another tab's leaves it open, also when its task waited, and his own leaves it to its
+    /// agent, told once.
+    #[test]
+    fn a_prompt_about_something_else_does_not_lose_a_question() {
+        let (s, t) = store_with_terminal();
+        let task = s.open_task(t, "ship it", false, 10).unwrap();
+        let q = s
+            .add_agent_ask("T5", t, Some("sess"), r#"{"handle":"x"}"#, 11)
+            .unwrap();
+        s.set_task_stage(task, "waiting-human", 12).unwrap();
+        assert!(s.answer_waiting(t, 20, 20).unwrap().is_some());
+        assert_eq!(s.prompt_taken(t, 20, false, 20).unwrap(), 0);
+        assert_eq!(status_note(&s, &q).0, "open");
+        assert_eq!(s.prompt_taken(t, 30, true, 30).unwrap(), 1);
+        assert_eq!(status_note(&s, &q), ("closed".into(), Some(LEFT.into())));
+        let told = s.raise_left(Some("sess"), Some(task)).unwrap();
+        assert_eq!(told.len(), 1);
+        assert!(s.raise_left(Some("sess"), Some(task)).unwrap().is_empty());
     }
 
     /// A terminal that ended while no daemon watched is ended the same way at start.
@@ -1572,8 +1636,44 @@ mod tests {
         );
     }
 
+    /// A done claim and its verified close end qass's card but not the agent's own question: it
+    /// still wants his answer. It ends with work that failed, and his answer reaches the agent
+    /// after the close too.
+    #[test]
+    fn an_agents_question_outlives_its_done_claim() {
+        let (s, t) = store_with_terminal();
+        let task = s.open_task(t, "ship", false, 10).unwrap();
+        let card = s.add_agent_ask("T5", t, Some("sess"), "{q}", 11).unwrap();
+        s.add_ask("E9", Some("T5"), Some(t), None, r#"{"handle":"x"}"#, 12)
+            .unwrap();
+        s.claim_task_done(task, "shipped", 13).unwrap();
+        assert_eq!(status_note(&s, "E9").0, "closed");
+        assert_eq!(status_note(&s, &card).0, "open");
+        s.close_task(task, crate::Outcome::Verified, "ok", 14)
+            .unwrap();
+        assert_eq!(status_note(&s, &card).0, "open");
+        s.claim_ask(&card, "queued", Some("a"), "go", "owner, inbox", 15)
+            .unwrap();
+        s.deliver_ask(&card, "answered", "owner, inbox", 16)
+            .unwrap();
+
+        // New work opens its own task over the claimed one: the question stands, and the next
+        // task may ask its own beside it.
+        let task = s.open_task(t, "next", false, 20).unwrap();
+        let first = s.add_agent_ask("T5", t, Some("sess"), "{q2}", 21).unwrap();
+        s.claim_task_done(task, "shipped", 22).unwrap();
+        let (next, _) = s.begin_task(t, "more", Some(23), 23).unwrap();
+        assert_ne!(next, task);
+        assert_eq!(status_note(&s, &first).0, "open");
+        let second = s.add_agent_ask("T5", t, Some("sess"), "{q3}", 24).unwrap();
+        s.close_task(next, crate::Outcome::Failed, "broken", 25)
+            .unwrap();
+        assert_eq!(status_note(&s, &second).0, "closed");
+        assert_eq!(status_note(&s, &first).0, "open", "not this task's");
+    }
+
     /// His answer to the agent's question still reaches it when the agent claims its task
-    /// done; one qass is relaying ends with the task, as an open one does.
+    /// done; one qass is passing on ends with the task.
     #[test]
     fn an_answer_to_an_agent_ask_survives_done() {
         let (s, t) = store_with_terminal();

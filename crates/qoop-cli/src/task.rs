@@ -63,7 +63,7 @@ fn repo_rules(own: Option<&str>) -> String {
              session or this repo's Release PR (no one else's), install, deploy, and follow \
              each until proven healthy (pipeline, health, logs, the user path; broken: roll \
              back as documented, ask at once). Remove your own worktree and merged branch; \
-             `qoop close` your tab once its task closed verified. Always ask first: delete \
+             `qoop close` your tab once its task closed verified and you have no question open. Always ask first: delete \
              (beyond your own worktree and merged branch), {OWN_ASK}"
         ),
         None => format!(
@@ -812,7 +812,7 @@ fn left_lines(prompt: &str) -> Vec<String> {
         .iter()
         .map(|card| {
             format!(
-                "The owner left your question unanswered ({}, asked {}): \"{}\". If his message does not settle it, ask it again at the end of this turn with qoop task ask.",
+                "The owner left your question unanswered ({}, asked {}): \"{}\". If nothing he wrote since settles it, ask it again at the end of this turn with qoop task ask.",
                 card.card,
                 ago(card.opened_at),
                 card.body.asks

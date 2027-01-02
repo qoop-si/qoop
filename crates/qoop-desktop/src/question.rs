@@ -1376,7 +1376,7 @@ impl Desk {
     fn qass_lines(&self, row: &AgentRow) -> Vec<String> {
         self.asks
             .iter()
-            .find(|a| a.terminal == Some(row.terminal) && a.status == "open")
+            .rfind(|a| a.terminal == Some(row.terminal) && a.status == "open")
             .map(|card| qass_lines_of(&card.body))
             .unwrap_or_default()
     }

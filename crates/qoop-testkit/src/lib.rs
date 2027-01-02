@@ -839,8 +839,9 @@ impl TestClient {
 /// as the claude hook reports one, `MENU` a permission menu, `TOOL` a tool, `TASK` opens
 /// a task, `WAIT` sets its stage to `waiting-human`, `DONE <words>` ends a turn on those last
 /// words, `SAID <words>` is his prompt and `EXIT` ends the agent, leaving its shell. `QASK`
-/// asks him with `qoop task ask`, `STAGE <s>` moves its stage, and `PROMPT <words>` runs the
-/// per-request hook line with those words as the request, all into its log.
+/// asks him with `qoop task ask`, `STAGE <s>` moves its stage, `CLAIM` claims its task done, and
+/// `PROMPT <words>` runs the per-request hook line with those words as the request, all into its
+/// log.
 /// Its arguments, when it has any, are logged first (a first message is one). With
 /// `STUB_TURN` set, the line a prompt's Enter ends (an empty one, or a watch block's last) is a
 /// turn: it works on it and ends the turn, as an agent that takes a paste whole on Enter.
@@ -862,6 +863,7 @@ while IFS= read -r line; do
     WAIT) qoop task stage waiting-human ;;
     QASK) qoop task ask "Ship it to staging now?" "Ship" "Wait | the review is not in" --pick a >> "$STUB_LOG" 2>&1 ;;
     STAGE*) qoop task stage "${line#STAGE }" ;;
+    CLAIM) qoop task done shipped ;;
     PROMPT*) printf '%s' "${line#PROMPT }" | qoop task rules --turn --prompt - >> "$STUB_LOG" 2>&1 ;;
     EDIT) qoop task begin ;;
     EXIT) exit 0 ;;

@@ -1739,6 +1739,78 @@ fn a_worker_asks_keeps_working_and_gets_the_answer_at_rest() {
     assert_eq!(stack.card_status(&card), "answered");
 }
 
+/// An agent asks him, then claims its task done: the question stays in his inbox, and his
+/// answer is typed to the agent at rest.
+#[test]
+fn a_question_outlives_the_done_claim_and_its_answer_arrives() {
+    let stack = Stack::start();
+    let api = stack.agent("work", "api", Some("sess-claim"));
+    stack.send(&api, "TASK");
+    assert!(stack.wait(|| !stage(&stack, &api).is_empty()));
+    stack.send(&api, "QASK");
+    assert!(stack.wait(|| asked_card(&stack.log("api")).is_some()));
+    let card = asked_card(&stack.log("api")).unwrap();
+    stack.send(&api, "CLAIM");
+    assert!(stack.wait(|| {
+        let (_, out, _) = stack.run(&["task", "ls", "--json"]);
+        let tasks: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+        tasks[0]["claimed_at"].is_i64()
+    }));
+    assert_eq!(stack.card_status(&card), "open");
+
+    let (ok, out, err) = stack.run(&["ask", "answer", &card, "--option", "b"]);
+    assert!(ok && out.contains("Answered"), "{out} {err}");
+    stack.send(&api, "FREE");
+    assert!(
+        stack.wait(|| stack.log("api").contains("He chose B: Wait")),
+        "{:?}",
+        stack.log("api")
+    );
+    assert_eq!(stack.card_status(&card), "answered");
+}
+
+/// A prompt about something else never ends the agent's question without a word: another tab's
+/// leaves it in his inbox, his own leaves it to the agent, told once. One that names the card
+/// answers it, also when it comes wrapped as a paste.
+#[test]
+fn a_prompt_about_something_else_does_not_lose_the_question() {
+    let stack = Stack::start();
+    let api = stack.agent("work", "api", Some("sess-other"));
+    stack.send(&api, "TASK");
+    assert!(stack.wait(|| !stage(&stack, &api).is_empty()));
+    stack.send(&api, "QASK");
+    assert!(stack.wait(|| asked_card(&stack.log("api")).is_some()));
+    let card = asked_card(&stack.log("api")).unwrap();
+    // A card is ended only by a prompt after the second it was written in.
+    std::thread::sleep(Duration::from_millis(1100));
+    stack.send(&api, "SAID [from qass, tab 3] fix the lint too");
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(stack.card_status(&card), "open");
+    stack.send(&api, "SAID the logo looks wrong");
+    assert!(stack.wait(|| stack.card_status(&card) == "closed"));
+    stack.send(&api, "PROMPT and the footer");
+    let told = format!("The owner left your question unanswered ({card}");
+    assert!(
+        stack.wait(|| stack.log("api").contains(&told)),
+        "{:?}",
+        stack.log("api")
+    );
+
+    let web = stack.agent("work", "web", Some("sess-wrapped"));
+    stack.send(&web, "TASK");
+    assert!(stack.wait(|| !stage(&stack, &web).is_empty()));
+    stack.send(&web, "QASK");
+    assert!(stack.wait(|| asked_card(&stack.log("web")).is_some()));
+    let card = asked_card(&stack.log("web")).unwrap();
+    stack.send(
+        &web,
+        &format!("SAID <pasted_content id=1> [from qass, tab 3] The owner answered {card}: b"),
+    );
+    assert!(stack.wait(|| stack.card_status(&card) == "closed"));
+    let (_, out, _) = stack.run(&["ask", "ls", "--json"]);
+    assert!(out.contains("answered in chat"), "{out}");
+}
+
 /// A question whose tab closed comes back to its conversation once, at the owner's own next
 /// prompt in a tab that resumed it: a prompt qass sent never spends it.
 #[test]
