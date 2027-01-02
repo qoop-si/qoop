@@ -338,8 +338,26 @@ fn stashed_touches(stashed: Vec<client::Incoming>, watched: &[u32]) -> bool {
 /// one entry, `default`, kept so a reader of `--all` still finds its rows under a name.
 pub(crate) type Sessions = BTreeMap<String, Vec<AgentRow>>;
 
+/// Takes out of a row what changes often and wakes no reader of a watch, as each reprint is the
+/// whole fleet, over ssh for a remote: who looks at the tab and typed there last, what a working
+/// agent is doing this second, and what on the screen gave the state, which still moves just
+/// after a turn ends. A failed agent's activity says why it failed and a blocked one's rule what
+/// it asks, so those stay.
+fn settle(row: &mut AgentRow) {
+    row.clients.clear();
+    row.typed_by = None;
+    if row.state == "working" {
+        row.activity = None;
+    }
+    if row.state != "blocked" {
+        row.source = None;
+        row.rule = None;
+        row.manifest = None;
+    }
+}
+
 /// `qoop agents --watch`: the index now, then again each time it reads differently in
-/// anything but a working agent's `activity`.
+/// anything [`settle`] does not take out.
 ///
 /// Woken by the daemon's own news on this connection, never by a timer: a watcher over
 /// a quiet session costs nothing. What it prints is the whole index each time, since a
@@ -356,14 +374,10 @@ pub(crate) fn run_watch(
             spaces,
         )
     };
-    // The listing, and the same without what each working agent is doing this second. That
-    // changes on every tool call and nothing else with it, and over ssh each reprint is the
-    // whole fleet. A failed agent's says why it failed, so that one is compared.
+    // The listing, and the same without what is not worth printing it again.
     let line = |rows: &[AgentRow], spaces: &[WorkspaceRow]| -> std::io::Result<Said> {
         let mut still = rows.to_vec();
-        for row in still.iter_mut().filter(|row| row.state == "working") {
-            row.activity = None;
-        }
+        still.iter_mut().for_each(settle);
         Ok(Said {
             text: listing(rows.to_vec(), spaces)?,
             still: listing(still, spaces)?,
@@ -2457,6 +2471,36 @@ mod tests {
         r.menu_seal = Some(8);
         assert!(said(&[r]).contains("another question"));
         assert!(said(&[]).contains("no such terminal"));
+    }
+
+    /// What a watch prints the whole fleet again for, and what it does not.
+    #[test]
+    fn a_watch_settles_what_no_reader_waits_for() {
+        let same = |state: &str, change: fn(&mut AgentRow)| {
+            let mut was = row(1, None, Some("claude"));
+            was.state = state.into();
+            let mut is = was.clone();
+            change(&mut is);
+            settle(&mut was);
+            settle(&mut is);
+            serde_json::to_string(&was).unwrap() == serde_json::to_string(&is).unwrap()
+        };
+        let clients = |r: &mut AgentRow| r.clients = vec!["phone".into()];
+        let typed = |r: &mut AgentRow| {
+            r.typed_by = Some(qoop_runtime::control::TypedBy {
+                kind: "phone".into(),
+                at: 1,
+            });
+        };
+        let rule = |r: &mut AgentRow| r.rule = Some("dangerous_rm_dialog".into());
+        let activity = |r: &mut AgentRow| r.activity = Some("Read a.rs".into());
+        for state in ["working", "idle", "blocked", "failed"] {
+            assert!(same(state, clients) && same(state, typed), "{state}");
+            assert_eq!(same(state, rule), state != "blocked", "{state}");
+            assert_eq!(same(state, activity), state == "working", "{state}");
+            assert!(!same(state, |r| r.background = 1), "{state}");
+            assert!(!same(state, |r| r.menu_seal = Some(7)), "{state}");
+        }
     }
 
     fn row(terminal: u32, name: Option<&str>, program: Option<&str>) -> AgentRow {
