@@ -1827,11 +1827,11 @@ pub(crate) fn open_terminal(opts: &NewOpts, announce: impl FnOnce(u32)) -> std::
         }
         // Typed once the shell has drawn something and gone quiet: a process
         // the daemon can name is not yet a line editor reading its input, and
-        // a slow rc file runs in between. `fetch_snapshot` settles for half a
+        // a slow rc file runs in between. `fetch_settled_snapshot` takes half a
         // second, which is the quiet part.
         let deadline = Instant::now() + SHELL_PATIENCE;
         loop {
-            let screen = super::fetch_snapshot(terminal, "qoop-new").await?;
+            let screen = super::fetch_settled_snapshot(terminal, "qoop-new").await?;
             if screen.lines.iter().any(|l| !l.trim().is_empty()) {
                 break;
             }

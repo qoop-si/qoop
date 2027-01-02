@@ -357,6 +357,34 @@ fn a_misspelt_prompt_flag_is_refused_rather_than_typed() {
     }
 }
 
+/// The first screen a read gets can be from before the last output, so a quick answer must
+/// not be that one; and a quiet terminal is not waited on for the whole upper limit.
+#[test]
+fn a_read_is_quick_and_shows_what_was_printed_while_nobody_watched() {
+    let daemon = Daemon::start();
+    let terminal = new_terminal(&daemon, &[]);
+    daemon.wait_for_screen(&terminal, "$");
+    let typed = "sleep 1; echo late$((40+2))";
+    let sent = daemon.run(&["send", &terminal, typed, "--enter"]);
+    assert!(sent.status.success(), "{}", text(&sent.stderr));
+    daemon.wait_for_screen(&terminal, "sleep 1");
+    // Not read meanwhile: a read would have the daemon publish the new screen.
+    std::thread::sleep(Duration::from_secs(3));
+    let screen = text(&daemon.run(&["read", &terminal]).stdout);
+    assert!(screen.contains("late42"), "an old screen: {screen}");
+
+    // The fastest of a few, so that a busy machine does not decide.
+    let fastest = (0..5)
+        .map(|_| {
+            let start = Instant::now();
+            assert_eq!(text(&daemon.run(&["read", &terminal]).stdout), screen);
+            start.elapsed()
+        })
+        .min()
+        .expect("five reads");
+    assert!(fastest < Duration::from_millis(400), "{fastest:?}");
+}
+
 #[test]
 fn a_new_space_by_name_is_made_once_and_reused() {
     let daemon = Daemon::start();
