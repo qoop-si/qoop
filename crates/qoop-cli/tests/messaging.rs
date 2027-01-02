@@ -204,3 +204,26 @@ fn a_long_prompt_arrives_as_one_paste() {
     assert!(screen.contains("TAILMARK^[[201~"), "{screen}");
     assert_eq!(screen.matches("^[[200~").count(), 1, "{screen}");
 }
+
+/// The Enter of a send is a write of its own. In one burst with the text, an agent takes both for
+/// a paste: the text stays in its box, unsent.
+#[test]
+fn the_enter_of_a_send_comes_after_the_text() {
+    let daemon = Daemon::start();
+    let (ok, _, stderr) = daemon.run(&[
+        "send",
+        "1",
+        "stty -icanon -echo -icrnl; printf 'READY%s\\n' _RAW; \
+         dd bs=4096 count=1 2>/dev/null | cat -v; echo ' FIRST'; \
+         dd bs=4096 count=1 2>/dev/null | cat -v; echo ' SECOND'; stty sane",
+        "--enter",
+    ]);
+    assert!(ok, "{stderr}");
+    assert!(daemon.wait_for_screen("1", "READY_RAW"));
+    std::thread::sleep(Duration::from_millis(300));
+    let (ok, _, stderr) = daemon.run(&["send", "1", "HEADMARK", "--enter"]);
+    assert!(ok, "{stderr}");
+    let done = daemon.wait_for_screen("1", "^M SECOND");
+    let screen = daemon.read("1").unwrap_or_default();
+    assert!(done && screen.contains("HEADMARK FIRST"), "{screen}");
+}
