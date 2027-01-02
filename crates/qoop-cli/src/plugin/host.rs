@@ -14,6 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -1785,6 +1786,7 @@ fn open_log(log: &Path) -> std::io::Result<std::fs::File> {
     std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(0o600)
         .open(log)
 }
 
@@ -3588,6 +3590,13 @@ mod tests {
             .to_vec();
         let log = dir.path().join("log/host.log");
         let child = spawn(&root, &argv, env, &log).expect("spawned");
+        let meta = std::fs::metadata(&log).expect("log");
+        let mode = std::os::unix::fs::PermissionsExt::mode(&meta.permissions());
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "what a plugin prints is the person's own"
+        );
         let group = child.id() as i32;
         let started = Instant::now();
         assert!(
