@@ -475,7 +475,22 @@ fn run(phone: Option<Phone>) -> std::io::Result<()> {
     }
 }
 
+/// Lets the daemon's threads share two heaps. Called before it has a second thread.
+///
+/// By itself glibc gives each thread a heap of its own, and there are forty or so. A piece freed
+/// in one is used again only there, and a page with one piece left in it cannot go back to the
+/// system. A daemon that read transcripts went on rising that way with two thirds of its heaps
+/// free; with two heaps it levels off within minutes.
+fn share_heaps() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes two numbers, and no other thread runs yet.
+    unsafe {
+        libc::mallopt(libc::M_ARENA_MAX, 2);
+    }
+}
+
 fn run_daemon(args: &[String]) -> std::io::Result<()> {
+    share_heaps();
     // Where this binary is, read first and resolved through any link, before an update
     // can rename a new file over it: on Linux the running path then reads
     // `<path> (deleted)`. It is the file an update replaces and what the daemon becomes.

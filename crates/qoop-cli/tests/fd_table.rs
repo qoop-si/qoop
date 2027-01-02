@@ -90,6 +90,64 @@ fn the_daemon_holds_exactly_one_master_and_the_child_one_tty() {
     let _ = daemon.0.wait();
 }
 
+/// The heaps of a process beside its first one: glibc reserves 64 MB for each, at an address
+/// that divides by it, and opens as much of it as is in use.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+fn more_heaps(pid: u32) -> usize {
+    const RESERVED: u64 = 64 << 20;
+    let maps = std::fs::read_to_string(format!("/proc/{pid}/maps")).expect("the daemon's maps");
+    let areas: Vec<(u64, u64, &str)> = maps
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            let (from, to) = words.next()?.split_once('-')?;
+            let hex = |s| u64::from_str_radix(s, 16).ok();
+            Some((hex(from)?, hex(to)?, words.next()?))
+        })
+        .collect();
+    areas
+        .windows(2)
+        .filter(|pair| {
+            let ((from, opened, open), (rest, to, closed)) = (pair[0], pair[1]);
+            from % RESERVED == 0
+                && open == "rw-p"
+                && closed == "---p"
+                && opened == rest
+                && to - from == RESERVED
+        })
+        .count()
+}
+
+/// The daemon's threads share two heaps. With one each, what they free stays scattered over
+/// forty and the daemon's memory goes on rising with nothing kept in it.
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[test]
+fn the_daemons_threads_share_two_heaps() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).expect("chmod");
+    let daemon = Reaped(
+        qoop_testkit::sandboxed(env!("CARGO_BIN_EXE_qoop"))
+            .arg("daemon")
+            .env("QOOP_RUNTIME_DIR", dir.path())
+            .env("XDG_CONFIG_HOME", dir.path().join("config"))
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn the daemon"),
+    );
+    let socket = qoop_testkit::socket_in(dir.path());
+    assert!(
+        wait_for(Duration::from_secs(10), || socket.exists()),
+        "the daemon never bound its socket"
+    );
+    qoop_testkit::open_first_terminal(&socket);
+    assert_eq!(
+        more_heaps(daemon.0.id()),
+        1,
+        "heaps beside the daemon's first one"
+    );
+}
+
 /// Kills what it holds however the test ends.
 ///
 /// Without it a failing assertion leaves the daemon running in a temporary directory that
