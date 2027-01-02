@@ -254,3 +254,30 @@ fn icons_off_installs_no_font() {
     assert!(said(&out).contains("icons are off"), "{}", said(&out));
     assert!(!m.font_installed());
 }
+
+/// A hook file that cannot be taken away is said to be there still, and keeps its script.
+#[test]
+fn a_hook_file_that_stays_keeps_its_script() {
+    let m = Machine::new();
+    let out = m.qoop(&["hooks", "install", "grok"]);
+    assert!(out.status.success(), "{out:?}");
+    let dropped = m.path("h/.grok/hooks/qoop.json");
+    let text = std::fs::read_to_string(&dropped).expect("dropped");
+    let script = text
+        .split('"')
+        .find_map(|s| {
+            s.split(' ')
+                .next()
+                .filter(|s| s.ends_with("qoop-grok-hook.sh"))
+        })
+        .map(PathBuf::from)
+        .expect("its script");
+    assert!(script.exists());
+    // A folder in its place: no remove of a file takes it, for root either.
+    std::fs::remove_file(&dropped).expect("remove");
+    std::fs::create_dir(&dropped).expect("a folder");
+    let out = m.qoop(&["hooks", "uninstall", "grok"]);
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(said.contains("not removed from .grok/hooks"), "{said}");
+    assert!(script.exists(), "its script was taken away");
+}
