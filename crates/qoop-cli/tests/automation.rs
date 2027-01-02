@@ -2203,3 +2203,21 @@ fn origin_head_stands_for_its_branch_in_a_gh_proof() {
     );
     assert!(!wt.exists() && !has_ref(&repo, "refs/heads/feat/sq"));
 }
+
+/// `qoop --help | head -1`: the reader closes the pipe and the command ends without a word.
+#[test]
+fn a_reader_that_closed_the_pipe_ends_a_command_quietly() {
+    for args in [&["--help"][..], &["doctor"], &["doctor", "--json"]] {
+        let (reader, writer) = std::io::pipe().expect("a pipe");
+        drop(reader);
+        let out = qoop_testkit::sandboxed(env!("CARGO_BIN_EXE_qoop"))
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(writer)
+            .stderr(Stdio::piped())
+            .output()
+            .expect("run qoop");
+        assert_eq!(text(&out.stderr), "", "{args:?}");
+        assert_eq!(out.status.code(), Some(128 + libc::SIGPIPE), "{args:?}");
+    }
+}

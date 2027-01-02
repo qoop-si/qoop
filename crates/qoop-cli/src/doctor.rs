@@ -9,7 +9,6 @@
 //! current ids there, so a known finding is said once.
 
 use std::collections::{BTreeSet, HashMap};
-use std::io::Write as _;
 use std::time::Duration;
 
 use qoop_runtime::control::{
@@ -469,7 +468,6 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         }
         None => (found, None),
     };
-    let mut out = std::io::stdout().lock();
     if json {
         let body = serde_json::json!({
             "findings": found
@@ -478,17 +476,15 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
                 .collect::<Vec<_>>(),
             "skipped": skipped,
         });
-        writeln!(out, "{body}")?;
+        println!("{body}");
     } else {
         for f in &found {
-            writeln!(out, "{}", f.line)?;
+            println!("{}", f.line);
         }
         for s in &skipped {
-            writeln!(out, "{s}")?;
+            println!("{s}");
         }
     }
-    out.flush()?;
-    drop(out);
     if let Some((ids, file)) = keep_ids {
         keep(&ids, std::path::Path::new(file));
     }

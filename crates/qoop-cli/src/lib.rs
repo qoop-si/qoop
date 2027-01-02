@@ -102,6 +102,7 @@ pub type Phone = fn(&[String]) -> std::io::Result<()>;
 
 /// `qoop`, with the phone app's part when the binary carries it.
 pub fn main_with(phone: Option<Phone>) {
+    end_quietly_when_the_reader_left();
     // Called as `herdr` from the plugins' own folder: the herdr shim a plugin runs, and nothing
     // else of qoop (see `plugin::shim`).
     if plugin::shim_invoked() {
@@ -137,6 +138,24 @@ pub fn main_with(phone: Option<Phone>) {
             1
         });
     }
+}
+
+/// `qoop ask ls | head -1`: a print whose reader has closed the pipe ends the command, as it
+/// does for other tools, with the status a shell gives that end. `println!` panics there.
+///
+/// Not by giving SIGPIPE its default back: that would also end qoop on a write to a daemon or
+/// an `ssh` that went away, which every caller handles as an error.
+fn end_quietly_when_the_reader_left() {
+    let previous_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let closed = info.payload_as_str().is_some_and(|said| {
+            said.starts_with("failed printing to stdout") && said.contains("Broken pipe")
+        });
+        if closed {
+            std::process::exit(128 + libc::SIGPIPE);
+        }
+        previous_hook(info);
+    }));
 }
 
 /// A refusal as a person reads it. A running daemon older than this binary answers a method
