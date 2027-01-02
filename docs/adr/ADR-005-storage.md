@@ -39,12 +39,12 @@ retry.
 
 ## The log is not written
 
-The event log described by ADR-017 is implemented in `qoop-events`, and its tests still
-prove that a projection is a pure fold over a log. **The daemon does not write it.** Before
-this change a running daemon had written hundreds of observations and commands and read
-none of them: the only query was the ledger, and no crate in the workspace opened the log
-besides it. The CLI, TUI, bridge, hub, remote transport and mobile path never opened it at
-all, and they still do not.
+**The daemon does not write the event log described by ADR-017**, and since 2027-01-02 the
+crate that held it is gone too: nothing called it. Before the daemon stopped writing it, a
+running daemon had written hundreds of observations and commands and read none of them: the
+only query was the ledger, and no crate in the workspace opened the log besides it. The CLI,
+TUI, bridge, hub, remote transport and mobile path never opened it at all, and they still do
+not.
 
 Everything the log was going to feed reads somewhere else. The agent state every surface
 sees comes from `AgentRegistry` and the store, written by separate paths. `FocusEvents` is
@@ -61,14 +61,13 @@ What was lost, and what it was not:
   only an `Outcome` ever wrote the ledger row. The intent changed nothing at any point in
   that trace.
 - **Replay, projections, the gap that tells a reader to re-read, lossy observations.** Real
-  once, all unwired. `qoop-events` still holds the fold and the `Gap` body, and its tests
-  still replay a log it built in memory. What is gone with it: the bounded buffer that
+  once, all unwired, and all gone: the fold, the `Gap` body, the bounded buffer that
   dropped under pressure, the counting of what was dropped, the code that appended the
   `gap`, and the waiter that re-read rather than folded forward. None of that is covered
   anywhere now, and the first reader of the log decides whether any of it is written again.
 - **A support bundle from a running daemon** (ADR-016), which is a log slice. It could not
-  be produced from one before this change either: `qoop-support` had no callers at all. The
-  crate and its tests remain.
+  be produced from one before this change either, and the crate with its format, which had
+  no callers, was removed on 2027-01-02.
 
 The `Command` intent is the one that needs a second reader to believe it was load-bearing,
 so it is worth being exact: `EventStore::append` wrote the ledger row only inside its
@@ -137,8 +136,7 @@ sockets and wrong about databases.
 ## Consequences
 - The daemon keeps one SQLite file instead of two, one WAL, and one set of schema,
   migration and busy-timeout handling.
-- A durable, replayable event log exists in `qoop-events` and is exercised by its own tests.
-  It is not what this daemon runs on.
+- There is no durable, replayable event log (ADR-017, not built).
 - Build cost: SQLite is compiled in via a bundled feature so there is no system
   dependency.
 

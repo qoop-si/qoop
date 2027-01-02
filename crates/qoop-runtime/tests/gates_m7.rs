@@ -633,8 +633,7 @@ async fn g7_1_no_control_method_writes_to_a_terminal() {
 /// would be a check a caller can bypass by not using the socket.
 ///
 /// It becomes a real question the moment a connection can carry a participant identity that
-/// is not the user, which is what `qoop-collab`'s `Grants` is for and what the daemon does
-/// not yet have. Recorded in the milestone 7 status rather than left to be discovered.
+/// is not the user, which the daemon does not yet have. Recorded in the milestone 7 status rather than left to be discovered.
 #[tokio::test]
 async fn closing_someone_elses_terminal_ends_it_without_writing_to_it() {
     let d = TestDaemon::start().await;
