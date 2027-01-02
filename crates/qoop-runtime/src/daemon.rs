@@ -12231,9 +12231,9 @@ fn open_store(path: &Path) -> Result<qoop_store::Store, String> {
         let file = path.display();
         if e.is_damaged() {
             format!(
-                "{file} is damaged ({e}). Put a good copy back, or move it away together with \
-                 its -wal and -shm files: qoop then starts without the old tabs and keeps \
-                 their saved histories"
+                "{file} is damaged ({e}). Move it away together with its -wal and -shm files, \
+                 then put a good copy back, or start without one: qoop then opens without the \
+                 old tabs and keeps their saved histories"
             )
         } else {
             format!("cannot open {file}: {e}")
@@ -12268,17 +12268,17 @@ fn histories(dir: &Path) -> Vec<(u32, PathBuf)> {
         .collect()
 }
 
-/// Move the histories `saved` to `history.aside-<unix>` beside `dir`, and say where they went.
+/// Move the histories `saved`, each that can be, to `history.aside-<unix>` beside `dir`, and say where they went.
 fn set_history_aside(dir: &Path, saved: &[(u32, PathBuf)]) {
     if saved.is_empty() {
         return;
     }
     let aside = dir.with_file_name(format!("history.aside-{}", crate::agents::now_unix()));
-    let moved = std::fs::create_dir_all(&aside).and_then(|()| {
-        saved
-            .iter()
-            .try_for_each(|(id, path)| std::fs::rename(path, aside.join(id.to_string())))
-    });
+    let mut moved = std::fs::create_dir_all(&aside);
+    for (id, path) in saved {
+        // `and` keeps the first error, and every rename is tried.
+        moved = moved.and(std::fs::rename(path, aside.join(id.to_string())));
+    }
     match moved {
         Ok(()) => crate::say!(
             "qoopd: {} saved histories belong to tabs qoop.db never held; kept in {}",

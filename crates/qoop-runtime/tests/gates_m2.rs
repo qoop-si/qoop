@@ -556,7 +556,7 @@ async fn a_damaged_store_is_named_and_left_alone() {
         .expect("a damaged store was opened")
         .to_string();
     assert!(refused.contains(&db.display().to_string()), "{refused}");
-    assert!(refused.contains("move it away"), "{refused}");
+    assert!(refused.contains("Move it away"), "{refused}");
     assert_eq!(std::fs::read(&db).expect("read"), broken);
 }
 
