@@ -3,6 +3,7 @@
 #![forbid(unsafe_code)]
 
 mod alacritty;
+mod compose;
 pub mod control_string;
 pub mod engine;
 pub mod images;
