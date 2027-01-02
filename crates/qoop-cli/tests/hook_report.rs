@@ -512,11 +512,12 @@ fn a_failed_turn_of_the_same_agent_run_by_a_command_is_not_the_terminals() {
     );
     let agent = dir.join("claude");
     // `set -m` gives the command a process group of its own, as an agent's shell tool does.
+    // Off again after it, or each later `sleep` takes the foreground and the tab reads as that.
     qoop_testkit::write_program(
         &agent,
         format!(
             "#!/bin/sh\nprintf '{rule}\\n{prompt} Try \"fix it\"\\n{rule}\\n  ? for shortcuts\\n'\n\
-             sleep 1\nset -m\n'{command}' &\nwait\n\
+             sleep 1\nset -m\n'{command}' &\nset +m\nwait\n\
              while [ ! -e '{dir}/go' ]; do sleep 0.1; done\n\
              '{qoop}' hook-report --agent claude --state failed --event failed && \
              touch '{dir}/own-admitted'\ntouch '{dir}/own-done'\nsleep 60\n",
