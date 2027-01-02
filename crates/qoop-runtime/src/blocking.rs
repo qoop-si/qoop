@@ -22,7 +22,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
 
 /// What a piece of blocking work is for. The class decides which capacity it spends.
@@ -52,10 +52,10 @@ pub const STORE_THREADS: usize = 2;
 pub const PROBE_THREADS: usize = 4;
 pub const CHAT_THREADS: usize = 2;
 
-/// The most pooled blocking threads the daemon will ever have at once. The one exception
-/// is [`probe_asked`], which runs a check a person is waiting on outside the pool while
-/// the pool is held by stuck probes: one thread per such request, bounded by a person's
-/// pace and by the path degrading after `DEGRADE_AFTER` of them.
+/// The most pooled blocking threads the daemon will ever have at once. There are two
+/// exceptions. [`give_back`] runs for some milliseconds. [`probe_asked`] runs a check a person
+/// is waiting on outside the pool while the pool is held by stuck probes: one thread per such
+/// request, bounded by a person's pace and by the path degrading after `DEGRADE_AFTER` of them.
 pub const MAX_BLOCKING_THREADS: usize =
     LIFECYCLE_THREADS + STORE_THREADS + PROBE_THREADS + CHAT_THREADS;
 
@@ -346,13 +346,62 @@ where
     let permit = semaphore(Pool::Chat)
         .try_acquire()
         .map_err(|_| BlockingError::Busy)?;
-    let result = run_probe(permit, tokio::time::Instant::now() + within, within, f).await;
+    static WAITING: AtomicBool = AtomicBool::new(false);
+    // Said by the job, not by its caller, who may have stopped waiting for it.
+    let job = move || {
+        let value = f();
+        give_back_later(&WAITING);
+        value
+    };
+    let result = run_probe(permit, tokio::time::Instant::now() + within, within, job).await;
     match &result {
         Err(BlockingError::Abandoned(_)) => note_chat_missed(std::time::Instant::now()),
         Ok(_) => note_chat_answered(),
         Err(_) => {}
     }
     result
+}
+
+/// How long after a chat read the memory it freed goes back to the system. Reads in between
+/// share one round, so a chat that is being followed costs one every ten seconds.
+const GIVE_BACK_AFTER: Duration = Duration::from_secs(10);
+
+/// Give the memory that chat reads freed back to the system, [`GIVE_BACK_AFTER`] from now,
+/// unless a round is `waiting` already.
+///
+/// A page of a long conversation can need its last 64 MB parsed, in millions of small pieces.
+/// glibc keeps what is freed for the thread that used it, and the next read may run on another
+/// thread: with twenty chats opened once, over 100 MB stayed with the daemon, all of it free.
+fn give_back_later(waiting: &'static AtomicBool) {
+    struct Done(&'static AtomicBool);
+    impl Drop for Done {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::Release);
+        }
+    }
+    if cfg!(not(all(target_os = "linux", target_env = "gnu")))
+        || waiting.swap(true, Ordering::AcqRel)
+    {
+        return;
+    }
+    // Dropped with the task too, when its runtime ends first.
+    let done = Done(waiting);
+    tokio::spawn(async move {
+        tokio::time::sleep(GIVE_BACK_AFTER).await;
+        // Before the round, so a read that ends during it gets the next one.
+        drop(done);
+        // On no pool: it touches no path, and rounds must not queue behind stuck probes.
+        let _ = tokio::task::spawn_blocking(give_back).await;
+    });
+}
+
+/// About 20 ms for 200 MB, and next to nothing when little is free.
+fn give_back() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: takes no pointer and may be called from any thread at any time.
+    unsafe {
+        libc::malloc_trim(0);
+    }
 }
 
 /// Run `f` holding a probe permit until `deadline`.
@@ -408,6 +457,55 @@ mod tests {
                 .map(|d| d.as_nanos())
                 .unwrap_or(0)
         )
+    }
+
+    /// Memory of this process in MB.
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    fn resident() -> usize {
+        let status = std::fs::read_to_string("/proc/self/status").unwrap();
+        let line = status.lines().find(|l| l.starts_with("VmRSS:")).unwrap();
+        let kb: usize = line.split_whitespace().nth(1).unwrap().parse().unwrap();
+        kb / 1024
+    }
+
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    #[tokio::test(start_paused = true)]
+    async fn memory_a_read_freed_goes_back_to_the_system() {
+        static WAITING: AtomicBool = AtomicBool::new(false);
+        // Small pieces, and one kept behind them: glibc gives nothing back by itself.
+        let (kept, full) = tokio::task::spawn_blocking(|| {
+            let pieces: Vec<Vec<u8>> = (0..300 * 1024).map(|_| vec![1u8; 1000]).collect();
+            let full = resident();
+            let kept = vec![1u8; 1000];
+            drop(pieces);
+            (kept, full)
+        })
+        .await
+        .unwrap();
+        let held = resident();
+        assert!(held + 100 > full, "nothing is held: {held} of {full} MB");
+
+        give_back_later(&WAITING);
+        assert!(
+            WAITING.load(Ordering::Acquire),
+            "a second read starts no round"
+        );
+        tokio::time::sleep(GIVE_BACK_AFTER * 2).await;
+        for _ in 0..200 {
+            if resident() + 200 < full {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+            tokio::task::yield_now().await;
+        }
+
+        let left = resident();
+        assert!(left + 200 < full, "{left} MB left of {full}");
+        assert!(
+            !WAITING.load(Ordering::Acquire),
+            "the next read starts a round"
+        );
+        drop(kept);
     }
 
     #[tokio::test(flavor = "multi_thread")]
