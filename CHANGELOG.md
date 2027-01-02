@@ -1,5 +1,46 @@
 # Changelog
 
+## [0.37.0](https://github.com/qoop-si/qoop/compare/v0.36.1...v0.37.0) (2027-01-02)
+
+
+### New
+
+* **daemon:** say on an agent's row that it asks the person ([75e4663](https://github.com/qoop-si/qoop/commit/75e46631fee8aec8068e6eef6138f2bfa2deaa5c))
+* **learn:** learn from what the owner had to ask for ([dde94b3](https://github.com/qoop-si/qoop/commit/dde94b364d31e5e05a1738bf77318a360bf8e6e2))
+* **learn:** learn in which situation the owner says a thing ([60ebd5a](https://github.com/qoop-si/qoop/commit/60ebd5a15539abf0fb00502e26463d126e15ec7e))
+
+
+### Fixed
+
+* **ask:** keep a hand-off when the tab closes ([2371d54](https://github.com/qoop-si/qoop/commit/2371d54eeb5b5e3b0f91e8390180fc4e4894d56d))
+* **ask:** keep an agent's question until it is answered ([071f572](https://github.com/qoop-si/qoop/commit/071f5726200b52661a39906e3d96da8c71871ae8))
+* **config:** write through a link whose file is not there yet ([52bcc45](https://github.com/qoop-si/qoop/commit/52bcc45b54e5d620b108f8fc1652d1120c3ba744))
+* **daemon:** give each terminal a token nobody can guess ([b5ed80a](https://github.com/qoop-si/qoop/commit/b5ed80a0dca7b3c84c03192f811898828912463d))
+* **daemon:** keep a healthy link that was quiet for a while ([a1a1ba7](https://github.com/qoop-si/qoop/commit/a1a1ba7981480e83e2747123b1acf41fb87d309d))
+* **daemon:** keep a tab blocked while its dialog is on screen ([e1f76e8](https://github.com/qoop-si/qoop/commit/e1f76e8b15ab85a91e74d9001e665c8936d596c9))
+* **daemon:** keep saved histories when the store is lost ([c963b8e](https://github.com/qoop-si/qoop/commit/c963b8e35961e692b5727bbcf14d7e354fa82029))
+* **daemon:** resume a conversation kept in the tab's own account ([3daa27d](https://github.com/qoop-si/qoop/commit/3daa27dc73ffba22d5f9a79b7b94d788195caed4))
+* **history:** find what was typed while the agent worked ([3485255](https://github.com/qoop-si/qoop/commit/3485255a79a6f41a58a3d1bdcb5bf839e4cc4c88))
+* **plugin:** keep a plugin's log readable by its owner only ([1e6e1cd](https://github.com/qoop-si/qoop/commit/1e6e1cd23dd2aaca3823898261416866bbdc1f6a))
+* **pty:** wait for the command line of a process that just started ([a7f0b32](https://github.com/qoop-si/qoop/commit/a7f0b32e14b228970be5c85a0db4a1c53fb67fa1))
+* register descriptors with tokio's sound AsyncFd call ([64866dc](https://github.com/qoop-si/qoop/commit/64866dc8a9ddee02bfb768ca24418f9909e7aecb))
+* **remote:** keep the ssh socket private and take a new host key once ([4afdac0](https://github.com/qoop-si/qoop/commit/4afdac09f46127edf0425f60da31ba96242e0eb9))
+* **schedule:** keep the report of a run started by hand ([10534fe](https://github.com/qoop-si/qoop/commit/10534fe879b77037dbdf074191cd5ccb0386df6f))
+* **task:** give a tick to one of two steps with the same text ([bcda755](https://github.com/qoop-si/qoop/commit/bcda75550234a571016176b1ab60577e4772eb3e))
+* **task:** say that no open task is linked ([641f44b](https://github.com/qoop-si/qoop/commit/641f44bb35d700c0f4e0d76602fc8163b3d5e660))
+* **tui:** send arrows as application cursor mode asks ([b6019f4](https://github.com/qoop-si/qoop/commit/b6019f499e487dad91d8989baa539db2c4ff4c07))
+* **worktree:** refuse before a merge what git would not remove ([94539cc](https://github.com/qoop-si/qoop/commit/94539cc6c579cc82b876d85e2f38bc3b3f43a689))
+
+
+### Faster
+
+* **daemon:** scan only our own sessions, quiet the agents watch ([f35245a](https://github.com/qoop-si/qoop/commit/f35245a4426b8bf6fb98dd58fe93ac7dec961d8d))
+* **daemon:** send calmer screens to another computer's interface ([5054426](https://github.com/qoop-si/qoop/commit/505442661cc733edbadc94fcd81f7dff2f4e4d3a))
+* **daemon:** tell a phone of a terminal's picture without its bytes ([a3274a9](https://github.com/qoop-si/qoop/commit/a3274a9985ee9c3694b2fab10ba2377e70fe90d3))
+* **history:** read only his sessions, four at a time ([05b890a](https://github.com/qoop-si/qoop/commit/05b890a40e48565ee8457fc1e8b24f55399dfc42))
+* **remote:** let a remote fetch its own update ([3b10db4](https://github.com/qoop-si/qoop/commit/3b10db41475e0dcdef9bc33186422fd18b186704))
+* **remote:** send fewer packets over the link to a remote ([0ff28f7](https://github.com/qoop-si/qoop/commit/0ff28f7cfc320db062c1630f191195a772470b63))
+
 ## [0.36.1](https://github.com/qoop-si/qoop/compare/v0.36.0...v0.36.1) (2027-01-01)
 
 
