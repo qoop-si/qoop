@@ -16734,7 +16734,18 @@ mod record_tests {
             .stdin(std::process::Stdio::piped())
             .spawn()
             .expect("claude");
-        agents.note_foreground(1, Some(qoop_pty::Pid(child.id() as i32)), now);
+        let leader = qoop_pty::Pid(child.id() as i32);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // A spawn can return before the exec has put the new program in place, and `/proc` then
+        // still shows this test binary.
+        while !qoop_pty::sys::argv_of(leader)
+            .iter()
+            .any(|arg| arg.ends_with("/claude"))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        agents.note_foreground(1, Some(leader), now);
         assert_eq!(agent_program(&agents, 1).as_deref(), Some("claude"));
         let generation = agents.agent(1).expect("the agent").belief.generation.0;
         let said = Said::By("claude".into(), generation);
