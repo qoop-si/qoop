@@ -894,6 +894,14 @@ pub fn builtin() -> &'static [Manifest] {
     })
 }
 
+/// Whether a rule of this name ships with qoop, in any manifest: one of a person's own rule
+/// files may be named after anything.
+pub fn is_shipped_rule(name: &str) -> bool {
+    builtin()
+        .iter()
+        .any(|m| m.rules.iter().any(|r| r.id == name))
+}
+
 /// The manifest for a program name, if there is one.
 ///
 /// A user override wins over the bundled manifest with the same id. The
