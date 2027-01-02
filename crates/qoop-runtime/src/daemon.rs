@@ -8571,7 +8571,11 @@ async fn record_stream(
         idle_since.remove(&stream);
         return;
     }
-    let now = agent_program(agents, stream);
+    // Read in one look: the writes below take time, and an agent killed during them would be
+    // taken for one that never said its conversation, which a resume then no longer knows.
+    let seen = agents.agent(stream);
+    let generation = seen.as_ref().map(|a| a.belief.generation.0);
+    let now = seen.and_then(|a| running_agent(a.identity));
     // Before the early return below: a count that moves says nothing about the agent's name.
     if let Some(program) = now.as_deref() {
         // An agent runs here again: the one that was killed is no longer the news.
@@ -8625,7 +8629,6 @@ async fn record_stream(
     // One this agent already said itself stays: a new tab starts in the grace (nothing was
     // written for it yet), and an agent whose hook reported before it was seen here would
     // otherwise lose its first report.
-    let generation = agents.agent(stream).map(|a| a.belief.generation.0);
     if gone_since.remove(&stream).is_some()
         && let Some(program) = now.as_deref()
         && !generation.is_some_and(|g| terminals.said_by(stream, program, g))
@@ -9174,7 +9177,12 @@ pub(crate) fn agent_program(
     agents: &Arc<crate::agents::AgentRegistry>,
     stream: u32,
 ) -> Option<String> {
-    match agents.agent(stream)?.identity {
+    running_agent(agents.agent(stream)?.identity)
+}
+
+/// The program of an identity that is an agent.
+fn running_agent(identity: qoop_domain::AgentIdentity) -> Option<String> {
+    match identity {
         qoop_domain::AgentIdentity::Known {
             program,
             agent: true,
@@ -16673,6 +16681,75 @@ mod chat_dispatch_tests {
             dispatch(&listing, &books, &terminals, 1),
             Dispatch::Inline(None)
         ));
+    }
+}
+
+#[cfg(test)]
+mod record_tests {
+    use super::*;
+
+    /// An agent killed while the recorder writes what it found keeps the conversation it
+    /// named: the writes wait on the disk, and a wake resumes by that id.
+    #[tokio::test]
+    async fn an_agent_killed_during_the_writes_keeps_its_conversation() {
+        let dir = tempfile::tempdir().expect("dir");
+        // Silent, so nothing but this test looks at the tab's foreground.
+        let shell = dir.path().join("quiet");
+        qoop_testkit::write_program(&shell, "#!/bin/sh\nread -r end\n");
+        let claude = dir.path().join("claude");
+        qoop_testkit::write_program(&claude, "#!/bin/sh\nread -r end\n");
+
+        let terminals = Arc::new(TerminalRegistry::default());
+        let agents = Arc::new(crate::agents::AgentRegistry::new().expect("registry"));
+        let books = super::flush_tests::books();
+        let connections = Arc::new(ConnectionRegistry::default());
+        open_terminal(
+            &terminals,
+            1,
+            1,
+            None,
+            &shell,
+            None,
+            Arc::default(),
+            None,
+            Arc::default(),
+            agents.clone(),
+            None,
+        )
+        .expect("a tab");
+        let to = (&agents, &*terminals, &books, &connections);
+        let mut recorded = Recorded::default();
+        let now = crate::agents::now_unix();
+        let me = Some(qoop_pty::Pid(std::process::id() as i32));
+        agents.note_foreground(1, me, now);
+        record_stream(to, &mut recorded, 1).await;
+
+        let mut child = std::process::Command::new(&claude)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("claude");
+        agents.note_foreground(1, Some(qoop_pty::Pid(child.id() as i32)), now);
+        assert_eq!(agent_program(&agents, 1).as_deref(), Some("claude"));
+        let generation = agents.agent(1).expect("the agent").belief.generation.0;
+        let said = Said::By("claude".into(), generation);
+        terminals.set_session(1, Some("its-own".into()), Some(said));
+
+        {
+            let mut writing = std::pin::pin!(record_stream(to, &mut recorded, 1));
+            let done = tokio::select! {
+                biased;
+                () = &mut writing => true,
+                () = std::future::ready(()) => false,
+            };
+            // The first write is under way: the agent goes, and the shell is back in front.
+            agents.note_foreground(1, me, now);
+            if !done {
+                writing.await;
+            }
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        assert_eq!(terminals.session_of(1).as_deref(), Some("its-own"));
     }
 }
 
