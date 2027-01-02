@@ -1130,9 +1130,8 @@ mod tests {
         // cheap sub-agent, a tab sweep writes one table, a slow command runs as background
         // Bash, and a remote call cut at on.sh's minute is read again. Still 534 since 2026-12-13:
         // `qoop qass say` rode on the "Done, checked" close and the language line. 539 since
-        // 2026-12-13: a correction that repeats a lesson rewords it, and notes go per space. 541
-        // since 2027-01-02: a remote with its own bridge alerts the phone itself.
-        assert!(skill.lines().count() <= 541, "SKILL.md grew past 541 lines");
+        // 2026-12-13: a correction that repeats a lesson rewords it, and notes go per space.
+        assert!(skill.lines().count() <= 539, "SKILL.md grew past 539 lines");
         // The owner hears of finished work once, from "Done, checked", never from elsewhere.
         let done = skill
             .split("## Done, checked")
