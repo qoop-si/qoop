@@ -4108,7 +4108,6 @@ version = "0.37.0"
 dependencies = [
  "bytes",
  "proptest",
- "qoop-domain",
  "serde",
  "serde_json",
  "thiserror 2.0.20",
@@ -4181,7 +4180,6 @@ dependencies = [
 name = "qoop-store"
 version = "0.37.0"
 dependencies = [
- "qoop-domain",
  "rusqlite",
  "serde_json",
  "tempfile",

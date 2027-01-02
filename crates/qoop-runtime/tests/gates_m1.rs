@@ -572,7 +572,6 @@ async fn g1_14_teardown_contains_the_session_and_nothing_else() {
         .spawn()
         .expect("spawn a neighbour");
     let neighbour_pid = neighbour.id() as i32;
-    qoop_testkit::track_pid(neighbour_pid);
 
     // A job that leaves the shell's process group. `kill(-pgid)` cannot reach this, which
     // is the whole reason containment enumerates by controlling terminal instead.
@@ -597,7 +596,6 @@ async fn g1_14_teardown_contains_the_session_and_nothing_else() {
         .trim()
         .parse()
         .expect("a numeric pid");
-    qoop_testkit::track_pid(escapee);
     assert!(alive(escapee), "the escapee was never running");
 
     c.input(b"exit\n").await;
@@ -662,7 +660,6 @@ fn g1_14_enumerating_after_the_leader_dies_finds_an_empty_set() {
     }
     let mut child = command.spawn().expect("spawn");
     drop(pty.slave);
-    qoop_testkit::track_pid(child.id() as i32);
     std::thread::sleep(Duration::from_millis(500));
 
     let before = qoop_pty::sys::enumerate_tty(tty_dev);
@@ -748,7 +745,6 @@ fn g1_14_a_job_orphaned_by_the_leader_is_found_by_its_session() {
     let mut child = command.spawn().expect("spawn");
     drop(pty.slave);
     let leader = child.id() as i32;
-    qoop_testkit::track_pid(leader);
 
     let deadline = Instant::now() + Duration::from_secs(5);
     let job: i32 = loop {
@@ -758,7 +754,6 @@ fn g1_14_a_job_orphaned_by_the_leader_is_found_by_its_session() {
         assert!(Instant::now() < deadline, "the job never wrote its pid");
         std::thread::sleep(Duration::from_millis(20));
     };
-    qoop_testkit::track_pid(job);
 
     // SAFETY: a signal to a child this test spawned. Deliberately not reaped yet.
     unsafe { libc::kill(leader, libc::SIGKILL) };

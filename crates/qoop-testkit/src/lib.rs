@@ -4,10 +4,8 @@
 //! of M1's gates require spawning the real thing and inspecting it from outside, and a
 //! harness invented per test file is how those gates end up testing different things.
 //!
-//! Two rules the fixtures enforce rather than document. Every fixture gets its own runtime
+//! One rule the fixtures enforce rather than document: every fixture gets its own runtime
 //! directory, so the suite runs in parallel and never attaches to a developer's own daemon.
-//! And every spawned pid is registered, so a leak is detectable across the whole run rather
-//! than only inside the test that caused it.
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -21,11 +19,6 @@ use qoop_runtime::daemon::{ClientWire, SnapshotWire};
 use qoop_runtime::{Daemon, paths};
 use tokio::io::AsyncWriteExt;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
-
-fn tracker() -> &'static Mutex<Vec<i32>> {
-    static T: OnceLock<Mutex<Vec<i32>>> = OnceLock::new();
-    T.get_or_init(|| Mutex::new(Vec::new()))
-}
 
 /// Where this test process's spawned `qoop` finds its home: a directory of its own under
 /// `/tmp` (short, a socket path has a length limit), never the person's.
@@ -132,24 +125,6 @@ pub fn sandboxed(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command 
         command.env_remove(name);
     }
     command
-}
-
-/// Register a pid the suite created, so a leak is visible suite-wide.
-pub fn track_pid(pid: i32) {
-    tracker().lock().unwrap().push(pid);
-}
-
-/// Pids the suite created that are still alive. A non-empty result at the end of a run is
-/// a leak, whichever test caused it.
-pub fn leaked_pids() -> Vec<i32> {
-    tracker()
-        .lock()
-        .unwrap()
-        .iter()
-        .copied()
-        // SAFETY: signal 0 only probes for existence.
-        .filter(|p| unsafe { libc::kill(*p, 0) } == 0)
-        .collect()
 }
 
 /// Wait until nothing answers on `socket` any more, for a test that stops a daemon (aborts its

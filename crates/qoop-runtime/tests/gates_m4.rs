@@ -264,7 +264,6 @@ async fn g8_3_cleanup_terminates_what_holds_the_tree_before_removing_it() {
         .trim()
         .parse()
         .expect("a numeric pid");
-    qoop_testkit::track_pid(holder);
     // SAFETY: signal 0 only probes for existence.
     assert!(
         unsafe { libc::kill(holder, 0) } == 0,
