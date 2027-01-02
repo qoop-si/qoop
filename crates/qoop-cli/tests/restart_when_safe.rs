@@ -2579,7 +2579,17 @@ fn a_quiet_ask_for_the_version_already_running_says_whether_a_person_is_connecte
         Some(ControlResponse::RestartArmed { waiting_on, .. }) => waiting_on,
         other => panic!("not armed: {other:?}"),
     };
-    assert_eq!(asks(&d), None);
+    // The daemon reads a connection's end on that connection's own task, so an ask on another
+    // one may be answered first: a person who left is gone a few milliseconds later.
+    let wait_until_free = || {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while asks(&d).is_some() {
+            assert!(Instant::now() < deadline, "held by a window that closed");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // The window that opened the first tab has just closed.
+    wait_until_free();
     let _watcher = d.connect(Presence::Watcher);
     let _link = d.connect(Presence::Link("mac-link"));
     assert_eq!(asks(&d), None, "held by a watcher or a link");
@@ -2587,7 +2597,7 @@ fn a_quiet_ask_for_the_version_already_running_says_whether_a_person_is_connecte
     let held = asks(&d).expect("a person is connected");
     assert!(held.contains("window is open"), "{held}");
     drop(window);
-    assert_eq!(asks(&d), None);
+    wait_until_free();
     assert_eq!(d.starts(), 1);
 }
 
