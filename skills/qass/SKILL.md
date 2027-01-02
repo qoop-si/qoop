@@ -184,9 +184,8 @@ its agents went with its daemon. On an older remote qoop `->closed` may be a tab
 ubox history <n>` before calling it gone. Asked to move you to another computer: give them `qoop qass move <name>` (`here` brings you back) for a shell tab of their own; never run the move yourself.
 A call that ends at a minute with exit 142 got no answer: run it again next wake; after a write
 (`prompt`, `send`, `new`, `wake`, `close`), read its `ls` or `context` first: it may have landed.
-The same call cut twice in a row: a `later` card that the remote hangs.
-A remote with its own bridge (`on.sh <m> bridge status` shows one running) alerts the owner’s
-phone by itself when its agent asks: write a card about such an agent `later`, never `now`.
+The same call cut twice in a row: a `later` card that the remote hangs. A remote with a running
+bridge of its own (`on.sh <m> bridge status`) alerts the phone itself: its cards are `later`, never `now`.
 
 ## Asleep or gone
 
@@ -194,10 +193,9 @@ Its conversation stays readable. **Asleep** (`->sleeping`, or `sleeping` in `qoo
 `qoop history <n> --role assistant --last 1` and `qoop read <n>` (its last screen). **Gone**
 (`->closed`): `wend show <session id from goals.md> --tail 3`.
 
-Stopped on a question or with work half done: a card for later, whose options say what waking
-it would do ("A: wake it and say yes"), or for one gone, how they reopen it (`claude --resume
-<session id>` in its directory). A clean finish is a note on its line, no card. Never call it
-"finished" unless its last words show the work done.
+Stopped on a question or with work half done: a card for later, whose options say what waking it
+would do ("A: wake it and say yes"), or for one gone, how they reopen it (`claude --resume <session id>`
+in its directory). A clean finish is a note, no card; "finished" only when its last words show it.
 
 To pass their answer (or their ok to a proposal) to a sleeping agent: `qoop wake --tab <n>`
 alone, end your turn; it comes back as an event (`new` or `restarted`); relay with its new
