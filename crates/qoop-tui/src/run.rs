@@ -26214,6 +26214,19 @@ mod tests {
         fetch_behind(&mut state);
         let ask = state.modes.outbox.pop().expect("asked");
         assert!(state.modes.outbox.is_empty(), "once while it is out");
+        let other = ControlResponse::ScrollbackMatch {
+            id: "another".into(),
+            terminal: 1,
+            row: None,
+            col: 0,
+            resume: None,
+        };
+        apply(&mut state, other, &mut 0, &mut dirty);
+        fetch_behind(&mut state);
+        assert!(
+            state.modes.outbox.is_empty(),
+            "another answer is not the one waited for"
+        );
         // Three rows printed meanwhile went behind a view that showed them live.
         state.snapshot.as_mut().unwrap().behind = 1_003;
         refetch_pinned(&mut state);
@@ -26237,6 +26250,32 @@ mod tests {
         assert!(state.modes.outbox.is_empty(), "held");
         apply(&mut state, rows_behind(far, 1_003), &mut 0, &mut dirty);
         assert_eq!(copy_row(&state, 900).as_deref(), Some("row 900"));
+        refetch_pinned(&mut state);
+        assert!(state.modes.outbox.is_empty(), "what it shows is all held");
+        // An answer that ends inside the view does not take its last rows away either.
+        let short = ControlResponse::Scrollback {
+            id: "behind".into(),
+            terminal: 1,
+            from: 880,
+            total: 1_003,
+            lines: (880..902).map(|at| format!("row {at}")).collect(),
+        };
+        apply(&mut state, short, &mut 0, &mut dirty);
+        assert_eq!(copy_row(&state, 903).as_deref(), Some("row 903"));
+
+        // The live screen has nothing behind it to ask for.
+        state.anchor = Some(1_003);
+        fetch_behind(&mut state);
+        assert!(state.modes.outbox.is_empty(), "the live screen");
+
+        // Moved past the end of what is on its way, by less than the margin asked for.
+        state.anchor = Some(500);
+        fetch_behind(&mut state);
+        state.anchor = Some(520);
+        fetch_behind(&mut state);
+        assert_eq!(state.modes.outbox.len(), 2, "not in the rows on their way");
+        state.modes.outbox.clear();
+        state.modes.refetching = None;
 
         state.anchor = Some(500);
         fetch_behind(&mut state);
