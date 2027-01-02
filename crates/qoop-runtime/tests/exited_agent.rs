@@ -51,17 +51,22 @@ fn env() -> &'static Env {
         let root = dir.path();
         let stand = root.join("stand");
         std::fs::create_dir_all(&stand).expect("stand");
-        // Writes its pid, then lives for the given seconds.
+        // Writes its pid, then lives for the given seconds, or until `end` tells it to.
         let source = stand.join("claude.rs");
         std::fs::write(
             &source,
             r#"fn main() {
     // Flags are the launch's, not this program's: only the positionals are read.
     let mut args = std::env::args().skip(1).filter(|a| !a.starts_with("--"));
-    std::fs::write(args.next().unwrap(), std::process::id().to_string()).unwrap();
+    let pid = args.next().unwrap();
+    std::fs::write(&pid, std::process::id().to_string()).unwrap();
+    let end = std::path::Path::new(&pid).with_file_name(format!("end-{}", std::process::id()));
     println!("> ready");
     let secs: u64 = args.next().unwrap().parse().unwrap();
-    std::thread::sleep(std::time::Duration::from_secs(secs));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(secs);
+    while std::time::Instant::now() < until && !end.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
 }
 "#,
         )
@@ -129,7 +134,9 @@ fn is_claude(d: &TestDaemon, tab: u32) -> bool {
 
 /// Starts the stand in, typed as a person would (`person`), or sent the way a restore types a
 /// resume line, which the daemon does not count as typing (every wire client's input does).
-/// Answers its pid. `assign` is shell assignments before the command (its environment) and
+/// Answers its pid, once the daemon has read both the agent and the start of its command: the
+/// two come by different ways, and a kill between them is one of a command with no agent in
+/// it. `assign` is shell assignments before the command (its environment) and
 /// `flags` the flags after it, which is how a launch gets what a resume has to repeat.
 async fn start_agent(
     d: &TestDaemon,
@@ -166,10 +173,13 @@ async fn start_agent(
             .expect("sent");
     }
     let deadline = Instant::now() + Duration::from_secs(10);
-    while Instant::now() < deadline && !(is_claude(d, tab) && pid_file.exists()) {
+    let agents = d.agents_arc();
+    let in_command = || agents.export_command(tab).is_some_and(|c| c.agent);
+    while Instant::now() < deadline && !(is_claude(d, tab) && in_command() && pid_file.exists()) {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(is_claude(d, tab), "the stand in was never read as claude");
+    assert!(in_command(), "the start of its command was never read");
     let pid = std::fs::read_to_string(&pid_file)
         .expect("pid")
         .parse()
@@ -229,6 +239,11 @@ async fn wait_exited(c: &mut TestClient, tab: u32, within: Duration) -> serde_js
 /// More than the daemon's grace for an agent that is gone (ten seconds).
 const PAST_GRACE: Duration = Duration::from_secs(13);
 
+/// Has a stand in end by itself, with status 0.
+fn end(pid: i32) {
+    std::fs::write(env().dir.path().join(format!("end-{pid}")), "").expect("the end file");
+}
+
 fn kill(pid: i32) {
     // SAFETY: a pid this test started and a valid signal.
     assert_eq!(unsafe { libc::kill(pid, libc::SIGTERM) }, 0);
@@ -255,8 +270,12 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
     let (mut c, tab, pid) = start_agent(&d, false, 60, &assign, flags).await;
     report_session(&d, &mut c, tab).await;
     assert!(exited(&mut c, tab).await.is_null(), "exited while it ran");
-    // What the daemon held of the launch, for a failure to say where the flag went (Ubuntu
-    // once typed the line without it, and no run since has shown why).
+    // Its command line may be read a second after the agent is, when a look fell in the middle
+    // of its exec. Kept, for a failure to say where the flag went.
+    let deadline = Instant::now() + PATIENCE;
+    while Instant::now() < deadline && d.agents_arc().launch_of(tab).is_none() {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     let held_at_start = d.agents_arc().launch_of(tab);
 
     // Switched by hand while it ran: the resume must not put it back in bypass.
@@ -306,8 +325,9 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
         [account.display().to_string().as_str(), "unset"],
         "the account's folder is repeated and the secret is not"
     );
-    // A second wake does not type the line again: refused while the agent is still starting,
-    // and nothing to do once it is back (the stand in is seen as the agent by then).
+    // A second wake does not type the line again: refused while the agent is still starting or
+    // its command still runs in front of the shell, and nothing to do once it is back (the
+    // stand in is seen as the agent by then).
     let again = c
         .control(
             &ControlRequest::WakeWorkspace {
@@ -320,7 +340,9 @@ async fn a_killed_agent_is_marked_exited_and_wake_resumes_it() {
         .await;
     assert!(
         match &again {
-            Some(ControlResponse::Failed { reason, .. }) => reason.contains("a moment ago"),
+            Some(ControlResponse::Failed { reason, .. }) => {
+                reason.contains("a moment ago") || reason.contains("not at its shell prompt")
+            }
             Some(ControlResponse::WorkspaceAwake { resumed, .. }) => *resumed == 0,
             _ => false,
         },
@@ -429,7 +451,10 @@ async fn a_sleep_and_wake_start_the_agent_with_its_permission_flag() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_agent_that_ended_cleanly_is_not_marked() {
     let d = daemon().await;
-    let (mut c, tab, _pid) = start_agent(&d, false, 1, "", "").await;
+    let (mut c, tab, pid) = start_agent(&d, false, 60, "", "").await;
+    // Ended only now that the daemon has seen it: a busy machine can take longer to look than
+    // an agent with a short life of its own lives.
+    end(pid);
     tokio::time::sleep(PAST_GRACE).await;
     assert!(exited(&mut c, tab).await.is_null());
 }
