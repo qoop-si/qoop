@@ -2,9 +2,12 @@
 //! computer, less what qoop typed for someone else (`typed.jsonl`), the blocks he pasted, and
 //! what other agents sent. qass's nightly learning reads it (`qoop said`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
-use agentparse::{EntryKind, Role, Roots};
+use agentparse::{Agent, EntryKind, Role, Roots, SessionRef, Source};
+use regex::bytes::Regex;
 use serde::Serialize;
 
 /// One message he typed. `ts` is unix milliseconds.
@@ -68,25 +71,55 @@ const IN_QOOP: &[&str] = &[
 /// they carry qoop's lines too.
 const HEADLESS: &[&str] = &["\"entrypoint\":\"sdk-", "\"originator\":\"codex_exec\""];
 
+/// Transcripts read at once. Each is held in memory whole, and one can be hundreds of megabytes.
+const READERS: usize = 4;
+
+/// Whether he could have typed in a session.
+#[derive(Debug, PartialEq)]
+enum His {
+    Yes,
+    /// Only if it ran in qass's folder, which its parsed `cwd` tells.
+    InQass,
+    No,
+}
+
 /// Whether he could have typed in this session: it ran in a qoop terminal (he talks to agents
 /// there; a test in tmux did not) and someone sat at it, or it is qass's own (whose space is
-/// told nothing).
+/// told nothing). Told from the raw file, so that a session that is not his is never parsed.
 // ponytail: the raw file is searched for the marks, as agentparse keeps neither; a typed
 // `Session` field is the upgrade if a second reader needs them.
-fn his(source: &agentparse::Source, cwd: Option<&str>, qass: Option<&Path>) -> bool {
-    if qass
-        .zip(cwd)
-        .is_some_and(|(q, c)| Path::new(c).starts_with(q))
-    {
-        return true;
-    }
-    let agentparse::Source::File { path } = source else {
-        return false;
+fn his(agent: Agent, source: &Source, qass: Option<&Path>) -> His {
+    static MARKS: LazyLock<[Regex; 2]> = LazyLock::new(|| {
+        [IN_QOOP, HEADLESS].map(|marks| {
+            let any: Vec<String> = marks.iter().map(|m| regex::escape(m)).collect();
+            Regex::new(&any.join("|")).expect("escaped words")
+        })
+    });
+    let bytes = match source {
+        Source::File { path } => std::fs::read(path).unwrap_or_default(),
+        _ if qass.is_some() => return His::InQass,
+        _ => return His::No,
     };
-    let has = |bytes: &[u8], m: &str| bytes.windows(m.len()).any(|w| w == m.as_bytes());
-    std::fs::read(path).is_ok_and(|bytes| {
-        IN_QOOP.iter().any(|m| has(&bytes, m)) && !HEADLESS.iter().any(|m| has(&bytes, m))
-    })
+    let [in_qoop, headless] = &*MARKS;
+    if in_qoop.is_match(&bytes) && !headless.is_match(&bytes) {
+        return His::Yes;
+    }
+    let Some(qass) = qass else {
+        return His::No;
+    };
+    // These write their folder in the transcript itself; the others beside it, or compressed.
+    let tells = matches!(agent, Agent::Claude | Agent::Codex | Agent::Pi)
+        && matches!(source, Source::File { path } if path.extension().is_some_and(|e| e == "jsonl"));
+    if !tells {
+        return His::InQass;
+    }
+    // The path as JSON writes it, without a doubled or trailing slash.
+    let qass: PathBuf = qass.components().collect();
+    let named = serde_json::to_string(&qass)
+        .ok()
+        .and_then(|q| Regex::new(&regex::escape(q.trim_matches('"'))).ok())
+        .is_none_or(|q| q.is_match(&bytes));
+    if named { His::InQass } else { His::No }
 }
 
 /// Every message he typed since `since` (unix ms), oldest first, in sessions that ran in a qoop
@@ -102,75 +135,118 @@ pub fn said(
     let (refs, _) = agentparse::discover(roots);
     let typed: Vec<(i64, String)> = typed.iter().map(|t| (t.at, norm(&t.text))).collect();
     let first_typed = typed.iter().map(|(at, _)| *at).min().unwrap_or(i64::MAX);
-    let mut out = Vec::new();
-    let mut seen = std::collections::HashSet::new();
     // A subagent's "user" is the agent that started it: only top sessions.
-    for r in refs
+    let refs: Vec<&SessionRef> = refs
         .iter()
         .filter(|r| r.parent_id.is_none() && r.updated_at.is_none_or(|u| u >= since))
-    {
-        let Ok(session) = agentparse::parse(r) else {
+        .collect();
+    let next = AtomicUsize::new(0);
+    let read = || {
+        let mut read = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(r) = refs.get(i) else {
+                return read;
+            };
+            read.push((i, said_in(r, since, &typed, first_typed, prompted, qass)));
+        }
+    };
+    let mut read: Vec<(usize, Vec<(String, Said)>)> = std::thread::scope(|scope| {
+        let readers: Vec<_> = (0..READERS).map(|_| scope.spawn(read)).collect();
+        readers
+            .into_iter()
+            .flat_map(|r| r.join().unwrap_or_else(|e| std::panic::resume_unwind(e)))
+            .collect()
+    });
+    read.sort_by_key(|(i, _)| *i);
+    // A resumed or copied session holds the same message again.
+    let mut seen = std::collections::HashSet::new();
+    let mut out: Vec<Said> = read
+        .into_iter()
+        .flat_map(|(_, said)| said)
+        .filter_map(|(typed, s)| seen.insert((s.ts, typed)).then_some(s))
+        .collect();
+    out.sort_by_key(|s| s.ts);
+    out
+}
+
+/// What [`said`] finds in one session, each with the text as he typed it.
+fn said_in(
+    r: &SessionRef,
+    since: i64,
+    typed: &[(i64, String)],
+    first_typed: i64,
+    prompted: &[i64],
+    qass: Option<&Path>,
+) -> Vec<(String, Said)> {
+    let mut out = Vec::new();
+    let his = his(r.agent, &r.source, qass);
+    if his == His::No {
+        return out;
+    }
+    let Ok(session) = agentparse::parse(r) else {
+        return out;
+    };
+    let in_qass = |q| {
+        session
+            .cwd
+            .as_deref()
+            .is_some_and(|c| Path::new(c).starts_with(q))
+    };
+    if his == His::InQass && !qass.is_some_and(in_qass) {
+        return out;
+    }
+    let git = session.git.as_ref();
+    let mut before = None;
+    // What stood there when he put a message in the queue: by the time it is taken up the
+    // agent has written more, which he had not seen.
+    let mut queued = std::collections::HashMap::new();
+    for entry in &session.entries {
+        if let EntryKind::Other(o) = &entry.kind
+            && o.data["operation"] == "enqueue"
+            && let Some(text) = o.data["content"].as_str()
+        {
+            queued.insert(norm(text), before.clone());
+        }
+        let (EntryKind::Message(m), Some(ts)) = (&entry.kind, entry.ts) else {
             continue;
         };
-        if !his(&session.source, session.cwd.as_deref(), qass) {
+        if m.role == Role::Assistant {
+            let text = m.text();
+            if !text.trim().is_empty() {
+                before = Some(text);
+            }
             continue;
         }
-        let git = session.git.as_ref();
-        let mut before = None;
-        // What stood there when he put a message in the queue: by the time it is taken up the
-        // agent has written more, which he had not seen.
-        let mut queued = std::collections::HashMap::new();
-        for entry in &session.entries {
-            if let EntryKind::Other(o) = &entry.kind
-                && o.data["operation"] == "enqueue"
-                && let Some(text) = o.data["content"].as_str()
-            {
-                queued.insert(norm(text), before.clone());
-            }
-            let (EntryKind::Message(m), Some(ts)) = (&entry.kind, entry.ts) else {
-                continue;
-            };
-            if m.role == Role::Assistant {
-                let text = m.text();
-                if !text.trim().is_empty() {
-                    before = Some(text);
-                }
-                continue;
-            }
-            // A queued prompt is said again when it is taken up: once is enough.
-            if ts < since || !m.is_human() || m.phase.as_deref() == Some("queued") {
-                continue;
-            }
-            let then = queued.remove(&norm(&m.text()));
-            let text = unpasted(&m.text());
-            if text.trim().is_empty() || by_qoop(&norm(&text), ts, &typed) {
-                continue;
-            }
-            if ts < first_typed
-                && prompted
-                    .iter()
-                    .any(|p| ts >= *p && ts - p <= PROMPTED_AFTER_MS)
-            {
-                continue;
-            }
-            // A resumed or copied session holds the same message again.
-            if !seen.insert((ts, text.clone())) {
-                continue;
-            }
-            out.push(Said {
-                ts,
-                agent: format!("{:?}", session.agent).to_lowercase(),
-                session: session.id.clone(),
-                cwd: session.cwd.clone(),
-                branch: git.and_then(|g| g.branch.clone()),
-                remote: git.and_then(|g| g.remote.clone()),
-                repo: None,
-                after: then.as_ref().unwrap_or(&before).as_deref().map(ending),
-                text: crate::redact(text.trim()),
-            });
+        // A queued prompt is said again when it is taken up: once is enough.
+        if ts < since || !m.is_human() || m.phase.as_deref() == Some("queued") {
+            continue;
         }
+        let then = queued.remove(&norm(&m.text()));
+        let text = unpasted(&m.text());
+        if text.trim().is_empty() || by_qoop(&norm(&text), ts, typed) {
+            continue;
+        }
+        if ts < first_typed
+            && prompted
+                .iter()
+                .any(|p| ts >= *p && ts - p <= PROMPTED_AFTER_MS)
+        {
+            continue;
+        }
+        let said = Said {
+            ts,
+            agent: format!("{:?}", session.agent).to_lowercase(),
+            session: session.id.clone(),
+            cwd: session.cwd.clone(),
+            branch: git.and_then(|g| g.branch.clone()),
+            remote: git.and_then(|g| g.remote.clone()),
+            repo: None,
+            after: then.as_ref().unwrap_or(&before).as_deref().map(ending),
+            text: crate::redact(text.trim()),
+        };
+        out.push((text, said));
     }
-    out.sort_by_key(|s| s.ts);
     out
 }
 
@@ -286,18 +362,60 @@ mod tests {
             "exec.jsonl",
             "{\"originator\":\"codex_exec\",\"ctx\":\"qoop: task #4\"}\n",
         );
-        assert!(his(&tab, None, None));
-        assert!(!his(&tmux, Some("/w"), None));
-        assert!(!his(&print, None, None));
-        assert!(!his(&exec, None, None));
+        assert_eq!(his(Agent::Claude, &tab, None), His::Yes);
+        assert_eq!(his(Agent::Claude, &tmux, None), His::No);
+        assert_eq!(his(Agent::Claude, &print, None), His::No);
+        assert_eq!(his(Agent::Claude, &exec, None), His::No);
         let qass = Path::new("/home/x/qoop/qass");
-        assert!(his(&tmux, Some("/home/x/qoop/qass"), Some(qass)));
-        assert!(!his(&tmux, Some("/home/x/qoop/qassy"), Some(qass)));
+        assert_eq!(his(Agent::Claude, &tmux, Some(qass)), His::No);
+        let own = file("own.jsonl", "{\"cwd\":\"/home/x/qoop/qass\"}\n");
+        assert_eq!(his(Agent::Claude, &own, Some(qass)), His::InQass);
+        // The folder stands beside the transcript, or is compressed in it: the parser has to tell.
+        assert_eq!(his(Agent::Gemini, &tmux, Some(qass)), His::InQass);
+        let packed = file("r.jsonl.zst", "packed");
+        assert_eq!(his(Agent::Codex, &packed, Some(qass)), His::InQass);
+        assert_eq!(his(Agent::Codex, &packed, None), His::No);
+        let slashes = Path::new("/home/x//qoop/qass/");
+        assert_eq!(his(Agent::Claude, &own, Some(slashes)), His::InQass);
         let db = agentparse::Source::Sqlite {
             path: dir.path().join("o.db"),
             session_id: "s".into(),
         };
-        assert!(!his(&db, None, None));
+        assert_eq!(his(Agent::Opencode, &db, None), His::No);
+        assert_eq!(his(Agent::Opencode, &db, Some(qass)), His::InQass);
+    }
+
+    #[test]
+    fn of_unmarked_sessions_only_those_in_qass_are_his_and_a_copy_counts_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("projects/-w");
+        std::fs::create_dir_all(&project).unwrap();
+        // More sessions than readers, each naming qass's folder in its words.
+        for (i, cwd) in ["/q/qass", "/q/qassy", "/w", "/q/qass/sub", "/w", "/q/qass"]
+            .iter()
+            .enumerate()
+        {
+            let line = serde_json::json!({"type": "user", "sessionId": format!("s{i}"), "uuid": "u",
+                "cwd": cwd, "entrypoint": "cli", "timestamp": "2027-01-01T10:00:00Z",
+                "message": {"role": "user", "content": format!("look at /q/qass from {cwd}")}});
+            std::fs::write(project.join(format!("s{i}.jsonl")), format!("{line}\n")).unwrap();
+        }
+        let roots = Roots {
+            claude: Some(dir.path().to_path_buf()),
+            ..Roots::default()
+        };
+        let mut texts: Vec<String> = said(&roots, 0, &[], &[], Some(Path::new("/q/qass")))
+            .into_iter()
+            .map(|s| s.text)
+            .collect();
+        texts.sort();
+        assert_eq!(
+            texts,
+            [
+                "look at /q/qass from /q/qass",
+                "look at /q/qass from /q/qass/sub"
+            ]
+        );
     }
 
     #[test]
