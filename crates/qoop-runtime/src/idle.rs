@@ -570,8 +570,10 @@ fn last_count(screen: &[String], kind: impl Fn(&str) -> bool) -> usize {
 /// joined by commas (`⏵⏵ bypass permissions on · 2 shells, 1 monitor · ← 5 agents`; up to
 /// 2.1.284 each kind was a segment of its own), and that is Claude's own claim, which is why it is read
 /// and the process tree is not: a background shell is a `setsid` process nobody can tell from
-/// a stale one by name, and the tree walk is a sleep-time cost. Only the first line under the
-/// last rule is read, so a footer quoted in an answer above the box says nothing. The turn
+/// a stale one by name, and the tree walk is a sleep-time cost. Only the rows under the last
+/// rule are read, so a footer quoted in an answer above the box says nothing. With a custom
+/// status line those rows are the status line first and the footer after it, so the footer is
+/// the row that starts with its mode mark, and without one the first row. The turn
 /// summary (`done 4:20 AM · 1 shell still running`) is left out on purpose: it stays in the
 /// transcript after the shell ends. `← N agents` is left out too, it counts teammates that
 /// are listed and not only running (see `running_background_agents`), and so are workflows,
@@ -589,7 +591,11 @@ pub fn running_background_tasks(screen: &[String]) -> usize {
         &qoop_detect::OscContext { title: "" },
         false,
     );
-    let Some(footer) = region.lines.into_iter().find(|row| !row.trim().is_empty()) else {
+    let mut rows = region.lines.iter().filter(|row| !row.trim().is_empty());
+    let marked = rows
+        .clone()
+        .find(|row| row.trim_start().starts_with(['⏵', '⏸']));
+    let Some(footer) = marked.or_else(|| rows.next()) else {
         return 0;
     };
     footer
@@ -1765,6 +1771,30 @@ mod tests {
             "? for shortcuts                                             Gemini Helium · high",
         ]);
         assert_eq!(running_background_tasks(&none), 0);
+    }
+
+    #[test]
+    fn the_footer_under_a_custom_status_line_counts() {
+        // Claude Code 2.1.358 draws the person's status line first and its footer after it.
+        let lined = screen(&[
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ~/project · main",
+            "  ctx 12%",
+            "  ⏵⏵ auto mode on · 2 shells",
+        ]);
+        assert_eq!(running_background_tasks(&lined), 2);
+        // A footer quoted above the box still counts nothing.
+        let quoted = screen(&[
+            "  ⏵⏵ auto mode on · 2 shells",
+            BOX_RULE,
+            "❯",
+            BOX_RULE,
+            "  ~/project · main",
+            "  ⏵⏵ auto mode on (shift+tab to cycle)",
+        ]);
+        assert_eq!(running_background_tasks(&quoted), 0);
     }
 
     #[test]
