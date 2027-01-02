@@ -3494,6 +3494,14 @@ mod tests {
             .spawn()
             .expect("spawn");
         let leader = Pid(child.id() as i32);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        // A spawn can return before the exec has put the new program in place, and `/proc` then
+        // still shows this test binary.
+        while !qoop_pty::sys::program_of(leader).is_some_and(|path| path.ends_with("/claude"))
+            && std::time::Instant::now() < deadline
+        {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         let r = registry();
         r.register(1, TerminalId::new("1"), mint_token(1));
         r.note_foreground(1, Some(leader), NOW).expect("a change");
@@ -3508,7 +3516,6 @@ mod tests {
             claude.display()
         )
         .expect("exec");
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while qoop_pty::sys::argv_of(leader).is_empty() && std::time::Instant::now() < deadline {
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
