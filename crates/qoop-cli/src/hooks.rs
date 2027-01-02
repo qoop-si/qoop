@@ -393,6 +393,8 @@ fn noted_configs(target: &Target, dir: &Path) -> PathBuf {
 
 /// Remember `config` for the uninstall when a variable put it outside the default folder.
 fn note_config(target: &Target, home: &Path, dir: &Path, config: &Path) -> std::io::Result<()> {
+    // The variable may hold a path from where the install ran.
+    let config = std::path::absolute(config)?;
     let list = noted_configs(target, dir);
     let noted = std::fs::read_to_string(&list).unwrap_or_default();
     let known = noted.lines().any(|line| Path::new(line) == config);
