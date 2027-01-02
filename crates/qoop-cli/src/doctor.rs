@@ -411,6 +411,7 @@ fn keep(ids: &[String], file: &std::path::Path) {
 
 const HELP: &str = "\
 usage: qoop doctor [--json] [--new <file>]
+       qoop doctor --report [<tab>]
 
 Whether the board, qass's questions and the agents tell one truth. Read-only: it reads the
 agents, the board, the open tasks and the live cards through the daemon and prints one line
@@ -425,6 +426,10 @@ per thing that does not hold, and nothing when all hold. It never acts.
   --json        the findings as JSON: [{\"id\", \"line\"}], skipped checks under \"skipped\"
   --new <file>  only findings not in the file (and the exit code counts only those); the
                 file then holds the current ids
+  --report      the facts a bug report needs, to paste as they are: the versions of qoop,
+                the system and the agents, whether their hooks are installed, and for a
+                tab what qoop takes its agent to be doing and why. No path, name or screen
+                text is in it, and nothing is sent.
 
 Exit 0 clean, 1 findings, 3 a read could not be made (each skipped check is named).
 Limits: live cards only; this Mac only; items closed in the last day (the board's Done
@@ -437,7 +442,17 @@ pub fn run(args: &[String]) -> std::io::Result<()> {
         print!("{HELP}");
         return Ok(());
     }
-    const USAGE: &str = "usage: qoop doctor [--json] [--new <file>]";
+    const USAGE: &str =
+        "usage: qoop doctor [--json] [--new <file>]\n       qoop doctor --report [<tab>]";
+    if rest.first().is_some_and(|a| a == "--report") {
+        return match &rest[1..] {
+            [] => crate::bug_facts::print(None),
+            [tab] if !tab.starts_with('-') => crate::bug_facts::print(Some(tab)),
+            _ => Err(crate::usage(format!(
+                "qoop doctor: --report takes one tab at most; {USAGE}"
+            ))),
+        };
+    }
     let mut json = false;
     let mut new: Option<&str> = None;
     let mut words = rest.iter();

@@ -12,6 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 libc = { workspace = true }
+qoop-detect = { path = "../qoop-detect" }
 qoop-setup = { path = "../qoop-setup" }
 qoop-runtime = { path = "../qoop-runtime" }
 qoop-tui = { path = "../qoop-tui" }

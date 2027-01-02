@@ -21,6 +21,7 @@ mod ask;
 mod avatar;
 mod board;
 mod board_page;
+mod bug_facts;
 mod config;
 mod doctor;
 mod hooks;
