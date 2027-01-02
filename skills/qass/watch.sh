@@ -156,7 +156,7 @@ def line($r; $from):
   + " \"\(($r.name // $r.agent_title // "") | clean)\" \($r.cwd // "-" | place)"
   # Claude flagged a dangerous rm on this menu: a hint, the screen decides (SKILL.md, Menu row).
   # Before the task, so a line still ends `task:<id>:<stage>[:claimed]`.
-  + (if $r.rule == "dangerous_rm_dialog" then " menu:dangerous" else "" end)
+  + (if $r.state == "blocked" and $r.rule == "dangerous_rm_dialog" then " menu:dangerous" else "" end)
   # The question on screen, for `qoop send --seal`: an answer meant for it never lands on the next.
   + (if ($r.menu_seal | type) == "number" then " seal:\($r.menu_seal)" else "" end)
   + " stop:" + ($r.stop // "" | clean | if . == "" then "?" else . end)
