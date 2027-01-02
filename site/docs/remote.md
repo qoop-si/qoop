@@ -43,9 +43,11 @@ own (step 4), the server is reached directly, with your computer asleep or off.
 ## Updates
 
 A machine whose qoop is older than the one on your computer follows it on its own. When a release of this
-version exists for that machine's platform, your computer puts that release's binary in place
-of the old one over the same ssh, in the background (when a window connects to it, and when
-your computer's own update runs, so with no window open too; the machine needs no internet), and the daemon over there moves onto it
+version exists for that machine's platform, that machine downloads it itself, checked against
+the checksum your computer read, and puts it in place of the old one. Where it cannot (no curl,
+no internet), your computer sends it over the same ssh. This runs in the background, when a
+window connects to it and when your computer's own update runs, so with no window open too. The
+daemon over there then moves onto it
 and its tabs keep running through it where both qoops can hand them over. Otherwise it
 moves at the first moment nothing there is working: a running command, a busy agent or a
 background job holds it, and the interface says once what it is waiting on. Tabs keep their
