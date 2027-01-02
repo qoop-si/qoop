@@ -109,6 +109,11 @@ session = ["claude", "--resume", "{session}"]
 latest = ["claude", "--continue"]
 ```
 
+`latest` is not typed when another tab in the same folder has the same agent, since the newest
+conversation may be that tab's. The agent then starts on a new one: the `latest` line cut
+before `resume`, `--resume`, `--continue`, `-r`, `threads` or `--restore-chat-history`, or its
+first word when it has none of these.
+
 The whole command line is here, flags and all, because it differs per agent and changes
 between releases. An agent that renames its flag, or one you run through a wrapper of your
 own, is an edit to this file rather than a release to wait for. Both lines are optional:

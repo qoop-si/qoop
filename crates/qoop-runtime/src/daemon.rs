@@ -10254,16 +10254,16 @@ async fn restore_rows(
             .agent_session
             .as_deref()
             .filter(|session| resumable(row.agent.as_deref(), session, launch.as_ref()));
-        let mut resume = row
-            .agent
-            .as_deref()
-            .and_then(|agent| qoop_detect::resume_argv_with(agent, session, launch.as_ref()))
-            .or_else(|| {
-                board_page
-                    .clone()
-                    .filter(|_| board_pane(&row))
-                    .map(Vec::from)
-            });
+        let argv = match row.agent.as_deref() {
+            Some(agent) => resume_in_folder(into, &row, agent, session, launch.as_ref()).await,
+            None => None,
+        };
+        let mut resume = argv.or_else(|| {
+            board_page
+                .clone()
+                .filter(|_| board_pane(&row))
+                .map(Vec::from)
+        });
         // An agent keeps its conversation under the folder it ran in, and asks to trust the
         // folder it is started in: resumed anywhere else it finds nothing, and the person
         // is asked about a folder they never chose. So an agent whose folder is not there
@@ -10355,6 +10355,45 @@ async fn restore_rows(
             report.cwd_fallback += 1;
         }
     }
+}
+
+/// The line that brings `agent` back in `row`'s tab: its conversation, else the newest one of
+/// the folder. The newest may be the one another tab holds, and two tabs must never be in one
+/// conversation, so with another tab of the same agent in that folder (running, asleep or
+/// still coming back) the agent starts fresh instead.
+async fn resume_in_folder(
+    into: &Restore,
+    row: &qoop_store::TerminalRow,
+    agent: &str,
+    session: Option<&str>,
+    launch: Option<&qoop_detect::Launch>,
+) -> Option<Vec<String>> {
+    let named = session.is_some() && qoop_detect::resumes_by_id(agent);
+    if !named && folder_shared(into, row, agent).await {
+        return qoop_detect::fresh_argv_with(agent, launch);
+    }
+    qoop_detect::resume_argv_with(agent, session, launch)
+}
+
+/// Whether another open tab, of any space, has `agent` in the folder of `row`. A list that
+/// cannot be read counts as one that does.
+async fn folder_shared(into: &Restore, row: &qoop_store::TerminalRow, agent: &str) -> bool {
+    let Ok(spaces) = into.books.store.workspaces().await else {
+        return true;
+    };
+    for space in spaces {
+        let Ok(rows) = into.books.store.open_terminals(space.id).await else {
+            return true;
+        };
+        if rows.iter().any(|other| {
+            other.id != row.id
+                && other.agent.as_deref() == Some(agent)
+                && Path::new(&other.cwd) == Path::new(&row.cwd)
+        }) {
+            return true;
+        }
+    }
+    false
 }
 
 /// The line typed into a tab whose agent was not resumed because its folder is not there.
@@ -11184,7 +11223,8 @@ async fn resume_exited(
             exited.program
         ));
     }
-    let argv = qoop_detect::resume_argv_with(&exited.program, session, launch.as_ref())
+    let argv = resume_in_folder(into, row, &exited.program, session, launch.as_ref())
+        .await
         .ok_or_else(|| {
             format!(
                 "tab {stream}: no conversation of {} to resume",
