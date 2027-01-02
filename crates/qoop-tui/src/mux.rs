@@ -1881,7 +1881,6 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 l.agents.clear();
                 l.splits.clear();
                 l.desired.clear();
-                note_unlisted(link, true);
                 // Asked for while it closed: up again at once for what is waiting.
                 if !l.pending.is_empty() {
                     l.parked.send_replace(false);
@@ -2110,7 +2109,6 @@ impl<W: AsyncWrite + Unpin> Mux<W> {
                 // A close or a sleep from this interface already said where its tab went.
                 let said = std::mem::take(&mut l.stale_agents);
                 l.agents_seen = true;
-                note_unlisted(link, false);
                 let id = if id.starts_with("mux-") {
                     "mux".to_string()
                 } else {
@@ -2700,28 +2698,6 @@ static NO_MENUS: std::sync::Mutex<BTreeSet<usize>> = std::sync::Mutex::new(BTree
 
 pub fn machines_without_menus() -> BTreeSet<usize> {
     NO_MENUS.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-/// The machines (by number, This Mac's included) whose link dropped and has not yet given an agent
-/// list since: what the interface holds an answer for, because the terminal numbers it knows may
-/// be other agents' after a restart or a reconnect.
-static UNLISTED: std::sync::Mutex<BTreeSet<usize>> = std::sync::Mutex::new(BTreeSet::new());
-
-/// Empty under test, so a mux test of one link never holds another test's answers.
-pub fn machines_unlisted() -> BTreeSet<usize> {
-    if cfg!(test) {
-        return BTreeSet::new();
-    }
-    UNLISTED.lock().unwrap_or_else(|e| e.into_inner()).clone()
-}
-
-fn note_unlisted(link: usize, unlisted: bool) {
-    let mut set = UNLISTED.lock().unwrap_or_else(|e| e.into_inner());
-    if unlisted {
-        set.insert(link);
-    } else {
-        set.remove(&link);
-    }
 }
 
 fn note_menus(link: usize, version: &str) {
@@ -3774,55 +3750,6 @@ mod tests {
         .expect("answered");
         let said: ControlResponse = body_of(&mux.down);
         assert_eq!(said.request_id(), "read-9");
-    }
-
-    /// A link that dropped is unlisted until it gives an agent list again, so the interface holds
-    /// its answers meanwhile; a list from another link changes nothing for it.
-    #[tokio::test]
-    async fn a_dropped_link_is_unlisted_until_its_agents_are_listed_again() {
-        // A link number no other test uses: the set is the process's.
-        let link = 98;
-        let (events, _events) = mpsc::channel(1);
-        let mut links: Vec<Option<Link>> = (0..=link).map(|_| None).collect();
-        let (tx, _rx) = mpsc::unbounded_channel();
-        let mut far = Link::new("far".into(), None);
-        far.conn = Some((1, tx));
-        links[link] = Some(far);
-        let mut mux = Mux {
-            links,
-            home: link,
-            down: Vec::new(),
-            down_seqs: BTreeMap::new(),
-            pushed_spaces: Vec::new(),
-            last_link: link,
-            order: Vec::new(),
-            order_file: None,
-            events,
-            only: None,
-            tried: BTreeSet::new(),
-        };
-        let listed = || UNLISTED.lock().unwrap().contains(&link);
-        assert!(!listed());
-        mux.on_link(FromLink::Down {
-            link,
-            conn: 1,
-            reason: "gone".into(),
-        })
-        .await
-        .expect("down");
-        assert!(listed(), "dropped, no list since");
-        mux.answer(
-            link,
-            ControlResponse::Agents {
-                id: "mux-agents".into(),
-                agents: Vec::new(),
-                splits: Vec::new(),
-                qass_checks: None,
-            },
-        )
-        .await
-        .expect("answered");
-        assert!(!listed(), "its agents are listed again");
     }
 
     /// A machine from before menus (0.14.0 and older) is known as one, for the Inbox to offer Open
