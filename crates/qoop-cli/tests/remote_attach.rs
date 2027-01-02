@@ -127,11 +127,12 @@ fn collect(root: &std::path::Path, dir: &std::path::Path, out: &mut Vec<(String,
         // The socket and the lock are runtime state, not workspace state: a socket's inode
         // changes on every daemon start and comparing it would make this hash useless. The
         // daemon's log goes on as long as it runs, and `bin/` holds the stand-ins a Linux
-        // daemon links for its tabs (a link to the whole qoop binary).
+        // daemon links for its tabs (each a link to the whole qoop binary, which takes a busy
+        // machine longer to read than `quiet` waits).
         if name.ends_with(".sock")
             || name.ends_with(".lock")
             || name.ends_with("qoopd.log")
-            || name == "bin"
+            || entry.file_name() == "bin"
         {
             continue;
         }
