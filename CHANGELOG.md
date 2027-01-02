@@ -1,5 +1,23 @@
 # Changelog
 
+## [0.38.0](https://github.com/qoop-si/qoop/compare/v0.37.1...v0.38.0) (2027-01-02)
+
+
+### New
+
+* **cli:** print the facts a bug report needs ([99d4ea1](https://github.com/qoop-si/qoop/commit/99d4ea164624e8588cdc260fcb6abe22a7d8a032))
+
+
+### Fixed
+
+* keep a tab's state and session from a nested agent ([7eb703b](https://github.com/qoop-si/qoop/commit/7eb703bc6c7944e8da364f7dc78b980e8f3c3748))
+* **schedules:** add a schedule while another disk hangs ([a0147a0](https://github.com/qoop-si/qoop/commit/a0147a04852ba690c06fb7f618cfe5b8a5a654c4))
+
+
+### Faster
+
+* **agents:** keep a working agent's background count off the watch ([0d17643](https://github.com/qoop-si/qoop/commit/0d17643610cd94d8f4581d3befb5196ba2d6631e))
+
 ## [0.37.1](https://github.com/qoop-si/qoop/compare/v0.37.0...v0.37.1) (2027-01-02)
 
 
