@@ -79,30 +79,14 @@ pub fn parse_lines(lines: &[String]) -> (Vec<Message>, usize) {
                 }
             }
             "attachment" => {
-                let a = v.get("attachment").unwrap_or(&Value::Null);
-                let human = a.get("type").and_then(Value::as_str) == Some("queued_command")
-                    && a.get("origin")
-                        .and_then(|o| o.get("kind"))
-                        .and_then(Value::as_str)
-                        == Some("human");
-                let text = a.get("prompt").map(flatten).unwrap_or_default();
-                if human && !text.is_empty() {
+                if let Some(mut m) = folded(&v) {
                     // Folded into the turn after it was queued: the time it was queued.
                     let queued_at = taken
                         .iter()
-                        .position(|q| q.text == text)
+                        .position(|q| q.text == m.text)
                         .and_then(|at| taken.remove(at).ts);
-                    let ts = queued_at.or_else(|| {
-                        a.get("timestamp")
-                            .and_then(Value::as_str)
-                            .and_then(rfc3339_to_millis)
-                            .or_else(ts)
-                    });
-                    out.push(Message {
-                        role: Role::User,
-                        text,
-                        ts,
-                    });
+                    m.ts = queued_at.or(m.ts);
+                    out.push(m);
                 }
             }
             _ => {
@@ -138,6 +122,26 @@ pub fn parse_lines(lines: &[String]) -> (Vec<Message>, usize) {
         }
     }
     (out, skipped)
+}
+
+/// What the person typed while the agent worked, folded into the running turn: an
+/// `attachment` line of type `queued_command`.
+pub(crate) fn folded(obj: &Value) -> Option<Message> {
+    let a = obj.get("attachment")?;
+    let is = |v: Option<&Value>, want| v.and_then(Value::as_str) == Some(want);
+    let text = a.get("prompt").map(flatten).unwrap_or_default();
+    let human = is(obj.get("type"), "attachment")
+        && is(a.get("type"), "queued_command")
+        && is(a.get("origin").and_then(|o| o.get("kind")), "human");
+    (human && !text.is_empty()).then(|| Message {
+        role: Role::User,
+        text,
+        ts: [a, obj].into_iter().find_map(|v| {
+            v.get("timestamp")
+                .and_then(Value::as_str)
+                .and_then(rfc3339_to_millis)
+        }),
+    })
 }
 
 pub(crate) fn route(obj: &Value) -> Option<Message> {
