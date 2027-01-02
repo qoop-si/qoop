@@ -27,6 +27,8 @@ const MATCHED: &[(&str, &str)] = &[
         "qoop-tui/src/notify.rs",
         "\u{85}\u{2028}\u{2029}\u{200d}\u{fe0f}\u{fe0e}\u{1f1e6}\u{1f1ff}",
     ),
+    // A line end in a pasted reply, compared.
+    ("qoop-tui/src/asks.rs", "\u{85}"),
     // qass's voice: line separators split, invisible characters dropped from their own words.
     (
         "qoop-tui/src/persona.rs",
