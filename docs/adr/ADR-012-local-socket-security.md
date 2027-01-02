@@ -84,10 +84,11 @@ the open file description, so there is no stale lock to clean up.
   daemon process exists and all 32 attach to it.
 - A test that creates the fallback directory as a symlink and asserts the daemon refuses
   to start.
-- A test that connects from a different uid, where CI permits, and asserts the connection
-  is closed before any protocol bytes are exchanged.
-- A test that asserts the socket is never accessible to group or other at any point,
-  checked by racing a stat loop against startup.
+- A test that the peer check accepts this process's uid and no other. No test connects from
+  a second uid: creating one needs root, which CI does not have.
+- A test that the socket and its directory are closed to group and other once the daemon
+  serves. Between the bind and the chmod the socket has default permissions; the directory,
+  verified 0700 before the bind, is what keeps others out then.
 
 ## Rollback
 None.
