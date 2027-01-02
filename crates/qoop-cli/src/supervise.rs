@@ -340,14 +340,17 @@ pub(crate) type Sessions = BTreeMap<String, Vec<AgentRow>>;
 
 /// Takes out of a row what changes often and wakes no reader of a watch, as each reprint is the
 /// whole fleet, over ssh for a remote: who looks at the tab and typed there last, what a working
-/// agent is doing this second, and what on the screen gave the state, which still moves just
-/// after a turn ends. A failed agent's activity says why it failed and a blocked one's rule what
-/// it asks, so those stay.
+/// agent is doing this second and how much it runs beside it, and what on the screen gave the
+/// state, which still moves just after a turn ends. A failed agent's activity says why it failed
+/// and a blocked one's rule what it asks, so those stay. What runs in the background is read of
+/// an agent that stopped: the stop prints the count of that moment, and each change after it.
 fn settle(row: &mut AgentRow) {
     row.clients.clear();
     row.typed_by = None;
     if row.state == "working" {
         row.activity = None;
+        row.background = 0;
+        row.subagents = 0;
     }
     if row.state != "blocked" {
         row.source = None;
@@ -2498,7 +2501,9 @@ mod tests {
             assert!(same(state, clients) && same(state, typed), "{state}");
             assert_eq!(same(state, rule), state != "blocked", "{state}");
             assert_eq!(same(state, activity), state == "working", "{state}");
-            assert!(!same(state, |r| r.background = 1), "{state}");
+            assert_eq!(same(state, |r| r.background = 1), state == "working");
+            assert_eq!(same(state, |r| r.subagents = 1), state == "working");
+            assert!(!same(state, |r| r.lost_background = 1), "{state}");
             assert!(!same(state, |r| r.menu_seal = Some(7)), "{state}");
         }
     }
