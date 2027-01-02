@@ -1170,56 +1170,57 @@ async fn an_owner_that_ends_on_an_error_still_releases_ownership() {
 /// returned on end of stream collapsed the whole escalation into under two milliseconds:
 /// measured, a job's SIGTERM handler was killed 372 microseconds into its cleanup, so
 /// anything that flushes state on SIGTERM was killed mid flush on every terminal close.
+///
+/// Measured from the outside, as a lower bound: a job that outlives SIGHUP and SIGTERM dies
+/// by the SIGKILL of the third step, so two whole windows lie between the `exit` and its
+/// death. A busy machine can only make that longer. Timing a handler inside one window
+/// instead fails when the machine is too busy to run the handler in time.
 #[tokio::test]
 async fn g1_14_a_job_that_handles_sigterm_gets_its_grace_window() {
     let d = TestDaemon::start().await;
     let mut c = d.attach("grace").await;
-    let evidence = d.dir().join("handler.txt");
+    let pid_file = d.dir().join("job.pid");
 
-    // A job in its own process group that traps SIGTERM, takes 50 ms to clean up, and
-    // records both ends of that. It ignores SIGHUP so that the escalation actually reaches
-    // the second step, which is the one whose window this measures.
-    //
     // Written to a file rather than typed as a one liner: the trap body has to survive one
-    // level of shell quoting on the way in, and the first version silently lost the `start`
-    // half to it, which looked exactly like the bug under test.
+    // level of shell quoting on the way in. The pid is written after the traps are set.
     let script = d.dir().join("job.sh");
     std::fs::write(
         &script,
         format!(
             "trap '' HUP\n\
-             trap 'echo start >> {0}; sleep 0.05; echo done >> {0}; exit 0' TERM\n\
-             while true; do sleep 0.02; done\n",
-            evidence.display()
+             trap ':' TERM\n\
+             echo $$ > {}\n\
+             while true; do sleep 1; done\n",
+            pid_file.display()
         ),
     )
     .expect("write the job");
 
     c.input(format!("nohup sh {} >/dev/null 2>&1 &\n", script.display()).as_bytes())
         .await;
-    c.input(b"echo STARTED_$((6*7))\n").await;
-    assert!(c.wait_for_text("STARTED_42", PATIENCE).await);
-    tokio::time::sleep(Duration::from_millis(300)).await;
-
-    c.input(b"exit\n").await;
-
-    let deadline = Instant::now() + Duration::from_secs(8);
-    let mut text = String::new();
-    while Instant::now() < deadline {
-        text = std::fs::read_to_string(&evidence).unwrap_or_default();
-        if text.contains("done") {
-            break;
+    let deadline = Instant::now() + PATIENCE;
+    let job: i32 = loop {
+        if let Ok(Ok(pid)) = std::fs::read_to_string(&pid_file).map(|s| s.trim().parse()) {
+            break pid;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(Instant::now() < deadline, "the job never wrote its pid");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+
+    let asked = Instant::now();
+    c.input(b"exit\n").await;
+    while alive(job) {
+        if asked.elapsed() > PATIENCE {
+            // SAFETY: the pid the job this test started wrote, and a valid signal.
+            unsafe { libc::kill(job, libc::SIGKILL) };
+            panic!("the job outlived the teardown of its terminal");
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
     }
+    let lived = asked.elapsed();
     assert!(
-        text.contains("start"),
-        "the job never received SIGTERM at all, so this proves nothing: {text:?}"
-    );
-    assert!(
-        text.contains("done"),
-        "the job's SIGTERM handler was killed mid cleanup, so the grace window collapsed: \
-         {text:?}"
+        lived >= 2 * qoop_pty::teardown::GRACE,
+        "the job was killed {lived:?} after the exit, so the grace windows collapsed"
     );
 }
 
