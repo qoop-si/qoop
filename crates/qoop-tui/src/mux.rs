@@ -4970,6 +4970,20 @@ mod tests {
         assert!(asked(&mut mux).await, "asked long ago");
     }
 
+    /// An ask held back is due later, never already: one due in the past is held again as it is
+    /// sent, and the loop that sends it turns without a rest.
+    #[tokio::test]
+    async fn a_held_ask_is_due_when_the_gap_is_over() {
+        let (mut mux, _home_rx, _remote_rx, _events) = two_links();
+        let agents = ControlRequest::ListAgents { id: "index".into() };
+        let link = mux.link(1).expect("remote");
+        assert!(link.send_list(&agents));
+        assert!(link.owed_at().is_none());
+        link.agents_asked = None;
+        assert!(!link.send_list(&agents), "held");
+        assert!(link.owed_at().expect("owed") > Instant::now());
+    }
+
     /// Eight agents at work are news every second, and each list is packets both ways. A remote
     /// is asked at the first change and then once for all those of the next two seconds, at
     /// their end and though nothing more is said; what the person does there is never held.

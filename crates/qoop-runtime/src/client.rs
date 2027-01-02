@@ -1018,6 +1018,12 @@ mod tests {
         unpaced.renders.received = 2;
         assert!(unpaced.renders().due_ack(now).is_none());
         assert!(unpaced.renders().held_until().is_none());
+        assert!(
+            unpaced.renders().due_ack(now + 2 * ACK_INTERVAL).is_some(),
+            "few screens, a while ago"
+        );
+        unpaced.renders.received += ACK_EVERY;
+        assert!(unpaced.renders().due_ack(now).is_some(), "many at once");
         let mut paced = Connection::raw().paced();
         paced.renders.received = 1;
         assert!(paced.renders().due_ack(now).is_none(), "one is held");
