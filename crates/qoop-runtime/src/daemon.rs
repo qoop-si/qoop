@@ -14207,13 +14207,19 @@ async fn terminal_task(
                                     },
                                 );
                             }
-                            // Chunked before queueing, on boundaries that never split an escape
-                            // sequence, so backpressure is observable mid-paste rather than only
-                            // at "was the whole blob accepted".
+                            // All of it or none: a paste cut off by a full queue loses its end
+                            // mark, and the program takes every later key for more of it.
+                            if !writes.fits(bytes.len()) {
+                                crate::say!(
+                                    "qoopd: terminal {stream} does not read its input; {} more \
+                                     bytes were not taken",
+                                    bytes.len()
+                                );
+                                continue;
+                            }
+                            // Chunked on boundaries that never split an escape sequence.
                             for chunk in qoop_pty::chunk_paste(&bytes) {
                                 if writes.push(chunk, WritePriority::UserInput).is_err() {
-                                    // Refuse the rest rather than growing without bound. The
-                                    // client is told by the queue's typed error, never silently.
                                     break;
                                 }
                             }
