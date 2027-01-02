@@ -582,6 +582,23 @@ async fn a_restore_does_not_put_a_switched_tab_back_in_bypass() {
     std::fs::write(&default, before).expect("write");
 }
 
+/// A conversation only the tab's own account holds is still that tab's: resumed by its id, not
+/// whichever one is newest in the folder.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restore_finds_the_conversation_in_the_tabs_own_account() {
+    let _seen = SEEN.lock().await;
+    let name = format!("projects/-w/{SESSION}.jsonl");
+    let default = env().dir.path().join("config").join(&name);
+    let account = env().dir.path().join("account-only");
+    std::fs::create_dir_all(account.join("projects/-w")).expect("the account's folder");
+    std::fs::rename(&default, account.join(&name)).expect("move");
+    let kept = serde_json::json!({"program": "claude", "flags": [],
+        "env": [["CLAUDE_CONFIG_DIR", account.display().to_string()]]});
+    let (args, _) = cold_restore(Some(("claude", kept.to_string()))).await;
+    std::fs::rename(account.join(&name), &default).expect("move back");
+    assert_eq!(args, ["--resume", SESSION]);
+}
+
 /// A stored row is data on a disk: whatever it says, only what the manifest lists is typed,
 /// and a row of another program is not applied at all.
 #[tokio::test(flavor = "multi_thread")]
