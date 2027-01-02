@@ -7,7 +7,7 @@
 //! gigabyte of history costs about a second. Gemini's chats are not read: their newer
 //! format is not one this crate parses.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
@@ -109,6 +109,8 @@ pub fn typed_in(repo: &Repo, dirs: &BaseDirs, last: usize) -> TypedIn {
     // oldest of them cannot hold a newer one, and neither can any after it.
     sources.sort_by_key(|s| std::cmp::Reverse(s.mtime));
     let mut held: Vec<Typed> = Vec::new();
+    // A resumed or forked session's file starts with a copy of the lines before it.
+    let mut seen: HashSet<(&str, i64, String)> = HashSet::new();
     for source in sources {
         if held.len() >= last {
             held.sort_by_key(|m| std::cmp::Reverse(m.ts));
@@ -140,7 +142,9 @@ pub fn typed_in(repo: &Repo, dirs: &BaseDirs, last: usize) -> TypedIn {
                 None => Vec::new(),
             },
         };
-        held.extend(found.into_iter().filter(|m| typed_text(&m.text)));
+        held.extend(found.into_iter().filter(|m| {
+            typed_text(&m.text) && seen.insert((m.product.as_str(), m.ts, m.text.clone()))
+        }));
     }
     held.sort_by_key(|m| std::cmp::Reverse(m.ts));
     held.truncate(last);
@@ -175,7 +179,7 @@ fn head(id: &str, n: usize) -> String {
     id.chars().take(n).collect()
 }
 
-/// An opencode id starts with its time, so its end tells sessions apart.
+/// An opencode or Codex id starts with its time, so its end tells sessions apart.
 fn tail(id: &str, n: usize) -> String {
     let chars: Vec<char> = id.chars().collect();
     chars[chars.len().saturating_sub(n)..].iter().collect()
@@ -314,7 +318,7 @@ fn read_claude(path: &Path, mtime: i64, member: &mut Membership) -> Vec<Typed> {
             placed = true;
         }
         let probe = &line[..line.len().min(512)];
-        if !contains(probe, b"\"type\":\"user\"") {
+        if !contains(probe, b"\"type\":\"user\"") && !contains(probe, b"\"queued_command\"") {
             return true;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -332,7 +336,7 @@ fn read_claude(path: &Path, mtime: i64, member: &mut Membership) -> Vec<Typed> {
             role: Role::User,
             text,
             ts,
-        }) = claude::route(&v)
+        }) = claude::folded(&v).or_else(|| claude::route(&v))
         {
             out.push(Typed {
                 ts: ts.unwrap_or(mtime),
@@ -363,7 +367,7 @@ fn read_codex(path: &Path, mtime: i64, member: &mut Membership) -> Vec<Typed> {
             let by_person = matches!(get("source"), Some("cli" | "vscode"));
             match get("cwd") {
                 Some(cwd) if by_person && member.belongs(Path::new(cwd)) => {
-                    session = Some(head(get("id").unwrap_or(""), 8));
+                    session = Some(tail(get("id").unwrap_or(""), 8));
                     return true;
                 }
                 _ => return false,
@@ -521,6 +525,12 @@ mod tests {
         ) + "\n"
     }
 
+    fn queued(kind: &str, text: &str) -> String {
+        format!(
+            r#"{{"type":"attachment","timestamp":"2026-10-01T10:10:00Z","attachment":{{"type":"queued_command","prompt":"{text}","origin":{{"kind":"{kind}"}}}}}}"#
+        ) + "\n"
+    }
+
     fn claude_session(base: &Path, cwd: &Path, id: &str, lines: &[String]) {
         write(
             &base.join(claude_folder(cwd)).join(format!("{id}.jsonl")),
@@ -530,7 +540,7 @@ mod tests {
 
     fn codex_session(base: &Path, name: &str, cwd: &Path, source: &str, text: &str) {
         let meta = format!(
-            r#"{{"type":"session_meta","payload":{{"id":"{name}-0000","cwd":{},"source":"{source}"}}}}"#,
+            r#"{{"type":"session_meta","payload":{{"id":"01a2b3c4-{name}-0000","cwd":{},"source":"{source}"}}}}"#,
             serde_json::to_string(&cwd.to_string_lossy()).unwrap()
         );
         let said = format!(
@@ -663,7 +673,21 @@ mod tests {
                     "test it in a real browser",
                     r#","origin":{"kind":"human"}"#,
                 ),
+                queued("human", "typed while it worked"),
+                queued("coordinator", "another session said this"),
             ],
+        );
+        // A fork starts with a copy of the lines before it: the message is said once.
+        claude_session(
+            &claude,
+            &root.join("src"),
+            "aaaaaaaa-8",
+            &[user(
+                &root,
+                "2026-10-01T10:00:00Z",
+                "run it on staging first",
+                "",
+            )],
         );
         claude_session(
             &claude,
@@ -788,7 +812,8 @@ mod tests {
             "claude cccccccc a live worktree elsewhere counts",
             "claude dddddddd a deleted worktree counts",
             "claude dddddddd inside a deleted worktree counts",
-            "codex c1-0000 codex: ship it to staging",
+            "claude aaaaaaaa typed while it worked",
+            "codex -c1-0000 codex: ship it to staging",
             "opencode aaaa1111 user: check the logs",
         ];
         let mut sorted = got.clone();
