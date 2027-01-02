@@ -4014,6 +4014,7 @@ version = "0.37.0"
 dependencies = [
  "bytes",
  "libc",
+ "qoop-detect",
  "qoop-domain",
  "qoop-history",
  "qoop-parsed",

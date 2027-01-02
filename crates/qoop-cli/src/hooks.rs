@@ -693,8 +693,24 @@ fn wanted(args: &[String]) -> std::io::Result<Vec<Target>> {
 }
 
 fn status() -> std::io::Result<()> {
+    for (agent, state) in states() {
+        println!("  {agent:<10} {state}");
+    }
+    println!("\n  qoop hooks install [agent...]    add them, beside whatever is already there");
+    println!("  qoop hooks uninstall [agent...]  remove exactly what was added");
+    Ok(())
+}
+
+/// The agents qoop has a hook for.
+pub(crate) fn agents() -> Vec<&'static str> {
+    targets().iter().map(|t| t.agent).collect()
+}
+
+/// Every agent qoop has a hook for, with what `hooks status` says of it.
+pub(crate) fn states() -> Vec<(&'static str, &'static str)> {
     let dir = hooks_dir();
     let home = home();
+    let mut states = Vec::new();
     for target in targets() {
         let installed = dir.join(target.file);
         let current = std::fs::read_to_string(&installed)
@@ -727,11 +743,19 @@ fn status() -> std::io::Result<()> {
             (true, false) => "installed, and older than this build: run install again",
             (true, true) => "installed",
         };
-        println!("  {:<10} {state}", target.agent);
+        states.push((target.agent, state));
     }
-    println!("\n  qoop hooks install [agent...]    add them, beside whatever is already there");
-    println!("  qoop hooks uninstall [agent...]  remove exactly what was added");
-    Ok(())
+    states
+}
+
+/// The file that runs when a person starts this agent: on `PATH`, else in a folder agents
+/// install into.
+pub(crate) fn binary_of(agent: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .chain(home().iter().flat_map(|home| agent_dirs(home)))
+        .map(|dir| dir.join(binary(agent)))
+        .find(|file| runnable(file))
 }
 
 fn install(args: &[String]) -> std::io::Result<()> {
