@@ -536,6 +536,30 @@ fn aside(dir: &std::path::Path) -> std::path::PathBuf {
         .path()
 }
 
+/// A damaged store stops the start, names its file and the next step, and stays as it was.
+#[tokio::test]
+async fn a_damaged_store_is_named_and_left_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(
+        dir.path(),
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+    )
+    .expect("chmod");
+    let db = dir.path().join("qoop.db");
+    let broken = b"not a database, but the only copy ".repeat(40);
+    std::fs::write(&db, &broken).expect("write");
+
+    let _binding = qoop_testkit::BINDING.lock().await;
+    let refused = qoop_runtime::Daemon::bind(dir.path(), std::path::Path::new("/bin/sh"))
+        .await
+        .err()
+        .expect("a damaged store was opened")
+        .to_string();
+    assert!(refused.contains(&db.display().to_string()), "{refused}");
+    assert!(refused.contains("move it away"), "{refused}");
+    assert_eq!(std::fs::read(&db).expect("read"), broken);
+}
+
 /// A start that finds saved histories and an empty store (`qoop.db` lost or moved away)
 /// keeps them, out of the way of the new tab that takes the old number.
 #[tokio::test]
