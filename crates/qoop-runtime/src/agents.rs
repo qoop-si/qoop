@@ -1857,36 +1857,6 @@ impl AgentRegistry {
             .is_some_and(|at| now_unix.saturating_sub(*at) < timeout_secs)
     }
 
-    /// Set a terminal's foreground identity directly, for reaper harness
-    /// tests that cannot spawn a real process group. Test only.
-    #[cfg(test)]
-    pub fn test_set_foreground(&self, stream: u32, program: Option<&str>, boundary: bool) {
-        let mut terminals = self.terminals.lock().unwrap();
-        let Some(agent) = terminals.get_mut(&stream) else {
-            return;
-        };
-        let generation = agent.belief.generation;
-        agent.identity = if boundary {
-            AgentIdentity::Unavailable {
-                boundary: Boundary::Namespace {
-                    wrapper: "docker".into(),
-                },
-                generation,
-            }
-        } else {
-            match program {
-                // Test harness only: a bare name stands in for a process whose argv the
-                // harness cannot give.
-                Some(name) => AgentIdentity::Known {
-                    program: name.into(),
-                    generation,
-                    agent: qoop_domain::program::identify(name, &[]).agent,
-                },
-                None => AgentIdentity::None,
-            }
-        };
-    }
-
     pub fn forget(&self, stream: u32) {
         self.remove_live(stream);
         self.closed.lock().unwrap().remove(&stream);
