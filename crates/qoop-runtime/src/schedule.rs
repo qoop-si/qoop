@@ -623,6 +623,9 @@ pub fn when_words(row: &ScheduleRow, zone: Zone) -> String {
             .filter(|_| s.bytes().all(|b| b.is_ascii_digit()))
     };
     let step = |s: &str| s.strip_prefix("*/").and_then(number);
+    // A step starts again at every full hour or day, so one that does not fit into it evenly
+    // (`*/45`) is no interval.
+    let divides = |n: u32, whole: u32| whole.checked_rem(n) == Some(0);
     if let (Some(minute), Some(hour), "*", "*") = (number(minute), number(hour), day, month) {
         let clock = format!("{hour:02}:{minute:02}");
         match weekday {
@@ -637,12 +640,12 @@ pub fn when_words(row: &ScheduleRow, zone: Zone) -> String {
     }
     if (day, month, weekday) == ("*", "*", "*") {
         if minute == "0"
-            && let Some(n) = step(hour)
+            && let Some(n) = step(hour).filter(|n| divides(*n, 24))
         {
             return format!("every {n}h");
         }
         if hour == "*"
-            && let Some(n) = step(minute)
+            && let Some(n) = step(minute).filter(|n| divides(*n, 60))
         {
             return format!("every {n}m");
         }
@@ -1167,6 +1170,14 @@ mod tests {
         assert_eq!(words("0 */2 * * *"), "every 2h");
         assert_eq!(words("*/15 * * * *"), "every 15m");
         assert_eq!(words("5 */2 * * *"), "5 */2 * * *");
+        for uneven in [
+            "*/45 * * * *",
+            "*/90 * * * *",
+            "0 */5 * * *",
+            "0 */48 * * *",
+        ] {
+            assert_eq!(words(uneven), uneven);
+        }
         assert_eq!(words("0 9 1 * *"), "0 9 1 * *");
         let one = once(utc(2026, 10, 24, 14, 0), 0);
         assert_eq!(when_words(&one, zone), "once oct 24 17:00");

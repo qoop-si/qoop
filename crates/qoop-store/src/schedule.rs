@@ -185,7 +185,8 @@ fn complete_in(tx: &Connection, id: i64, at: i64) -> rusqlite::Result<bool> {
 /// What a Run now came to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RunNow {
-    Started(i64),
+    /// The run, and the slot it reports under.
+    Started(i64, i64),
     /// A run of the schedule is still open: no second one.
     Open,
     NoSchedule,
@@ -662,7 +663,7 @@ impl Store {
     pub fn run_now(
         &self,
         id: i64,
-        slot: i64,
+        mut slot: i64,
         now: i64,
         closed: &[i64],
     ) -> Result<RunNow, StoreError> {
@@ -690,14 +691,16 @@ impl Store {
             params![id],
         )? > 0
         {
-            tx.execute(
-                "UPDATE schedule SET last_slot = MAX(COALESCE(last_slot, ?2), ?2) WHERE id = ?1",
+            slot = tx.query_row(
+                "UPDATE schedule SET last_slot = MAX(COALESCE(last_slot, ?2), ?2) WHERE id = ?1 \
+                 RETURNING last_slot",
                 params![id, now],
+                |r| r.get(0),
             )?;
         }
         let run = insert_run(&tx, id, slot, now, "claimed", None)?;
         tx.commit()?;
-        Ok(RunNow::Started(run))
+        Ok(RunNow::Started(run, slot))
     }
 
     /// The open runs of schedule `id` and the tabs they opened: what the daemon checks for
@@ -1048,10 +1051,13 @@ mod tests {
         assert_eq!(deferred(&s), None, "a resume banks nothing");
 
         s.defer_schedule(id, 3150, "x").unwrap();
-        assert!(matches!(
-            s.run_now(id, 3100, 3160, &[]).unwrap(),
-            RunNow::Started(_)
-        ));
+        assert!(
+            matches!(
+                s.run_now(id, 3100, 3160, &[]).unwrap(),
+                RunNow::Started(_, 3160)
+            ),
+            "the run is told the slot the schedule holds now"
+        );
         assert_eq!(deferred(&s), None, "the owner ran it himself");
         assert_eq!(
             s.schedule(id).unwrap().unwrap().last_slot,
@@ -1404,7 +1410,7 @@ mod tests {
         assert_eq!(s.open_run_tabs(id).unwrap(), [7]);
         // Its tab closed: it ended, and Run now starts one.
         let started = s.run_now(id, 600, 603, &[7]).unwrap();
-        assert!(matches!(started, RunNow::Started(_)), "{started:?}");
+        assert!(matches!(started, RunNow::Started(..)), "{started:?}");
         assert_eq!(
             s.run_now(id, 600, 604, &[]).unwrap(),
             RunNow::Open,
@@ -1414,7 +1420,7 @@ mod tests {
         let later = 604 + NO_TAB_FOR + 1;
         assert!(matches!(
             s.run_now(id, 600, later, &[]).unwrap(),
-            RunNow::Started(_)
+            RunNow::Started(..)
         ));
         assert_eq!(s.run_now(77, 0, later, &[]).unwrap(), RunNow::NoSchedule);
     }
@@ -1444,7 +1450,7 @@ mod tests {
         let id = s.add_schedule(&made("b")).unwrap();
         assert!(matches!(
             s.run_now(id, 0, 1_000, &[]).unwrap(),
-            RunNow::Started(_)
+            RunNow::Started(..)
         ));
         let held = s.claim_fire(id, None, 1_010, 1_011, &[]).unwrap();
         assert!(matches!(held, Some(Fired::Skipped(_))), "{held:?}");
@@ -1509,7 +1515,7 @@ mod tests {
         let started = asks
             .into_iter()
             .map(|t| t.join().expect("an ask"))
-            .filter(|r| matches!(r, RunNow::Started(_)))
+            .filter(|r| matches!(r, RunNow::Started(..)))
             .count();
         assert_eq!(started, 1);
     }
@@ -1821,7 +1827,7 @@ mod tests {
         // A run with its own row (Run now): its start moves to the prompt too.
         let plain = s.add_schedule(&made("plain")).unwrap();
         let run = match s.run_now(plain, 0, 1000, &[]).unwrap() {
-            RunNow::Started(run) => run,
+            RunNow::Started(run, _) => run,
             other => panic!("{other:?}"),
         };
         s.report_schedule(plain, 0, "started", Some(5), None, Some(run), Some(1010))
