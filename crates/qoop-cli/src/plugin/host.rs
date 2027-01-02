@@ -2455,9 +2455,9 @@ async fn stream_events(
             return;
         }
     };
-    if wanted.iter().any(|w| w.pane.is_some()) {
-        let _ = host.refresh().await;
-    }
+    // Listed before the answer: what opens before the host's first listing is part of it, and
+    // a subscriber told that it has begun would never hear of it.
+    let _ = host.refresh().await;
     let first = match first_lines(host, &wanted) {
         Ok(first) => first,
         Err(pane) => {
