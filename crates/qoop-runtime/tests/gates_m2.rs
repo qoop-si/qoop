@@ -515,6 +515,50 @@ async fn a_start_removes_history_that_no_open_terminal_owns() {
     drop(daemon);
 }
 
+/// A start that finds saved histories and an empty store (`qoop.db` lost or moved away)
+/// keeps them, out of the way of the new tab that takes the old number.
+#[tokio::test]
+async fn a_start_with_an_empty_store_keeps_the_saved_histories() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(
+        dir.path(),
+        <std::fs::Permissions as std::os::unix::fs::PermissionsExt>::from_mode(0o700),
+    )
+    .expect("chmod");
+    let history = dir.path().join("history");
+    for name in ["1", "7"] {
+        std::fs::create_dir_all(history.join(name)).expect("mkdir");
+        std::fs::write(history.join(name).join("000000000000.seg"), name).expect("write");
+    }
+
+    let daemon = {
+        let _binding = qoop_testkit::BINDING.lock().await;
+        qoop_runtime::Daemon::bind(dir.path(), std::path::Path::new("/bin/sh"))
+            .await
+            .expect("bind")
+    };
+    let aside = std::fs::read_dir(dir.path())
+        .expect("read")
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("history.aside-")
+        })
+        .expect("the saved histories were not kept")
+        .path();
+    for name in ["1", "7"] {
+        let kept = std::fs::read(aside.join(name).join("000000000000.seg")).expect("kept");
+        assert_eq!(kept, name.as_bytes());
+        let opened = std::fs::read(history.join(name).join("000000000000.seg"));
+        assert!(
+            !opened.is_ok_and(|rows| rows == name.as_bytes()),
+            "a new tab would open the old tab's history"
+        );
+    }
+    drop(daemon);
+}
+
 /// G2.7b: a burst larger than the spill ring still reaches the disk whole.
 ///
 /// G2.7 prints fewer rows than the ring holds, so it cannot see the ring overflow. A burst

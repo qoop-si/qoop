@@ -1183,6 +1183,57 @@ fn a_stream_of_lines_through_the_move_loses_none_and_repeats_none() {
     assert!(repeated.is_empty(), "lines repeated: {repeated:?}\n{log}");
 }
 
+/// `qoop.db` deleted under a running daemon: the daemon that takes over finds no terminal in
+/// its new store. A carried tab keeps the history it is writing, and a history nobody owns is
+/// moved aside, not removed.
+#[test]
+fn a_move_onto_a_lost_store_keeps_every_history() {
+    let d = Daemon::start();
+    d.send(1, "seq 1 80 | sed 's/^/BEFORE-/'");
+    d.wait_for_screen(1, "BEFORE-80");
+    // The history writer puts what scrolled up on disk within half a second.
+    std::thread::sleep(Duration::from_secs(1));
+    // The state is kept beside the socket.
+    let socket = qoop_testkit::socket_in(d.dir.path());
+    let state = socket.parent().expect("a directory");
+    let history = state.join("history");
+    std::fs::create_dir(history.join("77")).expect("mkdir");
+    std::fs::write(history.join("77/000000000000.seg"), "old").expect("write");
+    assert!(state.join("qoop.db").exists());
+    for file in ["qoop.db", "qoop.db-wal", "qoop.db-shm"] {
+        let _ = std::fs::remove_file(state.join(file));
+    }
+
+    let _ = d.arm(NEXT);
+    wait_for_starts(&d, 2, Duration::from_secs(20));
+    assert_eq!(d.starts(), 2, "the daemon never moved: {}", d.log_text());
+    d.send(1, "seq 1 80 | sed 's/^/AFTER-/'");
+    d.wait_for_screen(1, "AFTER-80");
+    std::thread::sleep(Duration::from_secs(1));
+
+    let back = history_of(&d, 1);
+    for row in ["BEFORE-5", "AFTER-5"] {
+        assert!(
+            back.iter().any(|r| r.trim() == row),
+            "{row} is not in the history: {}",
+            d.log_text()
+        );
+    }
+    let aside = std::fs::read_dir(state)
+        .expect("read")
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("history.aside-")
+        })
+        .expect("the history nobody owns was not kept")
+        .path();
+    let kept = std::fs::read_to_string(aside.join("77/000000000000.seg")).expect("kept");
+    assert_eq!(kept, "old");
+    assert!(!aside.join("1").exists(), "the open tab's history moved");
+}
+
 /// A shell that ends while the daemon moves is a tab closed, as it is when nobody moves: it
 /// does not come back as a new shell in its place.
 #[test]

@@ -114,6 +114,13 @@ and sweeping this one's history; it waits two seconds for a daemon of the same r
 directory to finish exiting, then refuses before binding, and says why in `qoopd.failed`,
 which the client that started it prints.
 
+A start removes the history of every terminal the store does not list as open. A store that
+holds no terminal at all, open or closed, cannot say whose histories those are: most likely
+`qoop.db` was lost or moved away. That start removes none of them. It moves them to
+`history.aside-<unix time>`, so a new tab 1 does not open the old one's, and says so in the
+log; only `qoop uninstall` removes that folder. Not covered: an older copy of `qoop.db` put
+back by hand knows some terminals, so histories of tabs opened after that copy are removed.
+
 With `QOOP_RUNTIME_DIR` set, the state stays beside the socket, as before: every test
 isolates its daemon through that variable, and a test must never write into a person's
 home. So does a daemon with no home to resolve a data directory from. The cost: a person
