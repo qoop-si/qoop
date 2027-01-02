@@ -1497,7 +1497,7 @@ impl Daemon {
         // In a verified private directory: the runtime one, or `paths::state_dir`, which
         // is checked the same way.
         let store = crate::store::StoreHandle::new(
-            qoop_store::Store::open(&crate::legacy::db_path(state)).map_err(io::Error::other)?,
+            open_store(&crate::legacy::db_path(state)).map_err(io::Error::other)?,
         );
         let workspace = match store.open_workspace().await {
             Ok(id) => id,
@@ -2133,7 +2133,15 @@ impl Daemon {
                     },
                 )
                 .await;
-                if let Err(e) = result {
+                // A window that closes, or a connection that drops, ends in one of these.
+                if let Err(e) = result
+                    && !matches!(
+                        e.kind(),
+                        io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::UnexpectedEof
+                    )
+                {
                     crate::say!("qoopd: client ended: {e}");
                 }
                 // Whom it watched has one person fewer there: every index looks again.
@@ -12174,6 +12182,23 @@ fn run_exec(command: &mut std::process::Command) -> io::Error {
     // SAFETY: signal with SIG_IGN is always a valid disposition for SIGPIPE.
     unsafe { libc::signal(libc::SIGPIPE, libc::SIG_IGN) };
     e
+}
+
+/// Open the daemon's store. A failure names the file, and for a damaged one the next step:
+/// it is never moved or replaced here, since it may be the only record of the person's tabs.
+fn open_store(path: &Path) -> Result<qoop_store::Store, String> {
+    qoop_store::Store::open(path).map_err(|e| {
+        let file = path.display();
+        if e.is_damaged() {
+            format!(
+                "{file} is damaged ({e}). Put a good copy back, or move it away together with \
+                 its -wal and -shm files: qoop then starts without the old tabs and keeps \
+                 their saved histories"
+            )
+        } else {
+            format!("cannot open {file}: {e}")
+        }
+    })
 }
 
 /// Clear `dir` of every terminal's history directory whose id is not in `open`: removed up

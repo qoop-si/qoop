@@ -117,7 +117,8 @@ A start removes the history of every terminal the store does not list as open. A
 numbered above every terminal the store ever held is the exception, since the store cannot
 judge it: most likely `qoop.db` was lost, or an older copy was put back by hand. The start moves those to
 `history.aside-<unix time>`, so a new tab with that number does not open the old one's, and
-says so in the log; only `qoop uninstall` removes that folder.
+says so in the log; only `qoop uninstall` removes that folder. A damaged `qoop.db` stops the
+start with the file's name and what to do: it is never moved or replaced by itself.
 
 With `QOOP_RUNTIME_DIR` set, the state stays beside the socket, as before: every test
 isolates its daemon through that variable, and a test must never write into a person's

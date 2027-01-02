@@ -69,6 +69,16 @@ pub enum StoreError {
     Outcome(#[from] serde_json::Error),
 }
 
+impl StoreError {
+    /// Whether the file itself is at fault: not a database, or one with broken pages.
+    pub fn is_damaged(&self) -> bool {
+        matches!(self, Self::Sqlite(e) if matches!(
+            e.sqlite_error_code(),
+            Some(rusqlite::ErrorCode::NotADatabase | rusqlite::ErrorCode::DatabaseCorrupt)
+        ))
+    }
+}
+
 /// The ledger's answer to a create that made terminal `id`, as it is stored.
 fn created_answer(id: i64) -> Result<String, serde_json::Error> {
     serde_json::to_string(&(true, serde_json::json!({ "terminal": id })))
