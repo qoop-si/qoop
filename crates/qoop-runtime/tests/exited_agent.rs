@@ -132,11 +132,19 @@ fn is_claude(d: &TestDaemon, tab: u32) -> bool {
     })
 }
 
+/// Whether the tab's row in the store names the agent.
+async fn is_written(d: &TestDaemon, tab: u32) -> bool {
+    let rows = d.store().open_terminals(d.workspace()).await.expect("rows");
+    rows.iter()
+        .any(|r| r.id == i64::from(tab) && r.agent.as_deref() == Some("claude"))
+}
+
 /// Starts the stand in, typed as a person would (`person`), or sent the way a restore types a
 /// resume line, which the daemon does not count as typing (every wire client's input does).
-/// Answers its pid, once the daemon has read both the agent and the start of its command: the
-/// two come by different ways, and a kill between them is one of a command with no agent in
-/// it. `assign` is shell assignments before the command (its environment) and
+/// Answers its pid, once the daemon has read both the agent and the start of its command, and
+/// has written the agent down: these come by different ways, a kill between the first two is
+/// one of a command with no agent in it, and one before the last of an agent never recorded.
+/// `assign` is shell assignments before the command (its environment) and
 /// `flags` the flags after it, which is how a launch gets what a resume has to repeat.
 async fn start_agent(
     d: &TestDaemon,
@@ -180,6 +188,10 @@ async fn start_agent(
     }
     assert!(is_claude(d, tab), "the stand in was never read as claude");
     assert!(in_command(), "the start of its command was never read");
+    while Instant::now() < deadline && !is_written(d, tab).await {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(is_written(d, tab).await, "its tab's row never named it");
     let pid = std::fs::read_to_string(&pid_file)
         .expect("pid")
         .parse()
