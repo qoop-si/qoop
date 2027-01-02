@@ -1058,70 +1058,64 @@ pub struct ProcRow {
 /// One pass, read when a person asks for a sleep and not on any timer. What it is for is
 /// the one thing tty membership cannot see: a descendant that left the terminal with
 /// `setsid`, which teardown would never reach.
-#[cfg(target_os = "macos")]
 pub fn process_table() -> Vec<ProcRow> {
+    scan_all_pids().into_iter().filter_map(proc_row).collect()
+}
+
+/// One process with its parent, group and terminal; `None` once it is gone or when this user
+/// cannot read it.
+#[cfg(target_os = "macos")]
+pub fn proc_row(pid: i32) -> Option<ProcRow> {
     let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
-    let mut out = Vec::new();
-    for pid in scan_all_pids() {
-        // SAFETY: zeroed proc_bsdinfo is a valid out-param of the size we pass.
-        let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
-        // SAFETY: info is a live, correctly sized buffer for PROC_PIDTBSDINFO.
-        let rc = unsafe {
-            libc::proc_pidinfo(
-                pid,
-                libc::PROC_PIDTBSDINFO,
-                0,
-                &mut info as *mut _ as *mut libc::c_void,
-                size,
-            )
-        };
-        if rc != size {
-            continue;
-        }
-        let dev = info.e_tdev as u64;
-        // SAFETY: the kernel NUL-terminates pbi_name within its fixed buffer.
-        let name = unsafe { std::ffi::CStr::from_ptr(info.pbi_name.as_ptr()) }
-            .to_string_lossy()
-            .into_owned();
-        out.push(ProcRow {
+    // SAFETY: zeroed proc_bsdinfo is a valid out-param of the size we pass.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    // SAFETY: info is a live, correctly sized buffer for PROC_PIDTBSDINFO.
+    let rc = unsafe {
+        libc::proc_pidinfo(
             pid,
-            ppid: info.pbi_ppid as i32,
-            pgid: info.pbi_pgid as i32,
-            tty: (dev != u32::MAX as u64).then_some(dev),
-            name,
-        });
+            libc::PROC_PIDTBSDINFO,
+            0,
+            &mut info as *mut _ as *mut libc::c_void,
+            size,
+        )
+    };
+    if rc != size {
+        return None;
     }
-    out
+    let dev = info.e_tdev as u64;
+    // SAFETY: the kernel NUL-terminates pbi_name within its fixed buffer.
+    let name = unsafe { std::ffi::CStr::from_ptr(info.pbi_name.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
+    Some(ProcRow {
+        pid,
+        ppid: info.pbi_ppid as i32,
+        pgid: info.pbi_pgid as i32,
+        tty: (dev != u32::MAX as u64).then_some(dev),
+        name,
+    })
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn process_table() -> Vec<ProcRow> {
-    let mut out = Vec::new();
-    for pid in scan_all_pids() {
-        let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-            continue;
-        };
-        let (Some(open), Some(close)) = (stat.find('('), stat.rfind(')')) else {
-            continue;
-        };
-        let name = stat[open + 1..close].to_string();
-        let f: Vec<&str> = stat[close + 1..].split_whitespace().collect();
-        if f.len() < 5 {
-            continue;
-        }
-        let tty_nr: i64 = f[4].parse().unwrap_or(0);
-        out.push(ProcRow {
-            pid,
-            ppid: f[1].parse().unwrap_or(0),
-            pgid: f[2].parse().unwrap_or(0),
-            tty: (tty_nr > 0).then(|| {
-                let (major, minor) = decode_linux_dev(tty_nr as u64);
-                (major << 32) | minor
-            }),
-            name,
-        });
+pub fn proc_row(pid: i32) -> Option<ProcRow> {
+    let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let (open, close) = (stat.find('(')?, stat.rfind(')')?);
+    let name = stat[open + 1..close].to_string();
+    let f: Vec<&str> = stat[close + 1..].split_whitespace().collect();
+    if f.len() < 5 {
+        return None;
     }
-    out
+    let tty_nr: i64 = f[4].parse().unwrap_or(0);
+    Some(ProcRow {
+        pid,
+        ppid: f[1].parse().unwrap_or(0),
+        pgid: f[2].parse().unwrap_or(0),
+        tty: (tty_nr > 0).then(|| {
+            let (major, minor) = decode_linux_dev(tty_nr as u64);
+            (major << 32) | minor
+        }),
+        name,
+    })
 }
 
 /// Every process in the sessions of `leaders` (a shell's pid and the key of its terminal, as

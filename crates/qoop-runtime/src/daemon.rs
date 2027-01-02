@@ -667,6 +667,16 @@ impl ConnectionRegistry {
             .and_then(|c| c.kind.get().copied())
     }
 
+    /// The process on the other end of a connection, when the system says.
+    fn pid_of(&self, client: &ClientId) -> Option<u32> {
+        self.inner
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|c| &c.client == client)
+            .and_then(|c| c.pid)
+    }
+
     /// A connection with a kind started (`on`) or stopped watching a terminal: whether that
     /// changed who is there. A program's connection never counts.
     fn watch(&self, client: &ClientId, terminal: u32, on: bool) -> bool {
@@ -6223,7 +6233,13 @@ async fn handle_control(
             // look held back for that would leave the report on the shell's generation. Free
             // once the leader reads as an agent.
             agents.refresh_foreground(terminal, crate::agents::now_unix());
-            if let Some(refusal) = foreign(agents, terminal, from.as_deref(), &id) {
+            if let Some(refusal) = foreign(
+                agents,
+                terminal,
+                from.as_deref(),
+                connections.pid_of(client),
+                &id,
+            ) {
                 return refusal;
             }
             // An arrival, like output: admitted, applied, and announced when it
@@ -6525,7 +6541,13 @@ async fn handle_control(
             // look held back for that would leave the report on the shell's generation. Free
             // once the leader reads as an agent.
             agents.refresh_foreground(terminal, crate::agents::now_unix());
-            if let Some(refusal) = foreign(agents, terminal, from.as_deref(), &id) {
+            if let Some(refusal) = foreign(
+                agents,
+                terminal,
+                from.as_deref(),
+                connections.pid_of(client),
+                &id,
+            ) {
                 return refusal;
             }
             // Session identity without a state claim: admitted like any other
@@ -6588,7 +6610,13 @@ async fn handle_control(
             // look held back for that would leave the report on the shell's generation. Free
             // once the leader reads as an agent.
             agents.refresh_foreground(terminal, crate::agents::now_unix());
-            if let Some(refusal) = foreign(agents, terminal, from.as_deref(), &id) {
+            if let Some(refusal) = foreign(
+                agents,
+                terminal,
+                from.as_deref(),
+                connections.pid_of(client),
+                &id,
+            ) {
                 return refusal;
             }
             // Admitted like a session report, then counted; the belief is untouched, so
@@ -9152,24 +9180,65 @@ fn screen_verdict(reading: qoop_detect::Reading, known: bool) -> Option<qoop_det
 }
 
 /// The refusal for a hook report from another agent than the terminal's own, if it is one. An
-/// agent the terminal's agent starts (Claude running `codex exec` as a reviewer) inherits the
-/// terminal and its token: its hooks would set the terminal's conversation, state and activity to
-/// its own, and Chat would read a session the terminal's agent never had. A report that names no
-/// agent (an older hook) and a terminal whose agent is not known yet are admitted.
+/// agent the terminal's agent starts (Claude running `codex exec` as a reviewer, or a script that
+/// runs `claude -p`) inherits the terminal and its token: its hooks would set the terminal's
+/// conversation, state and activity to its own, and Chat would read a session the terminal's
+/// agent never had. The name tells the first apart, the reporting process (`reporter`) the
+/// second. A report that names no agent (an older hook) and a terminal whose agent is not known
+/// yet are admitted.
 fn foreign(
     agents: &Arc<crate::agents::AgentRegistry>,
     terminal: u32,
     from: Option<&str>,
+    reporter: Option<u32>,
     id: &str,
 ) -> Option<ControlResponse> {
     let from = from?;
-    let own = agent_program(agents, terminal)?;
-    (from != own).then(|| ControlResponse::Failed {
+    let agent = agents.agent(terminal)?;
+    let leader = agent.leader;
+    let own = running_agent(agent.identity)?;
+    let reason = if from != own {
+        format!("a report from {from}, which is not the agent of terminal {terminal} ({own})")
+    } else if reporter
+        .zip(leader)
+        .is_some_and(|(pid, leader)| started_by_a_command(pid as i32, leader.0))
+    {
+        format!("a report from another {from} than the one terminal {terminal} runs")
+    } else {
+        return None;
+    };
+    Some(ControlResponse::Failed {
         id: id.to_string(),
-        reason: format!(
-            "a report from {from}, which is not the agent of terminal {terminal} ({own})"
-        ),
+        reason,
     })
+}
+
+/// Whether the agent that `reporter` (a hook's process) belongs to was started by a command, and
+/// is not the one in the foreground group `leader`. Read up the parents: the terminal's own agent
+/// and its wrappers are in that group, a command an agent runs is in a group of its own. An agent
+/// whose parent is an agent is a part of it, so only one that something else started counts.
+fn started_by_a_command(reporter: i32, leader: i32) -> bool {
+    let mut pid = reporter;
+    let mut below_is_agent = false;
+    // Bounded, since a pid used again while this reads could close the chain into a ring.
+    for _ in 0..64 {
+        let Some(row) = qoop_pty::sys::proc_row(pid).filter(|_| pid > 1) else {
+            return below_is_agent;
+        };
+        if row.pgid == leader {
+            return false;
+        }
+        let of = qoop_pty::Pid(pid);
+        let is_agent = qoop_pty::sys::program_of(of).is_some_and(|path| {
+            qoop_domain::program::identify(&path, &qoop_pty::sys::argv_of(of)).agent
+        });
+        if below_is_agent && !is_agent {
+            return true;
+        }
+        below_is_agent = is_agent;
+        pid = row.ppid;
+    }
+    false
 }
 
 /// The agent in a terminal, if what is in it is an agent at all.
