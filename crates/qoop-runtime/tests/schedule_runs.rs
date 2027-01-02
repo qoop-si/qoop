@@ -520,6 +520,22 @@ async fn complete_keeps_the_runs_and_a_complete_schedule_does_not_resume() {
     );
     assert_eq!(runs(&mut c, schedule).await.len(), 1);
     refused(&mut c, "2", ScheduleOp::Resume { schedule }).await;
+    // A new time would never come: refused too, not called changed.
+    let change = ScheduleOp::Change {
+        schedule,
+        name: None,
+        cron: Some("30 10 * * *".into()),
+        at: None,
+        watch: None,
+        agent: None,
+        cwd: None,
+        space: None,
+        prompt: None,
+        to: None,
+        every: None,
+        quiet: None,
+    };
+    refused(&mut c, "3", change).await;
     assert_eq!(listed(&mut c, schedule).await, done);
 }
 

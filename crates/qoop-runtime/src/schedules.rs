@@ -584,6 +584,9 @@ pub(crate) async fn write(
             // A timing given is the whole timing; none keeps the one it has, and an unchanged
             // moment is checked against when it was made, since it may have passed by now.
             let timing = cron.is_some() || at.is_some() || watch.is_some();
+            if timing && row.done_at.is_some() {
+                return failed(id, "it is complete, and a complete schedule stays off");
+            }
             let (cron, at, watch, checked) = if timing {
                 (cron, at, watch, now())
             } else {
@@ -695,8 +698,10 @@ pub(crate) async fn write(
                     let asked = store
                         .run(move |s| s.run_now(schedule, slot, at, &closed))
                         .await;
-                    let run = match asked {
-                        Ok(qoop_store::schedule::RunNow::Started(run)) => run,
+                    // A slot put off is covered by this run, which moves the slot: the run
+                    // reports under the one the row holds now.
+                    let (run, slot) = match asked {
+                        Ok(qoop_store::schedule::RunNow::Started(run, slot)) => (run, slot),
                         Ok(qoop_store::schedule::RunNow::Open) => return failed(id, STILL_RUNNING),
                         Ok(qoop_store::schedule::RunNow::NoSchedule) => {
                             return failed(id, format!("no schedule {schedule}"));
