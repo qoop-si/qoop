@@ -79,6 +79,11 @@ impl WriteQueue {
         self.replies.is_empty() && self.input.is_empty()
     }
 
+    /// Whether `len` more bytes of user input would all be accepted.
+    pub fn fits(&self, len: usize) -> bool {
+        self.queued - self.reply_bytes + len <= self.cap - self.reserved_for_replies
+    }
+
     /// Close the write gate. Anything already accepted still drains, which is what lets a
     /// terminal finish delivering the bytes it promised before it tears down.
     pub fn close(&mut self) {

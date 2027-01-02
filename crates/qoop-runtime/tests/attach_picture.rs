@@ -104,3 +104,45 @@ async fn a_paste_wears_the_markers_only_when_the_program_asked() {
         "markers on a program that never asked: {last}"
     );
 }
+
+/// A program that does not read for a while gets each paste whole or not at all: one cut off
+/// by the full queue would lose its end mark, and every later key would count as pasted.
+#[tokio::test]
+async fn a_paste_the_queue_cannot_hold_is_not_cut_off() {
+    let d = TestDaemon::start().await;
+    let mut c = d.attach("phone").await;
+    let (go, got) = (d.dir().join("go"), d.dir().join("got"));
+    c.input(
+        format!(
+            "stty raw -echo; printf '\\033[?2004h'; echo ON_$((6*7)); \
+             until [ -e '{}' ]; do sleep 0.05; done; cat > '{}'\n",
+            go.display(),
+            got.display()
+        )
+        .as_bytes(),
+    )
+    .await;
+    assert!(c.wait_for_text("ON_42", PATIENCE).await);
+    // More than the queue's megabyte.
+    for _ in 0..12 {
+        let bytes = [b"x".repeat(99).as_slice(), b"\n"].concat().repeat(1000);
+        c.send(&ClientWire::Paste { bytes }).await;
+    }
+    std::fs::write(&go, "").expect("go");
+    let deadline = std::time::Instant::now() + PATIENCE;
+    let text = loop {
+        c.input(b"KEY").await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let text = std::fs::read_to_string(&got).unwrap_or_default();
+        if text.ends_with("KEY") {
+            break text;
+        }
+        assert!(std::time::Instant::now() < deadline, "the key never came");
+    };
+    let (begun, ended) = (
+        text.matches("\x1b[200~").count(),
+        text.matches("\x1b[201~").count(),
+    );
+    assert!((1..12).contains(&begun), "{begun} pastes arrived");
+    assert_eq!(begun, ended, "a paste arrived without its end");
+}
