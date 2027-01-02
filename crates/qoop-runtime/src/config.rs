@@ -19,7 +19,7 @@
 //! terminal, a notch, an ssh relay, and a setting that came from whichever environment
 //! started it would change with who happened to start it.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// What the daemon reads from the file, every default filled in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -369,6 +369,25 @@ fn edit_doc(
     edited
 }
 
+/// The file a configuration path names, following symlinks even when the last one
+/// dangles, so the link survives a write and its target is what is created or changed.
+pub fn link_target(config: &Path) -> PathBuf {
+    let mut path = config.to_path_buf();
+    // Bounded, so a symlink loop is a write to the last link rather than a hang.
+    for _ in 0..40 {
+        match std::fs::read_link(&path) {
+            Ok(next) if next.is_absolute() => path = next,
+            Ok(next) => {
+                path = path
+                    .parent()
+                    .map_or_else(|| next.clone(), |parent| parent.join(&next))
+            }
+            Err(_) => break,
+        }
+    }
+    path
+}
+
 fn edit_locked(
     path: &Path,
     change: impl FnOnce(&mut toml_edit::DocumentMut) -> Result<(), String>,
@@ -380,12 +399,12 @@ fn edit_locked(
     };
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|_| not_toml(path))?;
     change(&mut doc)?;
-    if let Some(parent) = path.parent() {
+    // Through a link to where the file really is, or will be (a dotfiles checkout stays
+    // linked), with its permissions.
+    let target = link_target(path);
+    if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    // Through a link to where the file really is (a dotfiles checkout stays linked), with
-    // its permissions.
-    let target = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let staged = target.with_extension(format!(
         "toml.{}.{}.new",
         std::process::id(),
@@ -763,6 +782,12 @@ mod tests {
         assert_eq!(read_from(&real).idle_minutes, 15);
         let mode = std::fs::metadata(&real).expect("meta").permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+
+        // The file it names is not there yet: made there, and the link stays.
+        std::fs::remove_file(&real).expect("remove");
+        write_sleep(&link, Some(20), None).expect("write");
+        assert!(link.is_symlink());
+        assert_eq!(read_from(&real).idle_minutes, 20);
     }
 
     #[test]

@@ -1013,7 +1013,14 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
             let shown = parent.strip_prefix(&home).unwrap_or(parent).display();
             match std::fs::remove_file(&dropped) {
                 Ok(()) => println!("  {:<10} removed from {shown}", target.agent),
-                Err(_) => println!("  {:<10} was not there", target.agent),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    println!("  {:<10} was not there", target.agent)
+                }
+                // Still loaded by the agent, so the script it runs stays too.
+                Err(e) => {
+                    println!("  {:<10} not removed from {shown}: {e}", target.agent);
+                    continue;
+                }
             }
             if let Some((file, _)) = script {
                 let _ = std::fs::remove_file(dir.join(file));
@@ -1102,7 +1109,7 @@ fn write(config: &Path, value: &serde_json::Value) -> std::io::Result<()> {
     // that is chosen and can never have overwritten the one that should be.
     let text = kept_copy_of(config, value)
         .map_or_else(|| serde_json::to_string_pretty(value).map(|t| t + "\n"), Ok)?;
-    let real = link_target(config);
+    let real = qoop_runtime::config::link_target(config);
     // A file this process cannot write is the person saying no (read-only, or owned by
     // somebody else). The rename below asks only the directory, so it would replace the
     // file anyway; refuse, as a plain write would have, and before any copy is taken, so
@@ -1158,25 +1165,6 @@ fn write(config: &Path, value: &serde_json::Value) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&temp);
     }
     written
-}
-
-/// The file a configuration path names, following symlinks even when the last one
-/// dangles, so the link survives a write and its target is what is created or changed.
-fn link_target(config: &Path) -> PathBuf {
-    let mut path = config.to_path_buf();
-    // Bounded, so a symlink loop is a write to the last link rather than a hang.
-    for _ in 0..40 {
-        match std::fs::read_link(&path) {
-            Ok(next) if next.is_absolute() => path = next,
-            Ok(next) => {
-                path = path
-                    .parent()
-                    .map_or_else(|| next.clone(), |parent| parent.join(&next))
-            }
-            Err(_) => break,
-        }
-    }
-    path
 }
 
 /// What a kept copy is called after the file's stem.
@@ -1531,7 +1519,7 @@ fn remove_under(
         if holds_nothing(&root) && kept_copies(config).is_empty() {
             // The file, not a link to it: a symlinked configuration keeps its link, left
             // dangling again the way the install found it.
-            std::fs::remove_file(link_target(config))?;
+            std::fs::remove_file(qoop_runtime::config::link_target(config))?;
         } else {
             write(config, &root)?;
         }
