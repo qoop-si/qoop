@@ -39,9 +39,6 @@ pub enum ProcEvent {
 /// difference between a test that means something on a loaded runner and one that does not.
 pub const PROBE_FAST: Duration = Duration::from_millis(50);
 pub const PROBE_FLOOR: Duration = Duration::from_secs(60);
-/// How many quiet probes before the interval doubles.
-pub const PROBE_PATIENCE: u32 = 4;
-
 /// The next probe interval, given the current one and whether anything changed.
 ///
 /// A pure function so the schedule is testable without waiting for it.
