@@ -6329,7 +6329,8 @@ async fn handle_control(
                             // qass setting it to other work while the question waits, nor a
                             // prompt with no input in this tab since the wait (a scheduled wake).
                             // It also moved past what was asked before his input, his answer in
-                            // its tab or new work: a card still open about it is stale.
+                            // its tab or new work: a card still open about it is stale,
+                            // but never its own question without a word (`prompt_taken`).
                             if !label.as_deref().is_some_and(crate::asks::not_his)
                                 && let Some(at) = agents.input_at(terminal)
                             {
@@ -6345,11 +6346,13 @@ async fn handle_control(
                                 if matches!(back, Ok(Some(_))) {
                                     agents.tasks_changed();
                                 }
+                                let his = label.as_deref().is_some_and(crate::asks::his_own);
                                 let ended = store
                                     .run(move |s| {
                                         s.prompt_taken(
                                             i64::from(terminal),
                                             at,
+                                            his,
                                             crate::agents::now_unix(),
                                         )
                                     })
