@@ -5952,7 +5952,15 @@ async fn handle_control(
                         .get(terminal)
                         .filter(|_| state == "blocked")
                         .and_then(|handle| handle.answer_seal());
+                    // `turn_end_reported` is this process's alone: the focus log outlives an
+                    // agent's exit, and a new one in the tab has asked nothing yet.
+                    let asks_him = (is_agent || behind.is_some())
+                        && state == "idle"
+                        && !put_away
+                        && agent.as_ref().is_some_and(|a| a.turn_end_reported)
+                        && agents.asked_him(terminal);
                     crate::control::AgentRow {
+                        asks_him,
                         news: status == Some(qoop_domain::Status::Done),
                         status: status.map(|s| s.token().to_string()),
                         keep_awake,
@@ -6249,7 +6257,11 @@ async fn handle_control(
                     // to show": no row, still a success.
                     if let Some(kind) = event.filter(|k| crate::control::parse_focus_event(k)) {
                         let at_unix = crate::agents::now_unix();
-                        let before = (agents.activity(terminal), agents.failure(terminal));
+                        let said_of = || {
+                            let asked = agents.asked_him(terminal);
+                            (agents.activity(terminal), agents.failure(terminal), asked)
+                        };
+                        let before = said_of();
                         // A tool, a prompt or the turn's end: no question dialog is up, so no
                         // draft for one stands. Asked of the store each time, so a draft that
                         // outlived a restart ends too.
@@ -6439,7 +6451,7 @@ async fn handle_control(
                         // the push even when the state changed too, since that announce went
                         // out before the label was recorded; a client coalesces the two. A
                         // repeat of the same label is not news and announces nothing.
-                        if (agents.activity(terminal), agents.failure(terminal)) != before {
+                        if said_of() != before {
                             agents.announce(terminal);
                         }
                     }
@@ -8141,8 +8153,10 @@ fn open_terminal_with(
         )),
         incarnation: next_incarnation(),
         watchers: Arc::default(),
-        menu: Arc::default(),
-        menu_turn: Arc::default(),
+        menu: Arc::new(std::sync::Mutex::new(
+            adopt.as_ref().and_then(|a| a.menu.clone()),
+        )),
+        menu_turn: Arc::new(AtomicU64::new(adopt.as_ref().map_or(0, |a| a.menu_turn))),
     };
     terminals.insert(stream, handle.clone());
     if let Some((session, said)) = adopt.as_ref().and_then(|a| a.session.clone()) {
@@ -9968,6 +9982,8 @@ fn adopt_one(into: &Restore, carried: crate::handoff::Carried) -> Result<(), Ref
         session_said,
         command,
         typed_ago_secs,
+        menu,
+        menu_turn,
         ..
     } = carried;
     // Close-on-exec again, so no shell this daemon starts holds another tab's master.
@@ -10002,6 +10018,8 @@ fn adopt_one(into: &Restore, carried: crate::handoff::Carried) -> Result<(), Ref
             },
             agent,
             session: session.map(|session| (session, session_said)),
+            menu,
+            menu_turn,
         }),
     )
     .map_err(|e| ours(e.to_string()))?;
@@ -11929,6 +11947,8 @@ async fn hand_over(into: &Restore, exe: &Path, streams: &[u32]) -> Result<Handed
             exited: into.agents.exited_of(stream),
             command: into.agents.export_command(stream),
             typed_ago_secs: into.agents.typed_ago(stream, crate::agents::now_unix()),
+            menu: handle.menu.lock().unwrap().clone(),
+            menu_turn: handle.menu_turn.load(Ordering::Relaxed),
         });
         kept.push(master);
     }
@@ -12961,6 +12981,9 @@ pub struct Adopted {
     pub agent: Option<crate::agents::AgentCarry>,
     /// The conversation id its agent said, and who vouches for it.
     pub session: Option<(String, Option<Said>)>,
+    /// The menu on its screen and that menu's turn, as the daemon before read them.
+    pub menu: Option<crate::control::AgentMenu>,
+    pub menu_turn: u64,
 }
 
 /// What a terminal's task starts from besides the descriptor: nothing for a new one.
@@ -16122,6 +16145,8 @@ mod adoption_tests {
             exited: None,
             command: None,
             typed_ago_secs: None,
+            menu: None,
+            menu_turn: 0,
         }
     }
 
@@ -16154,6 +16179,38 @@ mod adoption_tests {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+
+    /// A menu up at an update keeps its seal: another one would ring the phone again.
+    #[tokio::test]
+    async fn a_menu_keeps_its_seal_across_a_handover() {
+        let p = pair();
+        let dir = tempfile::tempdir().unwrap();
+        let into = super::Restore {
+            terminals: Default::default(),
+            books: super::flush_tests::books(),
+            shell: "/bin/sh".into(),
+            warnings: Default::default(),
+            history_dir: Some(dir.path().into()),
+            scanner: Default::default(),
+            agents: std::sync::Arc::new(crate::agents::AgentRegistry::new().expect("registry")),
+        };
+        let menu: crate::control::AgentMenu =
+            serde_json::from_value(serde_json::json!({ "options": [], "seal": 5 })).expect("menu");
+        let mut c = carried(
+            std::os::fd::IntoRawFd::into_raw_fd(p.pty.master.try_clone().expect("dup")),
+            p.tty_dev,
+            p.child.id() as i32,
+            p.start,
+        );
+        c.menu = Some(menu.clone());
+        c.menu_turn = 3;
+        assert!(super::adopt_one(&into, c).is_ok());
+        let handle = into.terminals.get(1).expect("taken over");
+        assert_eq!(handle.answer_seal(), Some(crate::menu::turn_seal(5, 3)));
+        // Read again off the screen, it is still that turn.
+        handle.set_menu(Some(menu));
+        assert_eq!(handle.answer_seal(), Some(crate::menu::turn_seal(5, 3)));
     }
 
     #[test]
@@ -16239,7 +16296,7 @@ mod flush_tests {
     use super::{Bookkeeping, watch};
     use std::time::Duration;
 
-    fn books() -> Bookkeeping {
+    pub(super) fn books() -> Bookkeeping {
         Bookkeeping::new(
             crate::store::StoreHandle::new(qoop_store::Store::in_memory().expect("store")),
             std::sync::Arc::default(),

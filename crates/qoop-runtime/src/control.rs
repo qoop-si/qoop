@@ -3110,6 +3110,12 @@ pub struct AgentRow {
     /// false from a daemon that predates it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub parked: bool,
+    /// The agent's ended turn asks the owner something: its newest turn end was read as one that
+    /// waits on him, it is idle, and the wait is not put away. The next prompt, tool or turn end
+    /// ends it. Written only when true, and false from a daemon that predates it: an older client
+    /// ignores the key.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks_him: bool,
     /// How many things the agent has running in the background that its own state does not
     /// show: shells and monitors its footer counts, and subagents. An agent with its turn over
     /// reads `idle` while these run, so a client says so beside it. The state is left alone on
@@ -4098,11 +4104,13 @@ mod tests {
             answered: None,
             with_qass: false,
             qass_missed: false,
+            asks_him: false,
             qass_away: None,
             menu_seal: None,
         };
         let encoded = serde_json::to_string(&live).expect("encode");
         assert!(!encoded.contains("slept_at_unix"), "{encoded}");
+        assert!(!encoded.contains("asks_him"), "{encoded}");
         assert!(
             !encoded.contains("qass_away") && !encoded.contains("menu_seal"),
             "{encoded}"

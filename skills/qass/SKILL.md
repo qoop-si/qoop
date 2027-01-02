@@ -185,6 +185,8 @@ ubox history <n>` before calling it gone. Asked to move you to another computer:
 A call that ends at a minute with exit 142 got no answer: run it again next wake; after a write
 (`prompt`, `send`, `new`, `wake`, `close`), read its `ls` or `context` first: it may have landed.
 The same call cut twice in a row: a `later` card that the remote hangs.
+A remote with its own bridge (`on.sh <m> bridge status` shows one running) alerts the owner’s
+phone by itself when its agent asks: write a card about such an agent `later`, never `now`.
 
 ## Asleep or gone
 
