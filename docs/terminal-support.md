@@ -26,6 +26,11 @@ never raw bytes. Sixel pictures are captured and named but placed only with
 `QOOP_GRAPHICS=sixel` or `all`: no outer sixel support is verified on a
 device yet.
 
+A tab of another computer draws only pictures that carry their own data: iTerm2
+files with `inline=1`, and Kitty pictures sent direct (`t=d` or no `t`). One that
+would make the terminal save a file, or read a file or shared memory of this
+computer, gets the stand-in line instead.
+
 ## Attribute degradation
 
 Pane programs may use styles the outer terminal cannot draw. What happens
