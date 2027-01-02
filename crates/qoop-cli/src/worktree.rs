@@ -1037,6 +1037,26 @@ fn worktree_new(args: &[String]) -> std::io::Result<()> {
         )?
         .lines()
         .any(|name| name == branch);
+    // `origin/feat` is what git calls the remote's `feat`: as a new branch of that name it
+    // would start from HEAD, without the work on the remote.
+    if !local
+        && !remote
+        && let Some((_, short)) = branch.split_once('/')
+        && git_in(
+            &main,
+            &[
+                "show-ref",
+                "--verify",
+                "--quiet",
+                &format!("refs/remotes/{branch}"),
+            ],
+        )
+        .is_ok()
+    {
+        return Err(std::io::Error::other(format!(
+            "{branch} is a branch on a remote: qoop worktree new {short} checks it out"
+        )));
+    }
     if (local || remote) && base.is_some() {
         return Err(std::io::Error::other(format!(
             "branch {branch} exists; --base only applies to a new branch"
@@ -1294,7 +1314,7 @@ fn occupant(pid: i32) -> Option<Occupant> {
 /// index only names which of those are qoop terminals. `--force` is for a dirty tree and
 /// never for a live process: removing the directory under a running agent loses its work
 /// just as surely. A dirty tree is refused without `--force` before git is asked, so the
-/// message names the fix.
+/// message names the fix, and so is one with no branch whose commits nothing else holds.
 fn worktree_rm(args: &[String]) -> std::io::Result<()> {
     let target = args
         .get(3)
@@ -1313,12 +1333,32 @@ fn worktree_rm(args: &[String]) -> std::io::Result<()> {
     }
     let list = worktrees()?;
     let tree = linked(&list, target)?;
+    if tree.branch.is_none() && !force {
+        let only_here = git_in(
+            &tree.path,
+            &[
+                "rev-list",
+                "-1",
+                "HEAD",
+                "--not",
+                "--branches",
+                "--tags",
+                "--remotes",
+            ],
+        )?;
+        if !only_here.trim().is_empty() {
+            return Err(std::io::Error::other(format!(
+                "{} has commits that are on no branch: git -C {0} switch -c <name> keeps them, \
+                 or pass --force to lose them",
+                tree.path.display()
+            )));
+        }
+    }
     remove(&list[0].path, tree, force)?;
-    println!(
-        "removed {}; branch {} kept",
-        tree.path.display(),
-        tree.branch.as_deref().unwrap_or("-")
-    );
+    match &tree.branch {
+        Some(branch) => println!("removed {}; branch {branch} kept", tree.path.display()),
+        None => println!("removed {}; it had no branch", tree.path.display()),
+    }
     Ok(())
 }
 
@@ -1794,6 +1834,37 @@ fn remove_and_delete(
     Ok(())
 }
 
+/// Refuse a worktree `git worktree remove` would refuse: a locked one, or one whose submodules
+/// were checked out. Asked before anything moves, since the remove comes last.
+fn refuse_if_git_keeps(tree: &Worktree) -> std::io::Result<()> {
+    let dir = git_in(&tree.path, &["rev-parse", "--absolute-git-dir"])?;
+    let dir = std::path::Path::new(dir.trim_end_matches('\n'));
+    let path = tree.path.display();
+    if dir.join("locked").exists() {
+        return Err(std::io::Error::other(format!(
+            "{path} is locked: git worktree unlock {path} first"
+        )));
+    }
+    // As git asks it: a `modules` folder, empty or not, or a submodule with a `.git` of its own.
+    let own_git = |line: &str| {
+        line.starts_with("160000 ")
+            && line
+                .split_once('\t')
+                .is_some_and(|(_, name)| tree.path.join(name).join(".git").exists())
+    };
+    if dir.join("modules").is_dir()
+        || git_in(&tree.path, &["ls-files", "-sz"])?
+            .split('\0')
+            .any(own_git)
+    {
+        return Err(std::io::Error::other(format!(
+            "{path} has submodules checked out, and git does not remove such a worktree: \
+             once their work is pushed, git worktree remove --force {path}"
+        )));
+    }
+    Ok(())
+}
+
 /// How `qoop worktree finish` ends a worktree.
 #[derive(Clone, Copy, PartialEq)]
 enum Finish {
@@ -1882,6 +1953,9 @@ fn worktree_finish(args: &[String]) -> std::io::Result<()> {
     )?
     .trim()
     .to_string();
+    if matches!(mode, Finish::Merge | Finish::Clean) {
+        refuse_if_git_keeps(tree)?;
+    }
     match mode {
         Finish::Discard => {
             refuse_if_in_use(tree)?;
