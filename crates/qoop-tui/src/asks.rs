@@ -795,7 +795,11 @@ impl Pane {
             self.stop_typing();
             return Out::Stay;
         }
-        // An arrow, a delete or a paste's brackets are not letters.
+        if let Some(text) = crate::input::pasted(bytes) {
+            self.paste(&String::from_utf8_lossy(text));
+            return Out::Stay;
+        }
+        // An arrow or a delete is not a letter.
         if bytes.len() > 1 && bytes[0] == 0x1b {
             return Out::Stay;
         }
@@ -807,7 +811,8 @@ impl Pane {
         for c in String::from_utf8_lossy(bytes).chars() {
             match c {
                 '\r' | '\n' => {
-                    let text = self.text.trim().to_string();
+                    // The lines of a paste go as one: an answer is one line.
+                    let text = self.text.trim().replace('\n', " ");
                     if !text.is_empty() && !self.orphaned() {
                         self.send_answer(None, Some(text));
                     }
@@ -825,6 +830,22 @@ impl Pane {
             }
         }
         Out::Stay
+    }
+
+    /// A paste into the box keeps its lines: only the enter key sends.
+    fn paste(&mut self, text: &str) {
+        let text = text.replace("\r\n", "\n").replace(['\r', '\u{85}'], "\n");
+        let mut left = text
+            .chars()
+            .map(|c| if c == '\t' { ' ' } else { c })
+            .filter(|c| *c == '\n' || !c.is_control());
+        let room = TEXT_MAX.saturating_sub(self.text.chars().count());
+        self.text.extend(left.by_ref().take(room));
+        if left.next().is_some() {
+            self.say(format!(
+                "an answer holds {TEXT_MAX} characters: the rest was left out"
+            ));
+        }
     }
 
     /// A click on something the view drew.
@@ -2237,11 +2258,16 @@ fn because(card: &AskInfo, key: &str) -> Option<String> {
 const BOX_ROWS: usize = 4;
 
 /// `text` in rows of `cols` cells, broken on any character and every space kept, so what is
-/// typed stands where it was typed and the caret after it.
+/// typed stands where it was typed and the caret after it. A line of a paste starts a row.
 fn box_lines(text: &str, cols: usize) -> Vec<String> {
     let mut rows = vec![String::new()];
     let mut used = 0;
-    for c in text.chars().filter(|c| width::drawn(*c)) {
+    for c in text.chars().filter(|c| *c == '\n' || width::drawn(*c)) {
+        if c == '\n' {
+            rows.push(String::new());
+            used = 0;
+            continue;
+        }
         let w = width::columns(c);
         if w > cols {
             continue;
@@ -4814,6 +4840,45 @@ mod tests {
         assert_eq!(p.typed(), "");
         p.key(b"ok", 1);
         assert_eq!(p.typed(), "ok");
+    }
+
+    /// Three lines pasted into the box stay in it, a row each, until enter sends them as the
+    /// one line an answer is.
+    #[test]
+    fn lines_pasted_into_the_box_stay_in_it_until_enter() {
+        let mut p = pane(1);
+        p.focus = true;
+        p.key(b"r", 1);
+        p.key(b"so: ", 1);
+        p.key(b"\x1b[200~one\rtwo\x1b[31m\r\nthree\x1b[201~", 1);
+        assert_eq!(p.typed(), "so: one\ntwo[31m\nthree");
+        assert!(p.typing() && p.sent.is_empty(), "a line end sent it");
+        let drawn = text(&view(&p, &ctx(&[], &[]), 56, 30));
+        for row in ["so: one ", "two[31m ", "three\u{2588} "] {
+            assert!(
+                drawn.contains(&format!("\u{2502} {row}")),
+                "{row:?} in\n{drawn}"
+            );
+        }
+        p.key(b"\r", 1);
+        let sent: Vec<&str> = p.sent.values().map(|(_, words)| words.as_str()).collect();
+        assert_eq!(sent, ["so: one two[31m three"]);
+
+        // More than an answer holds: what fits, and it says so.
+        let mut p = pane(1);
+        p.focus = true;
+        p.key(b"r", 1);
+        p.key(
+            &[
+                b"\x1b[200~",
+                "\u{e9}".repeat(TEXT_MAX + 1).as_bytes(),
+                b"\x1b[201~",
+            ]
+            .concat(),
+            1,
+        );
+        assert_eq!(p.typed().chars().count(), TEXT_MAX);
+        assert!(p.notice.as_deref().is_some_and(|n| n.contains("left out")));
     }
 
     #[test]

@@ -1338,11 +1338,11 @@ mod tests {
         }
     }
 
-    /// Focus and scheme reports go off with the mouse, on attach and on the way out, so a
-    /// client that died with them on never leaves the next program receiving them.
+    /// Focus and scheme reports and bracketed paste go off with the mouse, on attach and on the
+    /// way out, so a client that died with them on never leaves the next program receiving them.
     #[test]
     fn focus_and_scheme_reports_are_turned_off_on_attach_and_on_restore() {
-        for seq in ["\x1b[?1004l", "\x1b[?2031l"] {
+        for seq in ["\x1b[?1004l", "\x1b[?2031l", "\x1b[?2004l"] {
             assert!(String::from_utf8_lossy(ATTACH_PREAMBLE).contains(seq));
             assert!(String::from_utf8_lossy(RESTORE_SEQUENCE).contains(seq));
         }

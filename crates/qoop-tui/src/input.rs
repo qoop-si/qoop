@@ -37,6 +37,14 @@ const DRAG_HOLD: Duration = Duration::from_secs(1);
 /// What opens a bracketed paste.
 pub const PASTE_ON: &[u8] = b"\x1b[200~";
 
+/// What closes it.
+pub const PASTE_OFF: &[u8] = b"\x1b[201~";
+
+/// How long a paste waits for more of itself. Long, since a slow link stalls in the middle of
+/// one and what comes after the wait is typed; not for ever, since a closing bracket that got
+/// lost would hold every key after it, the one that leaves included.
+const PASTE_QUIET: Duration = Duration::from_secs(5);
+
 /// How long the start of a paste's opening bracket (`ESC [`, `ESC [ 2`, `ESC [ 20`, `ESC [ 200`)
 /// waits for the rest. Longer than [`HOLD`]: the bytes after it are a paste, and typed as keys
 /// they would be commands. One more case is not held: a read that ends on a lone `ESC` cannot
@@ -103,6 +111,8 @@ pub enum Drag {
 pub struct Reports {
     /// The start of a report the last read ended inside.
     held: Vec<u8>,
+    /// What came so far of a paste that has not ended, from its opening bracket on.
+    paste: Option<Vec<u8>>,
     /// When the held bytes were held, so they can be given back if nothing follows.
     since: Option<Instant>,
     /// Held bytes whose wait ran out: a key after all, typed on the next strip as they are,
@@ -122,6 +132,9 @@ enum Found {
 
 impl Reports {
     /// Take the reports out of one read. The rest comes back in its original order.
+    ///
+    /// A paste comes back whole, in its brackets, with the read that ends it; nothing inside
+    /// it is a report. See [`first_part`] and [`pasted`].
     pub fn strip(&mut self, bytes: &[u8]) -> (Vec<u8>, Vec<Report>) {
         let mut input = std::mem::take(&mut self.held);
         self.since = None;
@@ -132,9 +145,31 @@ impl Reports {
         let mut reports = Vec::new();
         let mut at = 0;
         while at < input.len() {
+            if let Some(paste) = self.paste.as_mut() {
+                // Only the new bytes are searched, and the few before them that may hold the
+                // start of the bracket.
+                let from = (paste.len() + 1 - PASTE_OFF.len()).max(PASTE_ON.len());
+                paste.extend_from_slice(&input[at..]);
+                let Some(end) = find(&paste[from..], PASTE_OFF) else {
+                    self.since = Some(Instant::now());
+                    break;
+                };
+                let end = from + end + PASTE_OFF.len();
+                out.extend_from_slice(&paste[..end]);
+                at = input.len() - (paste.len() - end);
+                self.paste = None;
+                self.since = None;
+                continue;
+            }
             if input[at] != 0x1b {
                 out.push(input[at]);
                 at += 1;
+                continue;
+            }
+            if input[at..].starts_with(PASTE_ON) {
+                self.paste = Some(PASTE_ON.to_vec());
+                self.since = Some(Instant::now());
+                at += PASTE_ON.len();
                 continue;
             }
             match classify(&input[at..]) {
@@ -160,7 +195,9 @@ impl Reports {
     ///
     /// `None` while nothing is held, so the loop arms no timer at all on a quiet screen.
     pub fn deadline(&self) -> Option<Instant> {
-        let wait = if self.held.starts_with(b"\x1b]72;") {
+        let wait = if self.paste.is_some() {
+            PASTE_QUIET
+        } else if self.held.starts_with(b"\x1b]72;") {
             DRAG_HOLD
         } else if PASTE_ON.starts_with(&self.held) {
             PASTE_HOLD
@@ -171,14 +208,39 @@ impl Reports {
     }
 
     /// The wait ran out: the held bytes were a key after all, and the next [`strip`]
-    /// hands them over as typed, ahead of whatever that read brings.
+    /// hands them over as typed, ahead of whatever that read brings. A paste that stopped
+    /// half way is handed over as the paste it is.
     ///
     /// [`strip`]: Reports::strip
     pub fn expire(&mut self) {
         self.since = None;
+        if let Some(paste) = self.paste.take() {
+            self.released.extend(paste);
+            self.released.extend_from_slice(PASTE_OFF);
+        }
         let held = std::mem::take(&mut self.held);
         self.released.extend(held);
     }
+}
+
+fn find(bytes: &[u8], what: &[u8]) -> Option<usize> {
+    bytes.windows(what.len()).position(|w| w == what)
+}
+
+/// How many bytes the first part of a stripped read takes: a whole paste in its brackets, or
+/// the keys before one.
+pub fn first_part(bytes: &[u8]) -> usize {
+    let whole = |from: usize| find(&bytes[from..], PASTE_OFF).map(|at| from + at + PASTE_OFF.len());
+    match find(bytes, PASTE_ON).and_then(|on| Some((on, whole(on)?))) {
+        Some((0, end)) => end,
+        Some((on, _)) => on,
+        None => bytes.len(),
+    }
+}
+
+/// What was pasted, when `bytes` is a paste in its brackets.
+pub fn pasted(bytes: &[u8]) -> Option<&[u8]> {
+    bytes.strip_prefix(PASTE_ON)?.strip_suffix(PASTE_OFF)
 }
 
 /// What the escape at the front of `bytes` starts.
@@ -429,20 +491,69 @@ mod tests {
                 wait > HOLD * 3,
                 "cut at {cut}: the paste wait, not the key wait"
             );
-            let (out, _) = filter.strip(&[&PASTE_ON[cut..], b"2\rxh\n"].concat());
-            assert_eq!(out, [PASTE_ON, b"2\rxh\n"].concat(), "cut at {cut}");
+            let (out, _) = filter.strip(&[&PASTE_ON[cut..], b"2\rxh\n", PASTE_OFF].concat());
+            let whole = [PASTE_ON, b"2\rxh\n", PASTE_OFF].concat();
+            assert_eq!(out, whole, "cut at {cut}");
         }
-        // The whole bracket and a lone escape are not held.
         let mut filter = Reports::default();
-        let (out, _) = filter.strip(PASTE_ON);
-        assert_eq!(out, PASTE_ON);
-        assert_eq!(filter.deadline(), None);
         // Nothing came after the start: given back as typed once the wait ran out.
         let (out, _) = filter.strip(&PASTE_ON[..4]);
         assert!(out.is_empty());
         filter.expire();
         let (out, _) = filter.strip(b"q");
         assert_eq!(out, [&PASTE_ON[..4], b"q"].concat());
+    }
+
+    /// A paste comes out whole and in its place, wherever the reads cut it, and what looks like
+    /// a report, a key or an opening bracket inside it stays text.
+    #[test]
+    fn a_paste_cut_anywhere_by_the_reads_comes_out_whole() {
+        let text: &[u8] = b"one\rtwo\x1b[I\x1b[200~\x1b[20\x1b]11;rgb:0/0/0\x07\x11three\r";
+        let paste = [PASTE_ON, text, PASTE_OFF].concat();
+        let sent = [b"ab".as_slice(), &paste, b"\x1b[Ocd"].concat();
+        for cut in 0..sent.len() {
+            // A read that ends on the escape alone is the Esc key: see `PASTE_HOLD`.
+            if cut == 3 || cut == sent.len() - 4 {
+                continue;
+            }
+            let mut filter = Reports::default();
+            let (mut out, mut said) = filter.strip(&sent[..cut]);
+            if out.len() > 2 {
+                assert!(out.len() >= 2 + paste.len(), "cut at {cut}: half a paste");
+            }
+            let (rest, more) = filter.strip(&sent[cut..]);
+            out.extend(rest);
+            said.extend(more);
+            assert_eq!(out, [b"ab", paste.as_slice(), b"cd"].concat(), "cut {cut}");
+            assert_eq!(said, [Report::Focus(false)], "cut at {cut}");
+            assert_eq!(filter.deadline(), None, "cut at {cut}");
+        }
+        // Byte by byte, its first escape with the byte after it.
+        let mut filter = Reports::default();
+        let mut out = filter.strip(&paste[..2]).0;
+        for byte in &paste[2..] {
+            out.extend(filter.strip(&[*byte]).0);
+        }
+        assert_eq!(out, paste);
+        // The keys around it and the paste are parts of their own.
+        let read = [b"ab", paste.as_slice(), b"cd"].concat();
+        assert_eq!(first_part(&read), 2);
+        assert_eq!(first_part(&read[2..]), paste.len());
+        assert_eq!(pasted(&read[2..2 + paste.len()]), Some(text));
+        assert_eq!((first_part(b"cd"), pasted(b"cd")), (2, None));
+    }
+
+    /// A closing bracket that never comes does not hold the keyboard for ever: what came is
+    /// pasted, and the keys after it are keys.
+    #[test]
+    fn a_paste_that_never_ends_is_given_up_as_a_paste() {
+        let mut filter = Reports::default();
+        assert!(filter.strip(b"\x1b[200~one\rtwo").0.is_empty());
+        let wait = filter.deadline().expect("waits") - Instant::now();
+        assert!(wait > PASTE_HOLD * 10, "a slow link is not the end of it");
+        filter.expire();
+        assert_eq!(filter.strip(b"").0, b"\x1b[200~one\rtwo\x1b[201~");
+        assert_eq!(filter.strip(b"\x11").0, b"\x11");
     }
 
     #[test]
