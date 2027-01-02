@@ -489,7 +489,7 @@ async fn a_start_removes_history_that_no_open_terminal_owns() {
             .expect("an open row");
     }
     let history = dir.path().join("history");
-    for name in ["5", "99", "notes"] {
+    for name in ["3", "5", "99", "notes"] {
         std::fs::create_dir_all(history.join(name)).expect("mkdir");
         std::fs::write(history.join(name).join("000000000000.seg"), b"").expect("write");
     }
@@ -501,8 +501,15 @@ async fn a_start_removes_history_that_no_open_terminal_owns() {
             .expect("bind")
     };
     assert!(
-        !history.join("99").exists(),
+        !history.join("3").exists(),
         "history with no open row survived a start"
+    );
+    // Above every id the store ever held: an older `qoop.db` was put back, and tab 99 is
+    // one it does not know.
+    assert!(!history.join("99").exists());
+    assert!(
+        aside(dir.path()).join("99/000000000000.seg").exists(),
+        "the history of a tab the store never held was removed"
     );
     assert!(
         history.join("5").join("000000000000.seg").exists(),
@@ -513,6 +520,20 @@ async fn a_start_removes_history_that_no_open_terminal_owns() {
         "something that is not a terminal's history was removed"
     );
     drop(daemon);
+}
+
+/// The folder a start moved histories to.
+fn aside(dir: &std::path::Path) -> std::path::PathBuf {
+    std::fs::read_dir(dir)
+        .expect("read")
+        .flatten()
+        .find(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with("history.aside-")
+        })
+        .expect("the saved histories were not kept")
+        .path()
 }
 
 /// A start that finds saved histories and an empty store (`qoop.db` lost or moved away)
@@ -537,16 +558,7 @@ async fn a_start_with_an_empty_store_keeps_the_saved_histories() {
             .await
             .expect("bind")
     };
-    let aside = std::fs::read_dir(dir.path())
-        .expect("read")
-        .flatten()
-        .find(|e| {
-            e.file_name()
-                .to_string_lossy()
-                .starts_with("history.aside-")
-        })
-        .expect("the saved histories were not kept")
-        .path();
+    let aside = aside(dir.path());
     for name in ["1", "7"] {
         let kept = std::fs::read(aside.join(name).join("000000000000.seg")).expect("kept");
         assert_eq!(kept, name.as_bytes());

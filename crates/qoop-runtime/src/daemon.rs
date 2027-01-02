@@ -10132,9 +10132,9 @@ pub async fn restore_report(into: &Restore) -> RestoreReport {
     // slept in the last run, crash leftovers. Before any new id is minted, so a new tab
     // handed a number whose row a closed space removed does not open the old history.
     //
-    // A store that holds no terminal at all, open or closed, cannot say whose history that
-    // is: most likely `qoop.db` was lost or moved away. Then nothing is removed, only moved
-    // aside, so a new tab 1 does not open the old tab 1's.
+    // A store cannot say whose history one numbered above every terminal it ever held is:
+    // most likely `qoop.db` was lost, or an older copy was put back. Those are not removed,
+    // only moved aside, so a new tab with that number does not open the old tab's.
     //
     // A tab taken over from the daemon before this one writes to its history already, with
     // or without a row.
@@ -10143,14 +10143,7 @@ pub async fn restore_report(into: &Restore) -> RestoreReport {
         && let Ok(max) = highest
         && let Some(dir) = into.history_dir.clone()
     {
-        let _ = crate::blocking::run(move || {
-            if max == 0 {
-                set_history_aside(&dir, &open);
-            } else {
-                sweep_history(&dir, &open);
-            }
-        })
-        .await;
+        let _ = crate::blocking::run(move || sweep_history(&dir, &open, max)).await;
     }
     report
 }
@@ -12183,16 +12176,20 @@ fn run_exec(command: &mut std::process::Command) -> io::Error {
     e
 }
 
-/// Remove every terminal's history directory under `dir` whose id is not in `open`.
+/// Clear `dir` of every terminal's history directory whose id is not in `open`: removed up
+/// to `max`, the highest id the store ever held, and set aside above it.
 ///
 /// Only numbered entries: anything else in the directory is not a terminal's history and
 /// is not this sweep's to remove.
-fn sweep_history(dir: &Path, open: &std::collections::BTreeSet<u32>) {
-    for (id, path) in histories(dir) {
-        if !open.contains(&id) {
-            let _ = std::fs::remove_dir_all(path);
-        }
+fn sweep_history(dir: &Path, open: &std::collections::BTreeSet<u32>, max: i64) {
+    let mut saved = histories(dir);
+    saved.retain(|(id, _)| !open.contains(id));
+    let (closed, unknown): (Vec<_>, Vec<_>) =
+        saved.into_iter().partition(|(id, _)| i64::from(*id) <= max);
+    for (_, path) in closed {
+        let _ = std::fs::remove_dir_all(path);
     }
+    set_history_aside(dir, &unknown);
 }
 
 /// Every terminal's history directory under `dir`, by terminal number.
@@ -12206,11 +12203,8 @@ fn histories(dir: &Path) -> Vec<(u32, PathBuf)> {
         .collect()
 }
 
-/// Move every history in `dir` that is not in `open` to `history.aside-<unix>` beside it, and
-/// say where they went.
-fn set_history_aside(dir: &Path, open: &std::collections::BTreeSet<u32>) {
-    let mut saved = histories(dir);
-    saved.retain(|(id, _)| !open.contains(id));
+/// Move the histories `saved` to `history.aside-<unix>` beside `dir`, and say where they went.
+fn set_history_aside(dir: &Path, saved: &[(u32, PathBuf)]) {
     if saved.is_empty() {
         return;
     }
@@ -12222,7 +12216,7 @@ fn set_history_aside(dir: &Path, open: &std::collections::BTreeSet<u32>) {
     });
     match moved {
         Ok(()) => crate::say!(
-            "qoopd: qoop.db knows no terminal, but {} saved histories were found; kept in {}",
+            "qoopd: {} saved histories belong to tabs qoop.db never held; kept in {}",
             saved.len(),
             aside.display()
         ),
