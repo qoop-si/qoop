@@ -201,3 +201,83 @@ async fn a_park_never_hides_a_task_waiting_on_the_owner() {
     ));
     assert_eq!(status(&mut asker, terminal).await, "blocked");
 }
+
+/// A turn end as the hook reports it, with its last line.
+async fn turn_end(hook: &mut TestClient, terminal: u32, token: &str, line: &str) {
+    let answer = Box::pin(hook.control(
+        &ControlRequest::ReportAgentState {
+            from: None,
+            id: "end".into(),
+            terminal,
+            token: token.into(),
+            state: "idle".into(),
+            visible_blocker: false,
+            visible_idle: false,
+            visible_working: false,
+            clock: 0,
+            session: None,
+            event: Some("done".into()),
+            label: Some(line.into()),
+            said: None,
+        },
+        PATIENCE,
+    ))
+    .await;
+    assert!(
+        !matches!(answer, Some(ControlResponse::Failed { .. }) | None),
+        "the report was refused: {answer:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_row_says_its_ended_turn_asks_him_until_work_a_put_away_or_the_agents_exit() {
+    const ASKS: &str = "Should I ship it?";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let claude = stand_in(dir.path());
+    let d = TestDaemon::start().await;
+    let terminal = become_agent(&d, &claude).await;
+    let token = token_of(&d, terminal);
+    let mut hook = d.attach("hook").await;
+    let mut asker = d.attach("qoop-agents").await;
+    let mut ui = d.attach(qoop_proto::INTERFACE_ID).await;
+
+    report(&mut hook, terminal, &token, "working", "user").await;
+    turn_end(&mut hook, terminal, &token, ASKS).await;
+    assert!(row(&mut asker, terminal).await.asks_him);
+    report(&mut hook, terminal, &token, "working", "user").await;
+    assert!(!row(&mut asker, terminal).await.asks_him, "a new prompt");
+    turn_end(&mut hook, terminal, &token, "All done.").await;
+    assert!(!row(&mut asker, terminal).await.asks_him, "it asks nothing");
+
+    report(&mut hook, terminal, &token, "working", "user").await;
+    turn_end(&mut hook, terminal, &token, ASKS).await;
+    let waiting = row(&mut asker, terminal).await;
+    let put_away = ControlRequest::PutAway {
+        id: "away".into(),
+        terminal,
+        stop: waiting.stop,
+    };
+    ui.control(&put_away, PATIENCE).await.expect("an answer");
+    assert!(!row(&mut asker, terminal).await.asks_him, "put away");
+
+    report(&mut hook, terminal, &token, "working", "user").await;
+    turn_end(&mut hook, terminal, &token, ASKS).await;
+    assert!(row(&mut asker, terminal).await.asks_him);
+    // The agent exits: its shell asks nothing, and neither does the next agent in the tab.
+    let mut c = d.attach("park-agent").await;
+    c.input_to(terminal, b"\x03").await;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while row(&mut asker, terminal).await.agent {
+        assert!(Instant::now() < deadline, "the stand in did not exit");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!row(&mut asker, terminal).await.asks_him, "a shell");
+    become_agent(&d, &claude).await;
+    // It reads unknown until the screen settles; idle is where the old question would show.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while row(&mut asker, terminal).await.state != "idle" {
+        assert!(Instant::now() < deadline, "the new agent never read idle");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!row(&mut asker, terminal).await.asks_him, "a new agent");
+}

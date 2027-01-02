@@ -159,6 +159,10 @@ pub struct AgentCarry {
     /// work, so a handover keeps both its id and whether it was seen.
     #[serde(default)]
     pub stop: Option<(u64, i64)>,
+    /// Whether that turn end asked the owner (`asked_him`): the focus log it is read from is
+    /// not carried. Absent from a daemon that predates it.
+    #[serde(default)]
+    pub asked: bool,
     /// The stop a person has looked at.
     #[serde(default)]
     pub seen: Option<String>,
@@ -321,6 +325,9 @@ pub struct AgentRegistry {
     /// here as well as in the belief. Never journalled, never pushed,
     /// never observed. A terminal that is gone takes its log with it.
     focus: Mutex<BTreeMap<u32, VecDeque<crate::control::FocusEvent>>>,
+    /// The terminals taken over with a turn end that asked the owner, read by `asked_him`
+    /// until the first focus event of this daemon.
+    asked_before: Mutex<BTreeSet<u32>>,
     /// The newest prompt head each terminal's hook reported (redacted and cut like every
     /// focus label) and when, kept apart from the focus log because that log is capped and a
     /// few dozen tool calls push the prompt out of it. What a task opened by qoop is named
@@ -1298,6 +1305,7 @@ impl AgentRegistry {
             said: Mutex::new(HashMap::new()),
             terminals: Mutex::new(BTreeMap::new()),
             focus: Mutex::new(BTreeMap::new()),
+            asked_before: Default::default(),
             prompts: Mutex::new(BTreeMap::new()),
             stops: Mutex::new(BTreeMap::new()),
             masters: Mutex::new(HashMap::new()),
@@ -1443,6 +1451,7 @@ impl AgentRegistry {
                         .filter(|(_, g)| *g == agent.belief.generation)
                         .map(|(at, _)| (*count, at))
                 }),
+            asked: self.asked_him(stream),
             seen: self.seen.lock().unwrap().get(&stream).cloned(),
             screen_rule: agent.screen_rule.clone(),
             screen_manifest: agent.screen_manifest.clone(),
@@ -1479,6 +1488,9 @@ impl AgentRegistry {
                 .lock()
                 .unwrap()
                 .insert(stream, (count, Some((at, carry.generation))));
+        }
+        if carry.asked {
+            self.asked_before.lock().unwrap().insert(stream);
         }
         if let Some(seen) = carry.seen {
             self.seen.lock().unwrap().insert(stream, seen);
@@ -1902,6 +1914,7 @@ impl AgentRegistry {
         self.said.lock().unwrap().remove(&stream);
         self.masters.lock().unwrap().remove(&stream);
         self.focus.lock().unwrap().remove(&stream);
+        self.asked_before.lock().unwrap().remove(&stream);
         self.prompts.lock().unwrap().remove(&stream);
         self.stops.lock().unwrap().remove(&stream);
         if let Some(agent) = self.terminals.lock().unwrap().remove(&stream)
@@ -2697,6 +2710,16 @@ impl AgentRegistry {
             .back()
             .filter(|e| e.kind == "failed" && !e.label.is_empty())
             .map(|e| e.label.clone())
+    }
+
+    /// Whether the terminal's newest focus event is a turn end that asked the owner: a `done`
+    /// keeps its label only for such a turn. Before any event, what the daemon before said.
+    pub fn asked_him(&self, stream: u32) -> bool {
+        let focus = self.focus.lock().unwrap();
+        match focus.get(&stream).and_then(|log| log.back()) {
+            Some(e) => e.kind == "done" && !e.label.trim().is_empty(),
+            None => self.asked_before.lock().unwrap().contains(&stream),
+        }
     }
 
     /// The terminal's current stop, `<at>.<seq>`: the newest admitted turn end (or, for an agent
@@ -4272,9 +4295,26 @@ mod tests {
         seen.adopt(1, r.export(1).expect("a record"));
         assert_eq!(seen.stop_of(1), Some(stop));
         assert!(!seen.unseen_stop(1));
+        // A turn that asked him still does after one handover and the next, until an event.
+        let event = |kind: &str, label: &str| crate::control::FocusEvent {
+            kind: kind.into(),
+            label: label.into(),
+            at_unix: NOW,
+        };
+        r.push_focus_event(1, event("done", "ship it?"));
+        let mut asked = r.export(1).expect("a record");
+        for _ in 0..2 {
+            let after = registry();
+            after.register(1, TerminalId::new("1"), mint_token(1));
+            after.adopt(1, asked);
+            assert!(after.asked_him(1));
+            asked = after.export(1).expect("a record");
+            after.push_focus_event(1, event("user", "yes"));
+            assert!(!after.asked_him(1));
+        }
         // A record from a daemon that predates these fields still reads.
         let mut old = serde_json::to_value(&carry).expect("json");
-        for key in ["turn_end_reported", "stop", "seen"] {
+        for key in ["turn_end_reported", "stop", "seen", "asked"] {
             old.as_object_mut().expect("object").remove(key);
         }
         let old: AgentCarry = serde_json::from_value(old).expect("an older record");

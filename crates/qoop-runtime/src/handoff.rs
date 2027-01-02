@@ -100,6 +100,13 @@ pub struct Carried {
     /// quit by. Absent from a daemon that predates it: nobody typed.
     #[serde(default)]
     pub typed_ago_secs: Option<i64>,
+    /// The agent's menu up at the handover and the turn it is of
+    /// (`TerminalHandle::answer_seal`), so the next daemon reads the same seal and the
+    /// question does not ring again. Absent from a daemon that predates them.
+    #[serde(default)]
+    pub menu: Option<crate::control::AgentMenu>,
+    #[serde(default)]
+    pub menu_turn: u64,
 }
 
 impl Handoff {
@@ -283,6 +290,8 @@ mod tests {
                 exited: None,
                 command: None,
                 typed_ago_secs: None,
+                menu: None,
+                menu_turn: 0,
             }],
             listener: Some(5),
             startup_lock: Some(6),

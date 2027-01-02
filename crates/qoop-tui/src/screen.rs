@@ -916,6 +916,7 @@ pub fn bar_tabs(
                 answered: None,
                 with_qass: false,
                 qass_missed: false,
+                asks_him: false,
                 qass_away: None,
                 menu_seal: None,
             },
@@ -4839,6 +4840,7 @@ mod tests {
             answered: None,
             with_qass: false,
             qass_missed: false,
+            asks_him: false,
             qass_away: None,
             menu_seal: None,
         }
@@ -7925,6 +7927,7 @@ mod tests {
             answered: None,
             with_qass: false,
             qass_missed: false,
+            asks_him: false,
             qass_away: None,
             menu_seal: None,
         }
@@ -8630,6 +8633,7 @@ mod tests {
                 answered: None,
                 with_qass: false,
                 qass_missed: false,
+                asks_him: false,
                 qass_away: None,
                 menu_seal: None,
             })
