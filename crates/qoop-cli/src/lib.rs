@@ -1953,7 +1953,7 @@ pub(crate) fn send_keys_to(
 /// plugin host passes a `grant`.
 pub(crate) fn send_text_to(
     terminal: u32,
-    mut text: String,
+    text: String,
     enter: bool,
     paste: bool,
     grant: Option<&PersonGrant>,
@@ -1963,9 +1963,6 @@ pub(crate) fn send_text_to(
 
     send_qass_guard(terminal)?;
     let said = text.clone();
-    if enter {
-        text.push('\r');
-    }
 
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async move {
@@ -2020,33 +2017,32 @@ pub(crate) fn send_text_to(
         // Who sends, when the sender runs inside a terminal: binds the
         // daemon-side wait edge to its sender. Absent outside one.
         let (from_terminal, from_token) = cli_sender();
+        let input = |bytes: Vec<u8>| ClientWire::Input {
+            bytes,
+            from_terminal,
+            from_token: from_token.clone(),
+        };
         // `--paste`: inside the bracketed paste markers when the program asked for them, as a
-        // paste and not typing; the Enter, if any, after the paste.
-        let mut typed = text.into_bytes();
-        if paste {
-            let enter = enter.then(|| typed.pop()).flatten();
-            let pasted = std::mem::replace(&mut typed, enter.into_iter().collect());
+        // paste and not typing.
+        let bytes = text.into_bytes();
+        let wire = if paste {
+            ClientWire::Paste { bytes }
+        } else {
+            input(bytes)
+        };
+        wr.write_all(&client::encode_command_to(terminal, &wire, &mut term_seq)?)
+            .await?;
+        if enter {
+            // Never in one write with the text: an agent takes a long burst for a paste, and an
+            // Enter that arrives inside it as part of the text, left unsent in the box.
+            wr.flush().await?;
+            tokio::time::sleep(PASTE_SETTLE).await;
             wr.write_all(&client::encode_command_to(
                 terminal,
-                &ClientWire::Paste { bytes: pasted },
+                &input(b"\r".to_vec()),
                 &mut term_seq,
             )?)
             .await?;
-            if !typed.is_empty() {
-                // As `qoop prompt` waits: an Enter right on the paste's heels can land
-                // before the program has taken the paste in.
-                wr.flush().await?;
-                tokio::time::sleep(Duration::from_millis(300)).await;
-            }
-        }
-        if !typed.is_empty() {
-            let wire = ClientWire::Input {
-                bytes: typed,
-                from_terminal,
-                from_token,
-            };
-            wr.write_all(&client::encode_command_to(terminal, &wire, &mut term_seq)?)
-                .await?;
         }
         wr.flush().await?;
         crate::qass::note_prompted(terminal);
