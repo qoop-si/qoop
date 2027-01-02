@@ -37,8 +37,9 @@ const MATCHED: &[(&str, &str)] = &[
         "qoop-cli/src/watch.rs",
         "\u{2028}\u{2029}\u{200b}\u{200f}\u{202a}\u{202e}\u{2060}\u{2069}\u{feff}",
     ),
-    // Claude Code's background panel: its lead and agent marks and the selected row's pointer.
-    ("qoop-runtime/src/idle.rs", "⏺◯❯"),
+    // Claude Code's background panel: its lead and agent marks, the selected row's pointer, and the
+    // marks its footer begins with.
+    ("qoop-runtime/src/idle.rs", "⏺◯❯⏵⏸"),
     // The prompt mark of an agent's message box, looked for on its screen: compared, never
     // drawn by qoop.
     ("qoop-tui/src/chat_view.rs", "\u{276f}"),
@@ -345,6 +346,9 @@ fn swift_literals(src: &str) -> Vec<Lit> {
     out
 }
 
+/// Tables of what a program in a tab may print, matched and passed on; qoop draws none of it.
+const TABLES: &[&str] = &["qoop-terminal/src/compose.rs"];
+
 /// Each finding as one line: where, the codepoint, and why it is refused.
 fn violations(rel: &str, src: &str) -> Vec<String> {
     let lits = if rel.ends_with(".swift") {
@@ -430,6 +434,9 @@ fn every_glyph_qoop_draws_is_one_a_fresh_machine_has() {
             .expect("under crates")
             .to_string_lossy()
             .replace('\\', "/");
+        if TABLES.contains(&rel.as_str()) {
+            continue;
+        }
         let src = std::fs::read_to_string(path).expect("source");
         if rel == ICONS {
             seen_icons = rust_literals(&src).iter().filter(|l| icon(l.ch)).count();
