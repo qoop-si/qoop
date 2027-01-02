@@ -1056,6 +1056,73 @@ async fn two_tabs_in_one_directory_resume_distinct_conversations() {
     qoop_detect::reload_overrides(std::path::Path::new("/nonexistent-qoop-overrides"));
 }
 
+/// A tab with no recorded conversation does not ask for the newest one of a folder where
+/// another tab has the same agent: that may be the other tab's. Alone in its folder it does.
+#[tokio::test]
+async fn a_tab_without_an_id_starts_fresh_beside_another_of_its_folder() {
+    let _overrides = OVERRIDES.lock().await;
+    let dir = runtime_dir();
+    let shared = tempfile::tempdir().expect("a directory");
+    let alone = tempfile::tempdir().expect("a directory");
+
+    // Relative names: what each line touches lands in the tab's own folder.
+    let overrides = tempfile::tempdir().expect("a directory");
+    std::fs::write(
+        overrides.path().join("shared-probe-xyz.toml"),
+        "id = \"shared-probe-xyz\"\nversion = \"test\"\n[resume]\n\
+         session = [\"/usr/bin/touch\", \"{session}\"]\n\
+         latest = [\"/usr/bin/touch\", \"fresh\", \"resume\", \"latest\"]\n",
+    )
+    .expect("an override");
+    let outcome = qoop_detect::reload_overrides(overrides.path());
+    assert!(outcome.errors.is_empty(), "{outcome:?}");
+
+    let rows = [
+        (shared.path(), Some("conv-aaa")),
+        (shared.path(), None),
+        (alone.path(), None),
+    ]
+    .map(|(cwd, id)| (cwd.display().to_string(), id));
+    with_daemon(dir.path(), |daemon| async move {
+        let terminals = daemon.terminals();
+        let store = daemon.store();
+        let workspace = daemon.workspace();
+        for (cwd, id) in rows {
+            let tab = terminals.mint();
+            store
+                .create_terminal(tab as i64, workspace, cwd, "/bin/sh".into())
+                .await
+                .expect("a row");
+            store
+                .set_agent(
+                    tab as i64,
+                    Some("shared-probe-xyz".into()),
+                    id.map(Into::into),
+                )
+                .await
+                .expect("an agent");
+        }
+    })
+    .await;
+
+    with_daemon(dir.path(), |_daemon| async move {
+        for (folder, file) in [
+            (shared.path(), "conv-aaa"),
+            (shared.path(), "fresh"),
+            (alone.path(), "latest"),
+        ] {
+            assert!(until(|| folder.join(file).exists()).await, "no {file}");
+        }
+        assert!(
+            !shared.path().join("latest").exists(),
+            "the tab without an id asked for the newest conversation"
+        );
+    })
+    .await;
+
+    qoop_detect::reload_overrides(std::path::Path::new("/nonexistent-qoop-overrides"));
+}
+
 fn leaf(terminal: u32) -> qoop_runtime::control::Pane {
     qoop_runtime::control::Pane::Leaf { terminal }
 }

@@ -582,6 +582,34 @@ pub fn resume_argv_with(
     }
 }
 
+/// `program` started on a new conversation, the way `launch` started it: for a tab that must
+/// not ask for the newest one of its folder. `None` when the manifest has no `latest` line,
+/// since such an agent is never asked for the newest.
+///
+/// The line is `latest` cut before the words that carry a conversation on (`claude`,
+/// `opencode --standalone`), and the program alone when it names none of them.
+pub fn fresh_argv_with(program: &str, launch: Option<&Launch>) -> Option<Vec<String>> {
+    const CARRY_ON: [&str; 6] = [
+        "threads",
+        "resume",
+        "--resume",
+        "--continue",
+        "-r",
+        "--restore-chat-history",
+    ];
+    let mut resume = for_program(program)?.resume()?.clone();
+    let end = resume
+        .latest
+        .iter()
+        .position(|arg| CARRY_ON.contains(&arg.as_str()))
+        .unwrap_or(1);
+    resume.latest.truncate(end);
+    match launch.filter(|l| l.program == program) {
+        Some(launch) => resume.argv_with(None, launch),
+        None => resume.argv(None),
+    }
+}
+
 /// Whether a program can be resumed into a named conversation, not only the latest one.
 ///
 /// What a sleep needs: coming back to "whichever conversation in this directory is newest"
@@ -1688,6 +1716,22 @@ contains = "esc to interrupt"
         lines.extend_from_slice(dialog);
         lines.push("");
         lines
+    }
+
+    #[test]
+    fn a_fresh_start_asks_for_no_conversation() {
+        for (program, line) in [
+            ("claude", "claude"),
+            ("codex", "codex"),
+            ("amp", "amp"),
+            ("goose", "goose session"),
+            ("opencode", "opencode --standalone"),
+            ("aider", "aider"),
+        ] {
+            let argv = fresh_argv_with(program, None).expect(program);
+            assert_eq!(argv.join(" "), line);
+        }
+        assert_eq!(fresh_argv_with("pi", None), None);
     }
 
     #[test]
