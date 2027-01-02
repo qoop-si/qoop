@@ -2069,18 +2069,38 @@ fn cli_sender_from(
     }
 }
 
-/// Fetch one terminal's live screen: subscribe, settle, keep the last snapshot.
+/// How long a screen read waits for a newer screen after the first one.
+const SETTLE: Duration = Duration::from_millis(500);
+
+/// Fetch one terminal's live screen, as soon as it is there.
 ///
-/// The same lane `run_read` uses. The daemon publishes the live screen on
-/// subscribe, so settle briefly and keep the last snapshot rather than the
-/// first. Shared by `read` and `context` so the two cannot disagree about
-/// what "the screen" means.
+/// Every screen on this lane is a whole one, but the first can be old: what the
+/// daemon published last, before output nobody watched. The one after it was taken
+/// from the engine after this connection subscribed, so that is the answer. Shared
+/// by `read` and `context` so the two cannot disagree about what "the screen" means.
 pub(crate) async fn fetch_snapshot(
     terminal: u32,
     who: &str,
 ) -> std::io::Result<qoop_runtime::daemon::SnapshotWire> {
+    fetch_screen(terminal, who, false).await
+}
+
+/// The screen after [`SETTLE`], whatever came in between: for a caller about to type,
+/// who needs the program to have had that moment.
+pub(crate) async fn fetch_settled_snapshot(
+    terminal: u32,
+    who: &str,
+) -> std::io::Result<qoop_runtime::daemon::SnapshotWire> {
+    fetch_screen(terminal, who, true).await
+}
+
+async fn fetch_screen(
+    terminal: u32,
+    who: &str,
+    settled: bool,
+) -> std::io::Result<qoop_runtime::daemon::SnapshotWire> {
     use qoop_runtime::control::{ControlRequest, ControlResponse};
-    use tokio::io::AsyncReadExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let dir = paths::runtime_dir().map_err(std::io::Error::other)?;
     let socket = paths::socket_path(&dir);
@@ -2088,23 +2108,17 @@ pub(crate) async fn fetch_snapshot(
     let (mut rd, mut wr) = stream.into_split();
     let mut connection = client::Connection::new();
     let mut seq = 0u32;
-    let id = format!(
-        "read-{}",
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or(0)
-    );
+    let subscribe = ControlRequest::Subscribe {
+        id: request_id("read"),
+        terminals: vec![terminal],
+    };
     let (subscribed, mut stashed) = control_roundtrip(
         &mut rd,
         &mut wr,
         &mut inbuf,
         &mut connection,
         &mut seq,
-        &ControlRequest::Subscribe {
-            id,
-            terminals: vec![terminal],
-        },
+        &subscribe,
         Duration::from_secs(10),
     )
     .await?;
@@ -2118,24 +2132,13 @@ pub(crate) async fn fetch_snapshot(
     }
     // On the heap, as in `control_roundtrip`.
     let mut read = vec![0u8; 64 * 1024];
-    // The first snapshot for the terminal can predate the subscription: output
-    // printed while nobody watched was never published.
     tokio::time::timeout(Duration::from_secs(10), async {
         let mut latest: Option<qoop_runtime::daemon::SnapshotWire> = None;
-        let settle = std::time::Instant::now() + Duration::from_millis(500);
-        for incoming in stashed.drain(..) {
-            if let client::Incoming::Render {
-                terminal: t,
-                snapshot,
-                ..
-            } = incoming
-                && t == terminal
-            {
-                latest = Some(snapshot);
-            }
-        }
+        let mut screens = 0;
+        let mut asked = false;
+        let settle = std::time::Instant::now() + SETTLE;
         loop {
-            for incoming in connection.drain(&mut inbuf)? {
+            for incoming in stashed.drain(..).chain(connection.drain(&mut inbuf)?) {
                 if let client::Incoming::Render {
                     terminal: t,
                     snapshot,
@@ -2144,11 +2147,20 @@ pub(crate) async fn fetch_snapshot(
                     && t == terminal
                 {
                     latest = Some(snapshot);
+                    screens += 1;
                 }
             }
             let now = std::time::Instant::now();
-            if latest.is_some() && now >= settle {
+            if latest.is_some() && (now >= settle || (!settled && screens > 1)) {
                 break;
+            }
+            if latest.is_some() && !settled && !asked {
+                // The daemon keeps only the newest unsent screen, so the live one may have
+                // taken the place of the old one and nothing more would come. Subscribing
+                // again starts nothing new: it makes the daemon send the live screen.
+                asked = true;
+                wr.write_all(&client::encode_control_seq(&subscribe, &mut seq)?)
+                    .await?;
             }
             if latest.is_none() {
                 // Nothing yet: wait for the first snapshot, bounded by the

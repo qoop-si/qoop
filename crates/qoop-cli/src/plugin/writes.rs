@@ -639,7 +639,7 @@ async fn drawn(terminal: u32) -> Result<(), Refused> {
     let unavailable = |e: std::io::Error| ("server_not_running", e.to_string());
     let deadline = Instant::now() + SHELL_PATIENCE;
     loop {
-        let screen = crate::fetch_snapshot(terminal, "qoop-plugin-host")
+        let screen = crate::fetch_settled_snapshot(terminal, "qoop-plugin-host")
             .await
             .map_err(unavailable)?;
         if screen.lines.iter().any(|l| !l.trim().is_empty()) {
