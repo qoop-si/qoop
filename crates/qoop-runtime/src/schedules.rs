@@ -299,8 +299,8 @@ fn plain(word: &str, most: usize) -> bool {
 }
 
 /// A schedule to add, checked: the row, or what is wrong with it. The cron or the moment is
-/// the timing's own check, and the folder is looked at on the probe pool, since it is a path
-/// somebody typed.
+/// the timing's own check, and the folder is looked at as a probe somebody waits on, since it
+/// is a path they typed: stuck probes on another path must not refuse it.
 #[allow(clippy::too_many_arguments)]
 async fn made(
     name: String,
@@ -390,7 +390,7 @@ async fn made(
     }
     let key = cwd.clone();
     let probe = cwd.clone();
-    match crate::blocking::probe(&key, PROBE_DEADLINE, move || {
+    match crate::blocking::probe_asked(&key, PROBE_DEADLINE, move || {
         std::path::Path::new(&probe).is_dir()
     })
     .await
@@ -1917,6 +1917,26 @@ mod tests {
             checked_trigger(t(Some("aider"), None, None), true).is_err(),
             "any agent's name"
         );
+    }
+
+    /// Probes stuck on a dead mount do not refuse a schedule in a healthy folder.
+    #[tokio::test]
+    async fn a_schedule_is_added_while_every_probe_thread_is_stuck() {
+        let _stuck = crate::blocking::tests::full_probe_pool().await;
+        let added = made(
+            "c".into(),
+            Some("0 9 * * *".into()),
+            None,
+            None,
+            None,
+            std::env::temp_dir().to_string_lossy().into_owned(),
+            None,
+            "look".into(),
+            Trigger::default(),
+            now(),
+        )
+        .await;
+        assert!(added.is_ok(), "{added:?}");
     }
 
     /// A watch's prompt is never a `!` shell line or a `/` command, which its new lines would

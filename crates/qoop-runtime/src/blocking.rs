@@ -432,7 +432,7 @@ where
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::sync::Arc;
     use std::sync::atomic::AtomicUsize;
@@ -447,6 +447,16 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
         held
+    }
+
+    /// Every probe thread taken, as by probes stuck on a dead mount, until this is dropped.
+    pub(crate) async fn full_probe_pool() -> impl Sized {
+        let only = exclusive_probe_pool().await;
+        let permits = semaphore(Pool::Probe)
+            .acquire_many(PROBE_THREADS as u32)
+            .await
+            .expect("the probe pool");
+        (permits, only)
     }
 
     fn unique(prefix: &str) -> String {
