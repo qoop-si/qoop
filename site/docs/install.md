@@ -49,7 +49,7 @@ to add to it.
   you have, such as `Bash(qoop:*)`, already covers them. Codex runs its hook only once you trust
   it, and its sandbox needs one setting for qoop commands: see [Hooks and skills](#hooks).
 - **The skills** (`qoop skills install`): `qoop` and `qoop-move` in each agent's own skills folder
-  (for Claude Code, `~/.claude/skills/qoop` and `~/.claude/skills/qoop-move`), and qass's own folder, which `qoop paths` lists as
+  (for Claude Code, `~/.claude/skills/qoop` and `~/.claude/skills/qoop-move`, or the same under `CLAUDE_CONFIG_DIR`), and qass's own folder, which `qoop paths` lists as
   `qass-data`. Where Gemini CLI is set up, that folder is added to the folders Gemini trusts.
 - **On a Mac, the notch**: your agents in the notch at the top of the screen, started at login
   by a login item, `si.qoop.notch.plist` in `~/Library/LaunchAgents`. It needs macOS 14 or newer.

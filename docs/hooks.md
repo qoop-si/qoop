@@ -274,8 +274,10 @@ Each script's header carries the exact config snippet for its agent; the
 shape in each case:
 
 - claude: entries under `"hooks"` in `.claude/settings.json` (project) or
-  `~/.claude/settings.json` (user), one per event name.
-- codex: entries under `"hooks"` in `~/.codex/hooks.json` (user) or
+  `~/.claude/settings.json` (user; `$CLAUDE_CONFIG_DIR/settings.json` when set), one per
+  event name.
+- codex: entries under `"hooks"` in `~/.codex/hooks.json` (user;
+  `$CODEX_HOME/hooks.json` when set) or
   `.codex/hooks.json` (project, trusted), with the state as the script's
   argument per event.
 - gemini: entries under `"hooks"` in `~/.gemini/settings.json` (user) or

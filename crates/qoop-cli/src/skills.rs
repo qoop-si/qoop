@@ -225,8 +225,8 @@ const QASS_GONE: [&str; 5] = [
 struct Target {
     /// What a person calls the agent, and what they type to install it.
     agent: &'static str,
-    /// That agent's skills directory for qoop, under the person's home. The other skills
-    /// sit beside it.
+    /// That agent's skills directory for qoop, under the person's home or where the agent's
+    /// own variable moves it. The other skills sit beside it.
     dir: &'static str,
     /// True while no evidence shows the agent reads this directory.
     /// Experimental targets never install by default and are never
@@ -344,9 +344,9 @@ fn wanted(args: &[String]) -> std::io::Result<Vec<Target>> {
     Ok(out)
 }
 
-/// The folder of one skill for this agent, under its home.
-fn skill_dir(target: &Target, skill: &str) -> PathBuf {
-    Path::new(target.dir).with_file_name(skill)
+/// The folder of one skill for this agent, where the agent reads it.
+fn skill_dir(home: &Path, target: &Target, skill: &str) -> PathBuf {
+    crate::hooks::agent_path(target.agent, target.dir, home).with_file_name(skill)
 }
 
 /// Every file of every skill for this agent: where it goes, its body, whether it is a program.
@@ -355,7 +355,7 @@ fn files<'a>(
     target: &'a Target,
 ) -> impl Iterator<Item = (PathBuf, &'static str, bool)> + 'a {
     SKILLS.iter().flat_map(move |(skill, files)| {
-        let dir = home.join(skill_dir(target, skill));
+        let dir = skill_dir(home, target, skill);
         files
             .iter()
             .map(move |(name, body, program)| (dir.join(name), *body, *program))
@@ -607,10 +607,7 @@ fn qass_settings() -> &'static str {
 
 /// Claude's user settings, as Claude reads them: under `CLAUDE_CONFIG_DIR`, else `~/.claude`.
 fn claude_user_settings() -> Option<PathBuf> {
-    match std::env::var_os("CLAUDE_CONFIG_DIR").filter(|d| !d.is_empty()) {
-        Some(dir) => Some(PathBuf::from(dir).join("settings.json")),
-        None => home().map(|h| h.join(".claude/settings.json")),
-    }
+    home().map(|h| crate::hooks::agent_path("claude", ".claude/settings.json", &h))
 }
 
 /// qass's folder settings with every plugin `user` turns on turned off. A plugin's hooks and
@@ -691,10 +688,17 @@ fn qass_current(dirs: &QassDirs) -> bool {
 
 /// Remove one agent's skills, answering whether anything changed.
 ///
-/// A directory goes only when left empty; one holding somebody else's files stays.
+/// From the agent's default folder too when its variable names another: an install from before
+/// the variable was set, or honoured, wrote there. A directory goes only when left empty; one
+/// holding somebody else's files stays.
 fn remove_from(home: &Path, target: &Target) -> std::io::Result<bool> {
     let mut removed = remove_old_skill(home, target);
-    for (path, _, _) in files(home, target) {
+    let default = Path::new(target.dir);
+    let default = SKILLS.iter().flat_map(|(skill, files)| {
+        let dir = home.join(default.with_file_name(skill));
+        files.iter().map(move |(name, _, _)| dir.join(name))
+    });
+    for path in files(home, target).map(|(path, _, _)| path).chain(default) {
         if std::fs::remove_file(&path).is_ok() {
             removed = true;
             if let Some(parent) = path.parent() {
@@ -707,10 +711,13 @@ fn remove_from(home: &Path, target: &Target) -> std::io::Result<bool> {
 }
 
 /// The folders an agent's skills are in, as an install or uninstall names them.
-fn folders(target: &Target) -> String {
+fn folders(home: &Path, target: &Target) -> String {
     let all: Vec<String> = SKILLS
         .iter()
-        .map(|(skill, _)| skill_dir(target, skill).display().to_string())
+        .map(|(skill, _)| {
+            let dir = skill_dir(home, target, skill);
+            dir.strip_prefix(home).unwrap_or(&dir).display().to_string()
+        })
         .collect();
     all.join(" and ")
 }
@@ -794,7 +801,11 @@ fn install(args: &[String]) -> std::io::Result<()> {
                 target.agent
             );
         } else {
-            println!("  {:<10} installed into {}", target.agent, folders(&target));
+            println!(
+                "  {:<10} installed into {}",
+                target.agent,
+                folders(&home, &target)
+            );
         }
     }
     Ok(())
@@ -832,7 +843,11 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
     crate::hooks::set_off(&config, "skills", &names, true)?;
     for target in wanted {
         match remove_from(&home, &target)? {
-            true => println!("  {:<10} removed from {}", target.agent, folders(&target)),
+            true => println!(
+                "  {:<10} removed from {}",
+                target.agent,
+                folders(&home, &target)
+            ),
             false => println!("  {:<10} was not there", target.agent),
         }
     }

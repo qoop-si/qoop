@@ -37,8 +37,10 @@ What the installer promises about your configuration files:
 - Uninstalling right after installing gives the file back byte for byte in the common cases,
   and removes a file the install created.
 
-`COPILOT_HOME`, `QWEN_HOME`, `QODER_CONFIG_DIR`, `GROK_HOME`, `KIRO_HOME`,
-`CRUSH_GLOBAL_CONFIG` and `PI_CODING_AGENT_DIR` are honoured, and `XDG_CONFIG_HOME` for Crush.
+`CLAUDE_CONFIG_DIR`, `CODEX_HOME`, `COPILOT_HOME`, `QWEN_HOME`, `QODER_CONFIG_DIR`,
+`GROK_HOME`, `KIRO_HOME`, `CRUSH_GLOBAL_CONFIG` and `PI_CODING_AGENT_DIR` are honoured, and
+`XDG_CONFIG_HOME` for Crush. The skills follow `CLAUDE_CONFIG_DIR` and `CODEX_HOME` too. If you
+use more than one such folder, run the install once with the variable set to each.
 An agent that is already running reads its configuration only at start, so start it afresh
 after installing.
 
