@@ -10874,6 +10874,12 @@ where
                                     wake(&mut state, space, to, &mut request);
                                     dirty = true;
                                 }
+                                // Before a picture on its way holds them as they are sent.
+                                let bytes = if state.pane_application_cursor() {
+                                    application_cursor_keys(&bytes)
+                                } else {
+                                    bytes
+                                };
                                 if focused != 0 && pictures_take(&mut state, focused, &bytes) {
                                     dirty = true;
                                 } else if focused != 0 {
@@ -18003,9 +18009,30 @@ fn closes_reading(actions: &[Action]) -> bool {
     })
 }
 
+/// Typed arrows, Home and End as a program in application cursor mode reads them: `SS3 A`, not
+/// the `CSI A` the outer terminal sends, which is never put in that mode. One with a modifier
+/// (`CSI 1;2A`) has the same spelling in both.
+fn application_cursor_keys(bytes: &[u8]) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    for i in 2..out.len() {
+        if matches!(out[i], b'A'..=b'D' | b'F' | b'H') && out[i - 2..i] == *b"\x1b[" {
+            out[i - 1] = b'O';
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_arrows_follow_application_cursor_mode() {
+        assert_eq!(
+            application_cursor_keys(b"a\x1b[A\x1b[D\x1b[H\x1b[1;2A\x1b[3~\x1b[Z"),
+            b"a\x1bOA\x1bOD\x1bOH\x1b[1;2A\x1b[3~\x1b[Z"
+        );
+    }
 
     /// Leaving restores the host: modes off, the cursor forced visible, the
     /// attributes reset, and only then out of the alternate screen. A program
