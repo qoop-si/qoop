@@ -1,17 +1,16 @@
 # ADR-017: The event store contract
 
-Status: accepted
+Status: accepted, not built
 Date: 2026-09-10
 Amended: 2026-09-29, the daemon stopped writing the log. See "Who writes this" below.
-Evidence: `crates/qoop-events/src/lib.rs` and its tests
-Reproduce: `./scripts/replay-check.sh`
+Amended: 2027-01-02, the unused event crate was removed.
 
 ## Who writes this
 
-**Nobody, today.** The crate, its store, its projections and their tests are all here and
-all tested, and `scripts/replay-check.sh` runs them. The daemon does not open
-`events.db`: as of 2026-09-29 it writes no `Command`, no `Outcome`, no `Observation` and no
-`Gap`, and it reads the log for nothing.
+**Nobody, today.** The daemon does not open `events.db`: as of 2026-09-29 it writes no
+`Command`, no `Outcome`, no `Observation` and no `Gap`, and it reads the log for nothing.
+The crate that held the events, the fold and their tests had no caller left and was removed
+on 2027-01-02; the git history has it.
 
 What it does keep is the one part of the log it ever read, the idempotency ledger, and that
 now lives in `qoop.db` as an `applied` table. ADR-005 covers where it went and what was

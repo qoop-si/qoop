@@ -1,23 +1,18 @@
 # ADR-016: Metrics, privacy, and what a support bundle contains
 
-Status: accepted
+Status: accepted, not built
 Date: 2026-09-10
 Amended: 2026-09-29, recorded that no bundle was ever producible from a running daemon.
 Amended by: ADR-023 (2026-10-26), usage counts leave the machine by default.
-Evidence: `crates/qoop-support/src/lib.rs` and its tests
-Reproduce: `./scripts/bundle-check.sh`
+Amended: 2027-01-02, the unused bundle crate was removed.
 
-## Who can build one
+## Not built
 
-A bundle is a slice of the daemon's event log, and since 2026-09-29 the daemon writes no
-events, so there is nothing for it to slice. `qoop-support` and its tests are here and
-`scripts/bundle-check.sh` passes: its tests build a `Vec<Event>` by hand and hand it to
-`Bundle::build`, so it is a proof about the format and about nothing else.
-
-To be exact about what this change cost, it cost nothing. `qoop-support` had no callers
-before it and has none now, and no `qoop support` command exists. A bundle could not be
-produced from a running daemon before this change either. What the log's removal forecloses
-is the first one ever being written.
+No `qoop support` command exists and no bundle was ever produced from a running daemon. A
+bundle is a slice of the daemon's event log, and since 2026-09-29 the daemon writes no
+events, so there is nothing for it to slice. A crate with the format and its tests stood
+here without a caller until 2027-01-02, when it was removed; the git history has it. What
+follows is the design for whoever builds the first one.
 
 ## Context
 

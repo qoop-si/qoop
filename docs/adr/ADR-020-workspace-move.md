@@ -1,9 +1,15 @@
 # ADR-020: Moving a workspace between machines
 
-Status: accepted
+Status: accepted, not built
 Date: 2026-09-10
-Evidence: `crates/qoop-move/src/lib.rs` and its tests
-Reproduce: `./scripts/move-check.sh`
+Amended: 2027-01-02, the unused crate was removed.
+
+## Not built
+
+qoop has no command that moves a workspace by these steps. A crate that modelled the marker
+and the steps stood here without a caller until 2027-01-02, when it was removed; the git
+history has it. The `qoop-move` skill, with which an agent moves a project elsewhere, is a
+different thing and does not follow this contract.
 
 ## Context
 

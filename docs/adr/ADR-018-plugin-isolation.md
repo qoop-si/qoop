@@ -1,9 +1,9 @@
 # ADR-018: What a plugin is allowed to be
 
-Status: accepted
+Status: accepted, the native model not built
+Amended: 2026-11-15, herdr plugins, which are built. See the amendment at the end.
 Date: 2026-09-10
-Evidence: `crates/qoop-plugin/src/lib.rs` and its tests
-Reproduce: `./scripts/plugin-check.sh`
+Amended: 2027-01-02, the unused crate of the native model was removed.
 
 ## Context
 
@@ -33,15 +33,13 @@ a process failure, which the daemon already knows how to survive.
 
 ### A plugin sees what it was granted, and the grant is per object
 
-Capabilities are the shape `qoop-collab` already uses: granted to a pair, never held by a
-participant alone. "This plugin may read that terminal" is the only form that means
+Capabilities are granted to a pair, never held by a participant alone. "This plugin may read that terminal" is the only form that means
 something. A role, a scope or a tier is how something ends up including what nobody
 intended, and the person granting it cannot tell what it includes without reading the
 implementation.
 
-The set is small and closed, and the absence of a write capability is deliberate in exactly
-the way it is in `qoop-collab`: a plugin cannot type into a terminal, because there is no
-method that takes a terminal and some bytes.
+The set is small and closed, and the absence of a write capability is deliberate: a plugin
+cannot type into a terminal, because there is no method that takes a terminal and some bytes.
 
 ### A plugin never sees a secret, and never sees a token
 
@@ -77,8 +75,8 @@ a redesign: the protocol surface is the same either way.
 ## Amendment, 2026-11-15: herdr-compatible plugins
 
 Two sentences above stop being the whole story: "a plugin cannot type into a terminal" and
-"a capability set granted at load". They still describe the native model, the `qoop-plugin`
-crate, which is unchanged and stays the model for a future qoop-native plugin API. A second
+"a capability set granted at load". They still describe the native model, which is not built
+and stays the model for a future qoop-native plugin API. A second
 kind of plugin now exists beside it: a herdr TUI plugin, installed with `qoop plugin install`
 and run unchanged (`docs/plugins.md`).
 

@@ -4034,15 +4034,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qoop-collab"
-version = "0.36.1"
-dependencies = [
- "qoop-domain",
- "serde",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "qoop-desktop"
 version = "0.36.1"
 dependencies = [
@@ -4085,18 +4076,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "qoop-events"
-version = "0.36.1"
-dependencies = [
- "qoop-domain",
- "rusqlite",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
 name = "qoop-history"
 version = "0.36.1"
 dependencies = [
@@ -4105,15 +4084,6 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
- "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "qoop-move"
-version = "0.36.1"
-dependencies = [
- "serde",
  "tempfile",
  "thiserror 2.0.20",
 ]
@@ -4129,15 +4099,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "qoop-plugin"
-version = "0.36.1"
-dependencies = [
- "qoop-domain",
- "serde",
  "thiserror 2.0.20",
 ]
 
@@ -4222,17 +4183,6 @@ version = "0.36.1"
 dependencies = [
  "qoop-domain",
  "rusqlite",
- "serde_json",
- "tempfile",
- "thiserror 2.0.20",
-]
-
-[[package]]
-name = "qoop-support"
-version = "0.36.1"
-dependencies = [
- "qoop-events",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
