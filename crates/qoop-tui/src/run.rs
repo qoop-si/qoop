@@ -1241,6 +1241,9 @@ struct State {
     /// before either answer came back both counted the same list and both produced
     /// `space 2`, so the panel showed two rows with one name on them.
     creating: usize,
+    /// Spaces made whose row the list does not show yet: between the answer and the next list
+    /// they are in neither count, and the next name would be theirs again.
+    made: Vec<i64>,
     /// How the column orders its agents: the tree of spaces, or flat by urgency.
     view: sidebar::View,
     /// The inbox at the top of the column: its list, its height, folded or not. Client-local
@@ -5849,7 +5852,12 @@ fn name_sessions(state: &mut State, request: &mut u64) {
 /// name, which is also what makes the new space over there: `ctrl-a w` in `devbox:api`
 /// makes `devbox:space 3`, not a local space.
 fn next_space_name(state: &State) -> String {
-    space_name_after(&state.spaces, state.space, state.creating)
+    let unlisted = state
+        .made
+        .iter()
+        .filter(|id| !state.spaces.iter().any(|w| w.id == **id))
+        .count();
+    space_name_after(&state.spaces, state.space, state.creating + unlisted)
 }
 
 /// [`next_space_name`]'s rule over the space rows: counted among the spaces of the machine of
@@ -5862,7 +5870,13 @@ pub fn space_name_after(
 ) -> String {
     let remote = on
         .filter(|s| crate::mux::is_remote_workspace(*s))
-        .and_then(|s| spaces.iter().find(|w| w.id == s))
+        // Any space of that machine: the one on screen may be too new to be listed.
+        .and_then(|s| {
+            let machine = crate::mux::machine_of(s);
+            spaces
+                .iter()
+                .find(|w| crate::mux::machine_of(w.id) == machine)
+        })
         .and_then(|w| w.name.split_once(':'))
         .map(|(prefix, _)| prefix.to_string());
     let same = |w: &&qoop_runtime::control::WorkspaceRow| match &remote {
@@ -9576,6 +9590,7 @@ where
         adopted: false,
         adopted_resize: false,
         creating: 0,
+        made: Vec::new(),
         done: false,
 
         view: sidebar::View::default(),
@@ -16765,6 +16780,9 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
             between_on_spaces(state, &workspaces);
             let had_qass = qass_tab(state);
             state.spaces = workspaces;
+            state
+                .made
+                .retain(|id| !state.spaces.iter().any(|w| w.id == *id));
             sidebar::qass_last(&mut state.spaces, &mut state.rows);
             qass_came(state, had_qass);
             // The index came first and the client opened before it knew which space is
@@ -16967,6 +16985,7 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
         }
         ControlResponse::WorkspaceCreated { workspace, .. } => {
             state.creating = state.creating.saturating_sub(1);
+            state.made.push(workspace);
             state.space = Some(workspace);
             // The old space's screens are kept as last seen, for the way back.
             park_all(state);
@@ -17000,6 +17019,7 @@ fn apply(state: &mut State, response: ControlResponse, request: &mut u64, dirty:
             if state.drawer.is_some_and(|d| d.space == workspace) {
                 state.drawer = None;
             }
+            state.made.retain(|id| *id != workspace);
             // Its tree goes with it: a layout for a space that no longer exists would
             // reseed nothing and leak the entry. The space itself moves to whatever the
             // next list answers: `None` reads as "pick the first" on that path.
@@ -19820,6 +19840,7 @@ mod tests {
             adopted: true,
             adopted_resize: false,
             creating: 0,
+            made: Vec::new(),
             done: false,
 
             view: sidebar::View::default(),
@@ -21639,6 +21660,7 @@ mod tests {
             focus_fetch: false,
             reading: None,
             creating: 0,
+            made: Vec::new(),
 
             view: sidebar::View::default(),
             inbox: sidebar::Inbox::default(),
@@ -21817,6 +21839,7 @@ mod tests {
             adopted: true,
             adopted_resize: false,
             creating: 0,
+            made: Vec::new(),
             done: false,
             prompt: None,
             menu: None,
@@ -25216,6 +25239,47 @@ mod tests {
         state.creating = 2;
         assert_eq!(next_space_name(&state), "space 4");
         assert_eq!(space_name_after(&state.spaces, Some(1), 2), "space 4");
+    }
+
+    /// A second new space asked for after the first was made and before the list shows it gets
+    /// the next name, on the same machine. The list then counts it, once.
+    #[test]
+    fn a_space_made_and_not_yet_listed_counts_toward_the_next_name() {
+        for (on, first, second, third) in [
+            (1, 2, "space 3", "space 4"),
+            (R1 | 1, R1 | 2, "devbox:space 3", "devbox:space 4"),
+        ] {
+            let mut state = state();
+            let old = vec![space(1, "space 1"), space(R1 | 1, "devbox:work")];
+            state.spaces = old.clone();
+            state.space = Some(on);
+            let created = |workspace| ControlResponse::WorkspaceCreated {
+                id: "space-1".into(),
+                workspace,
+            };
+            let listed = |workspaces| ControlResponse::Workspaces {
+                id: "spaces".into(),
+                workspaces,
+            };
+            state.creating = 1;
+            apply(&mut state, created(first), &mut 0, &mut false);
+            assert_eq!(next_space_name(&state), second);
+            // A list read before the space was made changes nothing.
+            apply(&mut state, listed(old.clone()), &mut 0, &mut false);
+            assert_eq!(next_space_name(&state), second);
+            // A second one made before any list: both count.
+            state.creating = 1;
+            apply(&mut state, created(first + 1), &mut 0, &mut false);
+            assert_eq!(next_space_name(&state), third);
+
+            let prefix = second.trim_end_matches('3');
+            let mut new = old;
+            new.push(space(first, &format!("{prefix}2")));
+            new.push(space(first + 1, second));
+            apply(&mut state, listed(new), &mut 0, &mut false);
+            assert_eq!(next_space_name(&state), third);
+            assert!(state.made.is_empty());
+        }
     }
 
     /// A refused new space stops counting toward the next name.
