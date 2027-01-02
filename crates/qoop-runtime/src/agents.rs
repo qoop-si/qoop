@@ -2855,15 +2855,18 @@ fn identity_of(pid: Pid, generation: GenerationId) -> (AgentIdentity, LaunchRead
 
 /// The token a terminal's child is launched with.
 ///
-/// Not a secret in the cryptographic sense, and it does not need to be: it is handed to a
-/// child of a terminal we started, over an environment variable nobody else can read, and
-/// its job is to tell that child's observations apart from anybody else's.
+/// 256 random bits (ADR-015), so that no other terminal's child can guess it. Without the
+/// system's randomness the clock still tells two terminals apart, and the terminal opens.
 pub fn mint_token(stream: u32) -> CapabilityToken {
-    let nonce = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.subsec_nanos() as u64 ^ d.as_secs())
-        .unwrap_or(0);
-    CapabilityToken::new(format!("qoop-{stream}-{nonce:016x}"))
+    let random =
+        || Ok::<_, std::io::Error>(crate::paths::random_hex()? + &crate::paths::random_hex()?);
+    let nonce = random().unwrap_or_else(|_| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| format!("{:x}", d.as_nanos()))
+            .unwrap_or_default()
+    });
+    CapabilityToken::new(format!("qoop-{stream}-{nonce}"))
 }
 
 #[cfg(test)]
@@ -3802,6 +3805,9 @@ mod tests {
     fn every_terminal_gets_a_different_token() {
         let a = mint_token(1);
         let b = mint_token(2);
+        let random = |t: &CapabilityToken| t.as_str().rsplit('-').next().unwrap().len();
+        assert_eq!(random(&a), 64, "256 bits, as ADR-015 promises");
+        assert_ne!(a, mint_token(1), "nor the same one twice");
         assert_ne!(
             a, b,
             "a token that is the same for two terminals proves nothing"
