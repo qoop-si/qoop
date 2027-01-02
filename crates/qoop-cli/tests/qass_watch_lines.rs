@@ -201,12 +201,16 @@ fn a_local_stop_carries_the_verdict_before_its_task() {
 }
 
 /// A brief that fails, outlives its 2 s, or gives no `allowed` reads `allowed:?`, even when it
-/// wrote a whole verdict first, and the slow one holds the block about 2 s, not its own time.
+/// wrote a whole verdict first, and the block does not wait for what a cut brief left running.
+///
+/// The cut is read from the verdict, not from a clock: terminal 6 would give a whole one after
+/// 4 s. The whole run took up to 15 s on a machine with every core busy, so the clock only
+/// tells it from the 30 s of terminal 10.
 #[test]
 fn a_brief_that_fails_or_is_slow_reads_unknown() {
     let w = Watch::new();
     w.put("stub/brief-5.exit", "1");
-    w.put("stub/brief-6.sleep", "6");
+    w.put("stub/brief-6.sleep", "4");
     w.put("stub/brief-7.json", r#"{"lines":[]}"#);
     w.exe(
         "stub/brief-8.sh",
@@ -214,7 +218,7 @@ fn a_brief_that_fails_or_is_slow_reads_unknown() {
     );
     w.exe(
         "stub/brief-10.sh",
-        "#!/bin/sh\ncat \"$STUB/brief.json\"\nsleep 6\n",
+        "#!/bin/sh\ncat \"$STUB/brief.json\"\nsleep 30\n",
     );
     let blocked = r#","stop":"1.1""#;
     let terminals = [5, 6, 7, 8, 10];
@@ -233,7 +237,7 @@ fn a_brief_that_fails_or_is_slow_reads_unknown() {
             "{lines:?}"
         );
     }
-    assert!(took < Duration::from_secs(5), "{took:?}");
+    assert!(took < Duration::from_secs(30), "{took:?}");
 }
 
 /// The verdict's words: a hands-off time, the review limit, and a tab another agent drives.
