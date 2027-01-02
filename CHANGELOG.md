@@ -1,5 +1,38 @@
 # Changelog
 
+## [0.37.1](https://github.com/qoop-si/qoop/compare/v0.37.0...v0.37.1) (2027-01-02)
+
+
+### Fixed
+
+* **agents:** read an unreadable agent command line again ([8ead877](https://github.com/qoop-si/qoop/commit/8ead877c4d51db0216d7efba7c15c0525f8b08df))
+* **cli:** end quietly when the reader closes the pipe ([e0499d5](https://github.com/qoop-si/qoop/commit/e0499d52f69f4bb0adceb609e0e99cf2f65e8da5))
+* **cli:** install hooks and skills where the agent reads them ([1cd96a5](https://github.com/qoop-si/qoop/commit/1cd96a59094da261fb2a9f0324ee3f3e27e22bea))
+* **cli:** note the full path of a config folder from a variable ([7112d09](https://github.com/qoop-si/qoop/commit/7112d0921c19c5b8240376fa643cb6b85043807c))
+* **cli:** send the Enter of `qoop send --enter` after the text ([6a1e028](https://github.com/qoop-si/qoop/commit/6a1e0285a3a2ca2495a6944400e5844adde3a5b5))
+* **cli:** tell a plugin of a pane opened right after it subscribed ([049cb95](https://github.com/qoop-si/qoop/commit/049cb958c2171c98d91dfb8982c91569df92514b))
+* **cli:** uninstall hooks from a config folder named by a variable ([3ac7887](https://github.com/qoop-si/qoop/commit/3ac7887d630f0749e23fdd37833ad497d48e325b))
+* **daemon:** give memory back after chats are read ([ca44dd8](https://github.com/qoop-si/qoop/commit/ca44dd82a2f2704b767d8f1355be60b03dd17a0c))
+* **daemon:** keep the conversation of an agent killed early ([a2218fb](https://github.com/qoop-si/qoop/commit/a2218fb5777a301fae4375de4a9774ded58845c8))
+* **daemon:** save the history of a program that never stops printing ([144b302](https://github.com/qoop-si/qoop/commit/144b3022e9cea7279021f390445b7c47f782d517))
+* **daemon:** say how to put a good qoop.db back, move every history ([ad6b8bf](https://github.com/qoop-si/qoop/commit/ad6b8bf72ab6a5a60560ca5a4dcec14966cf4e8d))
+* **daemon:** take a paste whole or not at all ([e53194f](https://github.com/qoop-si/qoop/commit/e53194fbf8e831d1234c10ee93045d9ec5558d98))
+* **detect:** read an opencode side chat's permission panel ([b2b4727](https://github.com/qoop-si/qoop/commit/b2b47275acc216e53d6b1c97c3c20017a9b36406))
+* **idle:** count background shells under a custom status line ([2c35b83](https://github.com/qoop-si/qoop/commit/2c35b83340712c15e2e75c26e9a5f04fb3e81435))
+* keep histories of tabs an older qoop.db never held ([cdf2199](https://github.com/qoop-si/qoop/commit/cdf2199fa5f67f8c9bef289a50c493d1dc971ae7))
+* name a damaged qoop.db and what to do about it ([6ae605a](https://github.com/qoop-si/qoop/commit/6ae605a089653fdba4dd1bc9dca994900243f5ae))
+* **restore:** never bring two tabs back into one conversation ([ad7e425](https://github.com/qoop-si/qoop/commit/ad7e4258a284af157e18f48d1615ed06d5018fb2))
+* **terminal:** keep an accent written as its own code point ([fcb4751](https://github.com/qoop-si/qoop/commit/fcb475191cd6d4869e7dbdbe5d5aa17f3a710ba8))
+* **tui:** draw only inline pictures from remote tabs ([269810c](https://github.com/qoop-si/qoop/commit/269810c4d569ba0fefc7110aaf8aad0530469a6b))
+* **tui:** give two spaces made quickly two names ([8d8c409](https://github.com/qoop-si/qoop/commit/8d8c409552e634799e1f74caed7656797a23a152))
+* **tui:** take a paste of several lines as one paste ([38e7dc4](https://github.com/qoop-si/qoop/commit/38e7dc478dd7f28e6f8196ca16184d5691965e2f))
+
+
+### Faster
+
+* **agents:** print the watch again only for what its readers need ([adaa0b2](https://github.com/qoop-si/qoop/commit/adaa0b2ca3f7ddc48adfa9e459fdfe9960d3fd07))
+* **cli:** answer a screen read as soon as the live screen is there ([da1c1a3](https://github.com/qoop-si/qoop/commit/da1c1a3d74a9287da8e9cc3b2a16108a032b7ae5))
+
 ## [0.37.0](https://github.com/qoop-si/qoop/compare/v0.36.1...v0.37.0) (2027-01-02)
 
 
