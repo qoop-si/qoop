@@ -62,6 +62,10 @@ program.
 | `ctrl-a U` | whether an update is waiting, and how it installs |
 | `ctrl-a l` | repaint |
 
+A paste of several lines never presses enter in a program that reads bracketed paste, as coding
+agents and most shells do, nor in a field of qoop: a reply to a question keeps its lines until
+you send it, as one line, and a field of one line joins them with spaces.
+
 ## The desktop app
 
 The same prefix, then a key, works in the desktop window, and so do the app's own chords. A

@@ -437,6 +437,10 @@ struct Sgr {
 /// The SGR mouse reports in `bytes`, in order.
 fn sgr_reports(bytes: &[u8]) -> Vec<Sgr> {
     let mut out = Vec::new();
+    // What looks like one inside a paste is text.
+    if crate::input::pasted(bytes).is_some() {
+        return out;
+    }
     let mut from = 0;
     while let Some(start) = bytes[from..]
         .windows(3)
@@ -9794,6 +9798,8 @@ where
     // Focus reports (`CSI ? 1004 h`), so the interface knows when the person looked away,
     // and the questions about the terminal's own colours. See `input`.
     out.write_all(b"\x1b[?1004h")?;
+    // Bracketed paste: pasted lines come as one paste and never as typed enters.
+    out.write_all(b"\x1b[?2004h")?;
     if may_ask_terminal() {
         let tmux = std::env::var_os("TMUX").is_some();
         out.write_all(&crate::colorlevel::tmux_wrapped(ASK_COLORS, tmux))?;
@@ -10358,6 +10364,12 @@ where
                     if bytes.is_empty() {
                         continue;
                     }
+                    // A paste is a read of its own: what came after this part is the next one.
+                    let mut bytes = bytes;
+                    let rest = bytes.split_off(crate::input::first_part(&bytes));
+                    if !rest.is_empty() {
+                        replay.push_front((rest, false));
+                    }
                     // A ctrl+click on a link waits for the plugin host, and whatever is read
                     // after it waits behind it, in order (`LinkClick`). The replayed press
                     // is never held again.
@@ -10425,11 +10437,16 @@ where
                     // Ahead of the keystroke itself: a resize behind the input
                     // loses the race with the shell reading it.
                     drain_adopt_resize(&mut state, &mut control_seq, &mut seqs, &mut wr, &mut dirty).await?;
+                    let pasted = crate::input::pasted(&bytes)
+                        .map(|text| String::from_utf8_lossy(text).into_owned());
                     // Under the floor the screen shows no control, so no key acts on one
                     // unseen (an enter in a rename would send it): every key is dropped and
                     // what was typed stays as it was, but a detach still leaves.
                     if state.cols < screen::FLOOR.0 || state.lines < screen::FLOOR.1 {
-                        if keys.feed(&bytes).contains(&Action::Detach) || bytes.contains(&crate::keys::DETACH) {
+                        if pasted.is_none()
+                            && (keys.feed(&bytes).contains(&Action::Detach)
+                                || bytes.contains(&crate::keys::DETACH))
+                        {
                             return Ok(());
                         }
                         under_floor = true;
@@ -10444,6 +10461,28 @@ where
                         dirty = true;
                         continue;
                     }
+                    let bytes = match pasted {
+                        None => bytes,
+                        Some(text) => {
+                            keys.clear_prefix();
+                            dirty = true;
+                            match paste_to(&state) {
+                                PasteTo::Line => match pasted_line(&text) {
+                                    line if line.is_empty() => continue,
+                                    line => line.into_bytes(),
+                                },
+                                PasteTo::Answer => bytes,
+                                PasteTo::Nowhere => continue,
+                                PasteTo::Pane => {
+                                    paste_to_pane(
+                                        &mut state, text, &mut control_seq, &mut seqs, &mut wr,
+                                    )
+                                    .await?;
+                                    continue;
+                                }
+                            }
+                        }
+                    };
                     // The palette owns the keyboard while it is open: typing filters,
                     // enter goes, esc is back. A prefix or a detach inside it closes
                     // the palette and the bytes from there on are ordinary input, so
@@ -13329,7 +13368,7 @@ fn exit_trailer_with(drops: bool) -> Vec<u8> {
     if drops {
         out.extend_from_slice(client::STOP_DROPS);
     }
-    out.extend_from_slice(b"\x1b[?2031l\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l");
+    out.extend_from_slice(b"\x1b[?2031l\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l");
     out.extend_from_slice(b"\x1b[?25h\x1b[0m\x1b[?1049l");
     out
 }
@@ -13614,6 +13653,100 @@ fn items_text(items: Vec<(String, Option<std::path::PathBuf>)>) -> String {
     items.into_iter().map(|(typed, _)| typed).collect()
 }
 
+/// What a paste goes to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasteTo {
+    /// A field of one line.
+    Line,
+    /// The answer box of a question, which keeps the lines.
+    Answer,
+    /// What has the keyboard reads letters as commands: a paste is none.
+    Nowhere,
+    /// The program in the focused terminal.
+    Pane,
+}
+
+/// What a paste goes to now: whoever has the keyboard, asked in the order the keys ask.
+fn paste_to(state: &State) -> PasteTo {
+    let line = |field: bool| match field {
+        true => PasteTo::Line,
+        false => PasteTo::Nowhere,
+    };
+    let modes = &state.modes;
+    if state.palette.is_some() {
+        PasteTo::Line
+    } else if state.menu.is_some() {
+        line(matches!(state.menu_kind, MenuKind::Agents { .. }))
+    } else if state.reading.is_some() {
+        line(state.keys_query.is_some())
+    } else if state.prompt.is_some() {
+        PasteTo::Line
+    } else if state.armed.is_some() || modes.confirm_close.is_some() || modes.resizing {
+        PasteTo::Nowhere
+    } else if let Some(nav) = &modes.side {
+        line(nav.typing && modes.side_ask.is_none())
+    } else if let Some(copy) = &modes.copy {
+        line(copy.query.is_some())
+    } else if state.answer.is_some() {
+        PasteTo::Nowhere
+    } else if state.focus {
+        PasteTo::Pane
+    } else if state.tabq_focused() || state.asks_focused() {
+        match state.asks.typing() {
+            true => PasteTo::Answer,
+            false => PasteTo::Nowhere,
+        }
+    } else if state.clock_focused() {
+        line(state.clock.form.is_some())
+    } else {
+        PasteTo::Pane
+    }
+}
+
+/// A paste as a field of one line takes it: every line end and tab a space, and no other
+/// control character, so nothing in it is a key.
+fn pasted_line(text: &str) -> String {
+    text.trim()
+        .replace("\r\n", " ")
+        .chars()
+        .map(|c| {
+            if matches!(c, '\r' | '\n' | '\t') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .filter(|c| !c.is_control())
+        .collect()
+}
+
+/// A paste into the focused terminal, as typing there but for the brackets, which the daemon
+/// puts on when the program asked for them.
+async fn paste_to_pane(
+    state: &mut State,
+    text: String,
+    control_seq: &mut u32,
+    seqs: &mut std::collections::BTreeMap<u32, u32>,
+    wr: &mut (impl AsyncWriteExt + Unpin),
+) -> io::Result<()> {
+    if state.focus {
+        close_focus(state);
+    }
+    state.message = None;
+    let focused = state.focused;
+    if focused == 0 || text.is_empty() {
+        return Ok(());
+    }
+    // A line end is the enter key's byte, as xterm and tmux paste it: with no brackets it is
+    // that key, and a program that reads brackets takes either.
+    let text = text.replace("\r\n", "\r").replace('\n', "\r");
+    let now = std::time::Instant::now();
+    state.chat.typed(focused, b"", now);
+    state.chat.to_newest(focused);
+    state.microphone.key(focused, now);
+    drop_into(state, focused, vec![(text, None)], control_seq, seqs, wr).await
+}
+
 /// A talk line pasted into qass's input, shown there as typing is when its tab shows Chat.
 async fn paste_talk(
     state: &mut State,
@@ -13629,6 +13762,12 @@ async fn paste_talk(
     Ok(())
 }
 
+/// The most of a paste one message carries, so that one paste is one pair of brackets: four
+/// times that on the wire (bytes travel as JSON numbers), well under what a message may be.
+/// ponytail: a longer one arrives as several pastes, each in brackets; streaming it inside one
+/// pair needs the daemon to be told where a paste ends.
+const PASTE_PIECE: usize = 128 * 1024;
+
 /// `text` pasted into `terminal` as a person pastes it, which counts as typing there.
 async fn paste_into(
     focused: u32,
@@ -13638,13 +13777,20 @@ async fn paste_into(
     typed_at: &mut std::collections::BTreeMap<u32, std::time::Instant>,
 ) -> io::Result<()> {
     typed_at.insert(focused, std::time::Instant::now());
-    for piece in client::split_input(text.as_bytes()) {
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut cut = rest.len().min(PASTE_PIECE);
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        let (piece, after) = rest.split_at(cut);
+        rest = after;
         // A paste, so the daemon puts the markers on when the program asked for them: an
         // agent attaches a picture whose path is pasted and keeps a typed one as text.
         wr.write_all(&client::encode_command_to(
             focused,
             &ClientWire::Paste {
-                bytes: piece.to_vec(),
+                bytes: piece.as_bytes().to_vec(),
             },
             seqs.entry(focused).or_default(),
         )?)
@@ -14206,10 +14352,9 @@ fn palette_key(state: &mut State, bytes: &[u8]) -> PaletteOutcome {
                 palette.backspace();
                 i += 1;
             }
-            // Tab, the next filter. Only as a read of its own: a tab inside a paste is
-            // text the palette cannot hold, dropped as any control byte is.
-            // ponytail: no bracketed paste here, so two tabs batched into one read (ssh,
-            // autorepeat) are dropped too; turn on ?2004 if that ever bites.
+            // Tab, the next filter. Only as a read of its own: a terminal with no bracketed
+            // paste sends a tab inside a paste like this, dropped as any control byte is.
+            // ponytail: two tabs batched into one read (ssh, autorepeat) are dropped too.
             b'\t' if buf.len() == 1 => {
                 palette.cycle(true);
                 i += 1;
@@ -18065,7 +18210,7 @@ mod tests {
     fn leaving_shows_the_cursor_resets_and_leaves_last() {
         assert_eq!(
             exit_trailer_with(false),
-            b"\x1b[?2031l\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l"
+            b"\x1b[?2031l\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1002l\x1b[?1000l\x1b[?25h\x1b[0m\x1b[?1049l"
                 .to_vec(),
             "the exit sequence changed shape"
         );
@@ -22762,6 +22907,71 @@ mod tests {
         assert!(!sent.contains("\"paste\""), "typed the local path: {sent}");
         assert!(matches!(state.picture_work.as_slice(), [(_, Some(p))] if *p == png));
         assert!(state.pictures.busy(remote));
+    }
+
+    /// Lines pasted into a terminal go as one paste, even a long one, never as typed keys;
+    /// the daemon puts the brackets on when the program asked for them.
+    #[tokio::test]
+    async fn a_paste_into_a_terminal_is_one_paste_message() {
+        let mut state = tiled_state();
+        state.focus = true;
+        let (mut wire, mut control) = (Vec::new(), 0);
+        let mut seqs = std::collections::BTreeMap::new();
+        let text = "a\nb\rc\r\nd".to_string();
+        paste_to_pane(&mut state, text, &mut control, &mut seqs, &mut wire)
+            .await
+            .unwrap();
+        let sent = ClientWire::Paste {
+            bytes: b"a\rb\rc\rd".to_vec(),
+        };
+        let sent = client::encode_command_to(state.focused, &sent, &mut 0).unwrap();
+        assert_eq!(wire, sent.to_vec());
+        assert!(!state.focus, "the list closes, as on a key");
+        // Longer than a typed message may be, still one; longer than a paste message, cut
+        // between characters.
+        let pastes = async |text: String| {
+            let (mut wire, mut seqs) = (Vec::new(), std::collections::BTreeMap::new());
+            let mut typed = std::collections::BTreeMap::new();
+            paste_into(1, &text, &mut seqs, &mut wire, &mut typed)
+                .await
+                .unwrap();
+            wire.windows(7).filter(|w| w == b"\"paste\"").count()
+        };
+        assert_eq!(pastes("x".repeat(client::MAX_INPUT_MESSAGE * 3)).await, 1);
+        assert_eq!(pastes("\u{20ac}".repeat(PASTE_PIECE / 2)).await, 2);
+    }
+
+    /// A paste goes to the field that is typed in, as one line, and is never a command of what
+    /// has the keyboard.
+    #[test]
+    fn a_paste_goes_to_the_field_that_is_typed_in_and_is_never_a_command() {
+        let text = " fix\tthe\r\nlogin\x11\x01d\x1b[201~\rnow\r";
+        let line = pasted_line(text);
+        assert_eq!(line, "fix the logind[201~ now");
+
+        let mut s = tiled_state();
+        assert_eq!(paste_to(&s), PasteTo::Pane);
+        s.prompt = Some(Prompt::new(Naming::Terminal, ""));
+        assert_eq!(paste_to(&s), PasteTo::Line);
+        assert!(matches!(
+            prompt_key(&mut s, line.as_bytes()),
+            PromptOutcome::Typing
+        ));
+        let name = s.prompt.take().expect("still open").text;
+        assert!(name.starts_with("fix the login"), "{name:?}");
+        s.palette = Some(palette::Palette::default());
+        assert_eq!(paste_to(&s), PasteTo::Line);
+        s.palette = None;
+        s.armed = Some(1);
+        assert_eq!(paste_to(&s), PasteTo::Nowhere);
+        s.armed = None;
+        s.modes.resizing = true;
+        assert_eq!(paste_to(&s), PasteTo::Nowhere);
+        s.modes.resizing = false;
+        s.reading = Some(Reading::Keybinds);
+        assert_eq!(paste_to(&s), PasteTo::Nowhere);
+        s.keys_query = Some(String::new());
+        assert_eq!(paste_to(&s), PasteTo::Line);
     }
 
     #[tokio::test]
@@ -32550,6 +32760,11 @@ mod tests {
             [next.as_slice(), up.as_slice()].concat()
         );
         assert!(!swallow, "a new press ends it, and what follows is its own");
+
+        // A paste read meanwhile is text, whatever it holds.
+        let paste = [b"\x1b[200~".as_slice(), &drag, &up, b"\x1b[201~"].concat();
+        let mut link = held(vec![paste.clone()]);
+        assert_eq!(link.answered(7, &Link::Taken), [(paste, false)]);
     }
 
     /// What a held click gave back is read before anything the terminal sent after.
