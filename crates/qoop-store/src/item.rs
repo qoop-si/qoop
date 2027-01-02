@@ -8,7 +8,7 @@
 //! Its column on the board is never stored: it is read from what happened (`state`), so
 //! no write can leave an item in a column its record contradicts.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
@@ -1015,10 +1015,17 @@ impl Store {
         if old.iter().map(|s| &s.text).eq(list.iter()) {
             return Ok(false);
         }
-        let ticks: HashMap<&str, i64> = old
-            .iter()
-            .filter_map(|s| Some((s.text.as_str(), s.done_at?)))
-            .collect();
+        // Two steps may share a text, and a tick is one line's: each old line, ticked or not,
+        // goes to one new line, in order. With fewer lines than before, the first ones are the
+        // ones taken to be gone: a step to tick again is better than one nobody did.
+        let mut ticks: HashMap<&str, VecDeque<Option<i64>>> = HashMap::new();
+        for s in &old {
+            ticks.entry(&s.text).or_default().push_back(s.done_at);
+        }
+        for (text, had) in &mut ticks {
+            let kept = list.iter().filter(|s| s == text).count();
+            had.drain(..had.len().saturating_sub(kept));
+        }
         tx.execute("DELETE FROM task_step WHERE task = ?1", params![item])?;
         for (i, text) in list.iter().enumerate() {
             tx.execute(
@@ -1032,7 +1039,10 @@ impl Store {
                     if is_phase(text) {
                         Some(now)
                     } else {
-                        ticks.get(text.as_str()).copied()
+                        ticks
+                            .get_mut(text.as_str())
+                            .and_then(VecDeque::pop_front)
+                            .flatten()
                     }
                 ],
             )?;
@@ -1982,6 +1992,26 @@ mod tests {
         assert!(s.set_task_goal(own, long, 15).unwrap());
         assert_eq!(s.task_events(own, None, 1).unwrap()[0].body, long);
         assert_eq!(s.open_task_of(t).unwrap().unwrap().goal, long);
+    }
+
+    /// Two steps with one text: the tick of the first is not given to the second too.
+    #[test]
+    fn a_tick_stays_with_one_of_two_steps_that_read_the_same() {
+        let (s, ws, _) = setup();
+        let (item, _) = s.add_item(ws, "ship", "", None, 10).unwrap();
+        let set = |v: &[&str], now| {
+            let list: Vec<_> = v.iter().map(|s| s.to_string()).collect();
+            assert!(s.set_steps(item, &list, now).unwrap());
+            let card = s.item_card(item, now).unwrap().unwrap();
+            card.steps.iter().map(|s| s.done_at).collect::<Vec<_>>()
+        };
+        set(&["build", "test", "ship", "test"], 11);
+        assert!(s.check_step(item, 2, true, 12).unwrap());
+        assert_eq!(
+            set(&["build", "test", "ship", "test", "tell"], 13),
+            [None, Some(12), None, None, None]
+        );
+        assert_eq!(set(&["ship", "test"], 14), [None, None]);
     }
 
     /// Setting the list replaces it; an unchanged text keeps its tick wherever it moved;
