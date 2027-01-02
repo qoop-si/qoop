@@ -103,7 +103,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-hook.sh",
             config: ".claude/settings.json",
             instead: None,
-            home_env: &[],
+            home_env: &[("CLAUDE_CONFIG_DIR", 1)],
             shape: Shape::Nested {
                 // Claude's hook reads the event name from its payload, so every entry is
                 // the same command and the mapping lives in the script.
@@ -129,7 +129,7 @@ fn targets() -> Vec<Target> {
             file: "qoop-codex-hook.sh",
             config: ".codex/hooks.json",
             instead: None,
-            home_env: &[],
+            home_env: &[("CODEX_HOME", 1)],
             shape: Shape::Nested {
                 // Codex runs a hook per event, so which state each event means is an
                 // argument here; the script reads the event name only to label the
@@ -360,29 +360,67 @@ fn key_of(target: &Target) -> &'static str {
     }
 }
 
-/// Every file an entry of this agent's could be in, each with where its event map sits.
+/// Every file this agent could read an entry from, each with where its event map sits.
 fn configs_of(target: &Target, home: &Path) -> Vec<(PathBuf, bool)> {
     let mut files = vec![(config_path(target, home), false)];
     files.extend(target.instead.map(|file| (home.join(file), true)));
     files
 }
 
+/// [`configs_of`], and the file in the agent's default folder when its variable names another:
+/// an install from before the variable was set, or honoured, wrote there, and an entry left in
+/// it would run a script the uninstall deletes.
+fn configs_to_clean(target: &Target, home: &Path) -> Vec<(PathBuf, bool)> {
+    let mut files = configs_of(target, home);
+    let default = home.join(target.config);
+    if files.iter().all(|(file, _)| *file != default) {
+        files.push((default, false));
+    }
+    files
+}
+
 /// The agent's own configuration file, under its home variable when the person set one.
 fn config_path(target: &Target, home: &Path) -> PathBuf {
-    config_path_in(target, home, |var| std::env::var_os(var))
+    config_path_in(target, home, agent_var)
+}
+
+/// A variable of an agent's, as this process has it. Not read in a unit test, which would
+/// write into the folders of whoever runs the suite.
+fn agent_var(name: &str) -> Option<std::ffi::OsString> {
+    (!cfg!(test)).then(|| std::env::var_os(name)).flatten()
+}
+
+/// Where a path of this agent's, such as `.claude/skills`, is: under its home variable when
+/// the person set one, as its hooks are.
+pub(crate) fn agent_path(agent: &str, path: &str, home: &Path) -> PathBuf {
+    let env = targets()
+        .into_iter()
+        .find(|t| t.agent == agent)
+        .map_or(&[][..], |t| t.home_env);
+    moved(env, path, home, agent_var)
 }
 
 /// The same, with the variables read through `var`, so a test need not set them for the
 /// process.
-///
-/// A leading `~` is the home directory, as a shell would have expanded it: a value set in a
-/// file the shell never read arrives with it still in place.
 fn config_path_in(
     target: &Target,
     home: &Path,
     var: impl Fn(&str) -> Option<std::ffi::OsString>,
 ) -> PathBuf {
-    let moved = target.home_env.iter().find_map(|&(name, replaced)| {
+    moved(target.home_env, target.config, home, var)
+}
+
+/// `path` under `home`, or under the first of these variables that is set.
+///
+/// A leading `~` is the home directory, as a shell would have expanded it: a value set in a
+/// file the shell never read arrives with it still in place.
+fn moved(
+    home_env: &[(&str, usize)],
+    path: &str,
+    home: &Path,
+    var: impl Fn(&str) -> Option<std::ffi::OsString>,
+) -> PathBuf {
+    let moved = home_env.iter().find_map(|&(name, replaced)| {
         let dir = PathBuf::from(var(name).filter(|dir| !dir.is_empty())?);
         Some(match dir.strip_prefix("~") {
             Ok(rest) => (home.join(rest), replaced),
@@ -390,13 +428,10 @@ fn config_path_in(
         })
     });
     match moved {
-        Some((dir, replaced)) => dir.join(
-            Path::new(target.config)
-                .iter()
-                .skip(replaced)
-                .collect::<PathBuf>(),
-        ),
-        None => home.join(target.config),
+        Some((dir, replaced)) => {
+            dir.join(Path::new(path).iter().skip(replaced).collect::<PathBuf>())
+        }
+        None => home.join(path),
     }
 }
 
@@ -789,7 +824,8 @@ fn install(args: &[String]) -> std::io::Result<()> {
         let mut replaced_old = false;
         // Only once the new entry is in: an agent keeps its old hook rather than none.
         let cleanup = if edited.is_ok() && qoop_runtime::legacy::migrating() {
-            remove_everywhere(&target, &home, &old_script(&target), false)
+            let files = configs_of(&target, &home);
+            remove_everywhere(&target, files, &old_script(&target), false)
         } else {
             Vec::new()
         };
@@ -823,19 +859,22 @@ fn install(args: &[String]) -> std::io::Result<()> {
             );
         }
         // Said, never changed for the person: it widens what Codex may reach. Quiet once set.
-        let codex_home = std::env::var_os("CODEX_HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".codex"));
-        let reachable = std::fs::read_to_string(codex_home.join("config.toml")).is_ok_and(|c| {
+        let codex_config = agent_path("codex", ".codex/config.toml", &home);
+        let reachable = std::fs::read_to_string(&codex_config).is_ok_and(|c| {
             c.lines()
                 .any(|l| l.replace(' ', "") == "network_access=true")
         });
         if target.agent == "codex" && !reachable {
             println!(
                 "  {:<10} its workspace-write sandbox keeps qoop's socket out of reach; set \
-                 sandbox_workspace_write.network_access = true in ~/.codex/config.toml, or run \
+                 sandbox_workspace_write.network_access = true in {}, or run \
                  it with full access, for qoop commands from inside Codex",
-                ""
+                "",
+                match codex_config.strip_prefix(&home) {
+                    Ok(rest) => Path::new("~").join(rest),
+                    Err(_) => codex_config.clone(),
+                }
+                .display()
             );
         }
     }
@@ -1031,10 +1070,11 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
         let mut failed = false;
         if qoop_runtime::legacy::migrating() {
             let old = old_script(&target);
-            let _ = remove_everywhere(&target, &home, &old, false);
+            let _ = remove_everywhere(&target, configs_to_clean(&target, &home), &old, false);
             let _ = std::fs::remove_file(&old);
         }
-        for (config, outcome) in remove_everywhere(&target, &home, &script, true) {
+        let files = configs_to_clean(&target, &home);
+        for (config, outcome) in remove_everywhere(&target, files, &script, true) {
             let shown = config.strip_prefix(&home).unwrap_or(&config).display();
             match outcome {
                 Ok(true) => {
@@ -1066,11 +1106,11 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
 /// left behind in the other file would point at a script uninstall deletes.
 fn remove_everywhere(
     target: &Target,
-    home: &Path,
+    files: Vec<(PathBuf, bool)>,
     script: &Path,
     rules: bool,
 ) -> Vec<(PathBuf, std::io::Result<bool>)> {
-    configs_of(target, home)
+    files
         .into_iter()
         .map(|(config, at_root)| {
             let key = (!at_root).then_some(key_of(target));
@@ -2878,7 +2918,8 @@ mod tests {
             registered(&droid, home.path(), home.path()),
             "status must still see the entry in settings.json"
         );
-        let outcomes = remove_everywhere(&droid, home.path(), &script, true);
+        let outcomes =
+            remove_everywhere(&droid, configs_to_clean(&droid, home.path()), &script, true);
         assert!(
             outcomes
                 .iter()
@@ -2902,6 +2943,8 @@ mod tests {
             PathBuf::from("/home/u/.qoder/settings.json")
         );
         for (agent, var) in [
+            ("claude", "CLAUDE_CONFIG_DIR"),
+            ("codex", "CODEX_HOME"),
             ("copilot", "COPILOT_HOME"),
             ("qwen", "QWEN_HOME"),
             ("qodercli", "QODER_CONFIG_DIR"),

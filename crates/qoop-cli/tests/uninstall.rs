@@ -281,3 +281,66 @@ fn a_hook_file_that_stays_keeps_its_script() {
     assert!(said.contains("not removed from .grok/hooks"), "{said}");
     assert!(script.exists(), "its script was taken away");
 }
+
+/// Hooks and skills go where `CLAUDE_CONFIG_DIR` and `CODEX_HOME` say the agents read them, and
+/// an uninstall also takes out what an install without the variables left in the default folders.
+#[test]
+fn hooks_and_skills_follow_the_agents_own_folders() {
+    let m = Machine::new();
+    let moved = |args: &[&str]| {
+        let out = m
+            .command(m.path("h/.local/bin").to_str().expect("utf8"))
+            .env("CLAUDE_CONFIG_DIR", m.path("claude"))
+            .env("CODEX_HOME", m.path("codex"))
+            .args(args)
+            .output()
+            .expect("run qoop");
+        assert!(out.status.success(), "{}", said(&out));
+        said(&out)
+    };
+    // Whether each agent's hook and its two skills are in this folder.
+    let there = |claude: &str, codex: &str| {
+        let has = |file: String, text: &str| {
+            std::fs::read_to_string(m.path(&file)).is_ok_and(|body| body.contains(text))
+        };
+        [
+            has(format!("{claude}/settings.json"), "qoop-hook.sh"),
+            has(format!("{codex}/hooks.json"), "qoop-codex-hook.sh"),
+            has(format!("{claude}/skills/qoop/SKILL.md"), ""),
+            has(format!("{claude}/skills/qoop-move/SKILL.md"), ""),
+            has(format!("{codex}/skills/qoop/SKILL.md"), ""),
+            has(format!("{codex}/skills/qoop-move/SKILL.md"), ""),
+        ]
+    };
+    let installed = |status: &str, agent: &str| {
+        status
+            .lines()
+            .any(|l| l.split_whitespace().eq([agent, "installed"]))
+    };
+    let agents = ["claude", "codex"];
+    for what in ["hooks", "skills"] {
+        moved(&[what, "install", "claude", "codex"]);
+    }
+    assert_eq!(there("claude", "codex"), [true; 6]);
+    assert_eq!(there("h/.claude", "h/.codex"), [false; 6]);
+    for what in ["hooks", "skills"] {
+        let (with, without) = (moved(&[what, "status"]), said(&m.qoop(&[what, "status"])));
+        for agent in agents {
+            assert!(installed(&with, agent), "{with}");
+            assert!(!installed(&without, agent), "{without}");
+        }
+        assert!(
+            moved(&[what, "install", "claude", "codex"]).contains("already installed"),
+            "a second install changes nothing"
+        );
+        m.qoop(&[what, "install", "claude", "codex"]);
+    }
+    assert_eq!(there("claude", "codex"), [true; 6]);
+    assert_eq!(there("h/.claude", "h/.codex"), [true; 6]);
+    for what in ["hooks", "skills"] {
+        moved(&[what, "uninstall", "claude", "codex"]);
+    }
+    assert_eq!(there("claude", "codex"), [false; 6]);
+    assert_eq!(there("h/.claude", "h/.codex"), [false; 6]);
+    assert!(m.path("h/.claude/skills/neighbour/SKILL.md").exists());
+}
