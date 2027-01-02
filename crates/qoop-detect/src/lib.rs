@@ -1691,6 +1691,27 @@ contains = "esc to interrupt"
     }
 
     #[test]
+    fn an_opencode_side_chat_permission_reads_blocked_with_a_cut_hint() {
+        let mut rows = vec![
+            "  ┃",
+            "  ┃  △ Permission required · from Fix the build",
+            "  ┃",
+            "  ┃   Allow once   Allow always   Reject       ctrl+f fullscreen  ⇆ sel",
+            "  ┃",
+        ];
+        let v = verdict("opencode", &rows).expect("a verdict");
+        assert_eq!(v.state, AgentRuntimeState::Blocked, "{v:?}");
+        // Quoted in an answer, the composer is under it.
+        rows.extend(["  ┃", "  ┃  Ask anything… \"Fix a bug\"", "  ┃"]);
+        let v = verdict("opencode", &rows);
+        assert!(
+            v.as_ref()
+                .is_none_or(|v| v.state != AgentRuntimeState::Blocked),
+            "{v:?}"
+        );
+    }
+
+    #[test]
     fn a_live_opencode_permission_reads_blocked_at_every_stage() {
         let inline = [
             "  ┃",
