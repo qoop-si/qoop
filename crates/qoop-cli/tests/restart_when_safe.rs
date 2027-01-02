@@ -1150,10 +1150,10 @@ fn a_stream_of_lines_through_the_move_loses_none_and_repeats_none() {
     d.send(
         1,
         "i=1; while [ $i -le 600 ]; do echo LINE-$i; \
-         if [ $((i % 20)) = 0 ]; then sleep 0.1; fi; i=$((i+1)); done; echo ENDED-600",
+         if [ $((i % 20)) = 0 ]; then sleep 0.1; fi; i=$((i+1)); done; echo ENDED-$((300*2))",
     );
     // The first burst is on its way; the stream goes on for about three seconds more.
-    d.wait_for_screen(1, "LINE-");
+    d.wait_for_screen(1, "LINE-1");
     let _ = d.arm(NEXT);
     wait_for_starts(&d, 2, Duration::from_secs(20));
     let log = std::fs::read_to_string(&d.log).unwrap_or_default();
