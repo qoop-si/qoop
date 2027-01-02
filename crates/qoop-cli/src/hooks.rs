@@ -369,14 +369,37 @@ fn configs_of(target: &Target, home: &Path) -> Vec<(PathBuf, bool)> {
 
 /// [`configs_of`], and the file in the agent's default folder when its variable names another:
 /// an install from before the variable was set, or honoured, wrote there, and an entry left in
-/// it would run a script the uninstall deletes.
-fn configs_to_clean(target: &Target, home: &Path) -> Vec<(PathBuf, bool)> {
+/// it would run a script the uninstall deletes. So would one in a folder the variable named
+/// then and not now, which is why an install [notes](note_config) it.
+fn configs_to_clean(target: &Target, home: &Path, dir: &Path) -> Vec<(PathBuf, bool)> {
     let mut files = configs_of(target, home);
-    let default = home.join(target.config);
-    if files.iter().all(|(file, _)| *file != default) {
-        files.push((default, false));
+    let noted = std::fs::read_to_string(noted_configs(target, dir)).unwrap_or_default();
+    for file in noted
+        .lines()
+        .map(PathBuf::from)
+        .chain([home.join(target.config)])
+    {
+        if files.iter().all(|(known, _)| *known != file) {
+            files.push((file, false));
+        }
     }
     files
+}
+
+/// The list of this agent's files outside its default folder that hold an entry, one a line.
+fn noted_configs(target: &Target, dir: &Path) -> PathBuf {
+    dir.join(format!("{}.configs", target.agent))
+}
+
+/// Remember `config` for the uninstall when a variable put it outside the default folder.
+fn note_config(target: &Target, home: &Path, dir: &Path, config: &Path) -> std::io::Result<()> {
+    let list = noted_configs(target, dir);
+    let noted = std::fs::read_to_string(&list).unwrap_or_default();
+    let known = noted.lines().any(|line| Path::new(line) == config);
+    if known || config == home.join(target.config) {
+        return Ok(());
+    }
+    std::fs::write(&list, format!("{noted}{}\n", config.display()))
 }
 
 /// The agent's own configuration file, under its home variable when the person set one.
@@ -914,6 +937,9 @@ fn install_one(target: &Target, home: &Path, dir: &Path) -> std::io::Result<std:
     let script = dir.join(target.file);
     write_script(&script, target.body)?;
     let (config, at_root) = config_of(target, home);
+    if !at_root {
+        note_config(target, home, dir, &config)?;
+    }
     Ok(edit(&config, target, &script, at_root))
 }
 
@@ -1070,10 +1096,10 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
         let mut failed = false;
         if qoop_runtime::legacy::migrating() {
             let old = old_script(&target);
-            let _ = remove_everywhere(&target, configs_to_clean(&target, &home), &old, false);
+            let _ = remove_everywhere(&target, configs_to_clean(&target, &home, &dir), &old, false);
             let _ = std::fs::remove_file(&old);
         }
-        let files = configs_to_clean(&target, &home);
+        let files = configs_to_clean(&target, &home, &dir);
         for (config, outcome) in remove_everywhere(&target, files, &script, true) {
             let shown = config.strip_prefix(&home).unwrap_or(&config).display();
             match outcome {
@@ -1094,8 +1120,11 @@ fn uninstall(args: &[String]) -> std::io::Result<()> {
         let _ = std::fs::remove_file(&script);
         // The permissions went with the hooks, in the same rewrite; kept while a file could
         // not be edited, so a second uninstall still knows they are ours.
-        if target.agent == "claude" && !failed {
-            let _ = std::fs::remove_file(dir.join(ALLOW_MARKER));
+        if !failed {
+            let _ = std::fs::remove_file(noted_configs(&target, &dir));
+            if target.agent == "claude" {
+                let _ = std::fs::remove_file(dir.join(ALLOW_MARKER));
+            }
         }
     }
     Ok(())
@@ -2918,8 +2947,12 @@ mod tests {
             registered(&droid, home.path(), home.path()),
             "status must still see the entry in settings.json"
         );
-        let outcomes =
-            remove_everywhere(&droid, configs_to_clean(&droid, home.path()), &script, true);
+        let outcomes = remove_everywhere(
+            &droid,
+            configs_to_clean(&droid, home.path(), home.path()),
+            &script,
+            true,
+        );
         assert!(
             outcomes
                 .iter()

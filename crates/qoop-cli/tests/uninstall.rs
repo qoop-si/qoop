@@ -343,4 +343,9 @@ fn hooks_and_skills_follow_the_agents_own_folders() {
     assert_eq!(there("claude", "codex"), [false; 6]);
     assert_eq!(there("h/.claude", "h/.codex"), [false; 6]);
     assert!(m.path("h/.claude/skills/neighbour/SKILL.md").exists());
+    // An uninstall without the variables deletes the scripts, so it takes these out as well.
+    moved(&["hooks", "install", "claude", "codex"]);
+    assert_eq!(there("claude", "codex")[..2], [true; 2]);
+    m.qoop(&["hooks", "uninstall", "claude", "codex"]);
+    assert_eq!(there("claude", "codex")[..2], [false; 2]);
 }
