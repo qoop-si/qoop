@@ -12915,7 +12915,9 @@ fn spawn_history_writer(
         {
             let _ = commands.try_send(ClientCommand::Refresh);
         }
-        let mut unflushed = false;
+        // When what is buffered goes to disk: counted from the first row of it, so a program
+        // that never stops printing cannot put it off.
+        let mut due: Option<tokio::time::Instant> = None;
         // The last flush somebody asked for that has been answered.
         let mut flushed_to = 0u64;
         loop {
@@ -12931,13 +12933,12 @@ fn spawn_history_writer(
             // took a hundred idle terminals from nothing at all to 80 milliseconds of CPU a
             // minute against a 50 millisecond budget. Nothing buffered, nothing to wake up
             // for.
-            let woken = if unflushed {
-                tokio::time::timeout(HISTORY_FLUSH_INTERVAL, spill.wait())
-                    .await
-                    .is_ok()
-            } else {
-                spill.wait().await;
-                true
+            let woken = match due {
+                Some(at) => tokio::time::timeout_at(at, spill.wait()).await.is_ok(),
+                None => {
+                    spill.wait().await;
+                    true
+                }
             };
             // Asked before the take: asked after, the terminal could push its last rows
             // and go in between, and the writer would leave them in the ring.
@@ -12960,7 +12961,7 @@ fn spawn_history_writer(
             if rows.is_empty() {
                 // The terminal is gone and took its handle with it: nothing will arrive
                 // again, so flush what is buffered and let the files go.
-                if unflushed && (!woken || finished || asked > flushed_to) {
+                if due.is_some() && (!woken || finished || asked > flushed_to) {
                     let flushed = crate::blocking::run(move || {
                         let _ = history.flush();
                         history
@@ -12970,7 +12971,7 @@ fn spawn_history_writer(
                         Ok(h) => history = h,
                         Err(_) => return,
                     }
-                    unflushed = false;
+                    due = None;
                 }
                 if asked > flushed_to {
                     spill.flushed_to(asked);
@@ -13014,7 +13015,7 @@ fn spawn_history_writer(
             match written {
                 Ok((h, Ok(truncated))) => {
                     history = h;
-                    unflushed = true;
+                    due.get_or_insert_with(|| tokio::time::Instant::now() + HISTORY_FLUSH_INTERVAL);
                     // How many rows are behind the screen now. Published here because this
                     // is the one place that knows, and read by every snapshot, so a client
                     // scrolled back can hold its place while the terminal keeps printing
@@ -13055,14 +13056,15 @@ fn spawn_history_writer(
             // wake this again, so it ends here rather than parking for good, which a
             // failed write (a full disk) otherwise made it do.
             if finished {
-                if unflushed {
+                if due.is_some() {
                     let _ = crate::blocking::run(move || history.flush()).await;
                 }
                 spill.flushed_to(asked);
                 return;
             }
-            // Asked for: on disk before the answer, not at the next timer.
-            if asked > flushed_to {
+            // Asked for: on disk before the answer, not at the next timer. And due, which a
+            // steady stream never leaves to the timer above.
+            if asked > flushed_to || due.is_some_and(|at| at <= tokio::time::Instant::now()) {
                 let flushed = crate::blocking::run(move || {
                     let _ = history.flush();
                     history
@@ -13072,7 +13074,7 @@ fn spawn_history_writer(
                     Ok(h) => history = h,
                     Err(_) => return,
                 }
-                unflushed = false;
+                due = None;
                 spill.flushed_to(asked);
                 flushed_to = asked;
             }
@@ -16442,6 +16444,37 @@ mod flush_tests {
             .unwrap()
             .insert(stream, ring.flusher());
         (ring, done)
+    }
+
+    /// A program that prints more often than the flush interval has its rows on disk while it
+    /// prints: a crash loses at most the interval, and scrolling up finds them.
+    #[tokio::test]
+    async fn a_steady_stream_reaches_the_disk_while_it_streams() {
+        let dir = tempfile::tempdir().expect("dir");
+        let ring = crate::spill::SpillRing::new();
+        let (commands, _kept) = tokio::sync::mpsc::channel(8);
+        super::spawn_history_writer(
+            dir.path().to_path_buf(),
+            ring.clone(),
+            std::sync::Arc::default(),
+            commands.downgrade(),
+            watch::channel(()).0,
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            ring.push(["a row".to_string()]);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            if !qoop_store::History::open(dir.path())
+                .expect("history")
+                .is_empty()
+            {
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "nothing reached the disk while rows kept coming"
+            );
+        }
     }
 
     #[tokio::test]
