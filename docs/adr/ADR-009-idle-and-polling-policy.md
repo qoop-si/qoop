@@ -105,15 +105,13 @@ correct within a stated bound.
 
 ### The adaptive probe, Linux only
 
-One `read` of `/proc/<pid>/stat` per terminal per interval, where the interval is a
-function of observed stability:
+One `read` of `/proc/<pid>/stat` per terminal per interval. Any activity sets the interval to
+50 ms, each quiet probe doubles it, up to a floor of 60 s (`next_probe`):
 
 ```text
-after any activity        50 ms
-stable for 1 s            250 ms
-stable for 10 s           2 s
-stable for 60 s           15 s
-stable for 10 min         60 s   (floor)
+quiet for 1 s             about 1 s
+quiet for 10 s            about 10 s
+quiet for 100 s or more   60 s   (floor)
 ```
 
 Correctness bound: after a terminal quiesces, its foreground process must be correct within
