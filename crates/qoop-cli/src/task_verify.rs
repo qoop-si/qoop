@@ -683,7 +683,7 @@ fn compose(f: &Facts) -> (Vec<String>, serde_json::Value) {
         }
     }
     if f.works.is_empty() {
-        missing.push(format!("{} has no task linked", f.target));
+        missing.push(format!("{} has no open task linked", f.target));
     }
     lines.push(missing_line(&missing));
     let lines = cap(lines, WORDS);
@@ -1426,6 +1426,12 @@ mod tests {
         );
         assert_eq!(json["passed"], false);
         assert_eq!(json["tasks"], serde_json::json!([12, 13, 14]));
+        // Its closed tasks are not counted (`workers`), so none is said to be open.
+        let (lines, _) = compose(&Facts {
+            target: "QOOP-3".into(),
+            works: Vec::new(),
+        });
+        assert_eq!(lines[1], "Missing: QOOP-3 has no open task linked");
     }
 
     #[test]
