@@ -13934,14 +13934,14 @@ fn click_about(due: &[crate::notify::Note]) -> Option<u32> {
         .filter(|terminal| !crate::mux::is_remote_terminal(*terminal))
 }
 
-/// The first line of what the agent in `terminal` asks: its open question card's, else its
+/// The first line of what the agent in `terminal` asks: its newest open question card's, else its
 /// own menu's as the daemon read it (only on a person's rows, and only while it is blocked).
 fn question_of(state: &State, terminal: u32) -> Option<String> {
     let card = state
         .asks
         .live
         .iter()
-        .find(|card| card.status == "open" && card.terminal == Some(terminal))
+        .rfind(|card| card.status == "open" && card.terminal == Some(terminal))
         .and_then(|card| crate::notify::question_line(&card.body.asks));
     card.or_else(|| {
         state

@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 
+use crate::ask::Own;
 use crate::{Store, StoreError};
 
 /// The stages an open task can be in. The end of a task is its outcome, not a stage.
@@ -218,7 +219,8 @@ pub(crate) fn stage_back(tx: &Connection, task: i64, now: i64) -> rusqlite::Resu
         .filter(|b| STAGES.contains(&b.as_str()))
         .unwrap_or_else(|| "implementing".to_string());
     let moved = tx.execute(
-        "UPDATE task SET stage = ?2, updated_at = ?3 WHERE id = ?1 AND stage = 'waiting-human'",
+        "UPDATE task SET stage = ?2, updated_at = ?3 \
+         WHERE id = ?1 AND stage = 'waiting-human' AND closed_at IS NULL",
         params![task, back, now],
     )?;
     if moved == 0 {
@@ -230,7 +232,9 @@ pub(crate) fn stage_back(tx: &Connection, task: i64, now: i64) -> rusqlite::Resu
 
 /// A task waiting on the owner took his answer: its stage goes back to the one before
 /// `waiting-human` ([`stage_back`]), and its terminal's cards close with `note`
-/// (`keep_queued`: an inbox answer still waiting to be typed stays). Answers the stage it went
+/// (`keep_queued`: an inbox answer still waiting to be typed stays). The agent's own open
+/// question stays: the answer may be to another one, and the prompt's own reading ends it
+/// (the card it names, [`Store::prompt_taken`]). Answers the stage it went
 /// back to, `None` when it no longer waited.
 fn end_wait(
     tx: &Connection,
@@ -243,7 +247,7 @@ fn end_wait(
     let Some(back) = stage_back(tx, task, now)? else {
         return Ok(None);
     };
-    crate::ask::close_cards(tx, terminal, note, keep_queued, false, now)?;
+    crate::ask::close_cards(tx, terminal, note, keep_queued, Own::OpenStands, now)?;
     Ok(Some(back))
 }
 
@@ -338,7 +342,11 @@ pub(crate) fn close_as(
         .optional()?
         .flatten();
     if let Some(terminal) = terminal {
-        crate::ask::close_cards(tx, terminal, "its task ended", true, false, now)?;
+        let own = match outcome {
+            Outcome::Verified | Outcome::Superseded => Own::OpenStands,
+            _ => Own::Ends,
+        };
+        crate::ask::close_cards(tx, terminal, "its task ended", true, own, now)?;
     }
     tx.execute(
         "UPDATE task SET closed_at = ?2, updated_at = ?2, outcome = ?3, terminal = NULL \
@@ -606,7 +614,7 @@ impl Store {
             && stage != t.stage
             && let Some(terminal) = t.terminal
         {
-            crate::ask::close_cards(&tx, terminal, "no longer waits", false, true, now)?;
+            crate::ask::close_cards(&tx, terminal, "no longer waits", false, Own::Stands, now)?;
         }
         tx.commit()?;
         Ok(t.stage != stage || t.claimed_at.is_some())
@@ -802,7 +810,14 @@ impl Store {
         };
         event(&tx, task, "done", &body, now)?;
         if let Some(terminal) = t.terminal {
-            crate::ask::close_cards(&tx, terminal, "its task is done", false, false, now)?;
+            crate::ask::close_cards(
+                &tx,
+                terminal,
+                "its task is done",
+                false,
+                Own::OpenStands,
+                now,
+            )?;
         }
         tx.commit()?;
         Ok(())
