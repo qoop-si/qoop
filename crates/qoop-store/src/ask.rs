@@ -134,6 +134,10 @@ fn find(conn: &Connection, card: &str) -> rusqlite::Result<Option<AskRow>> {
 /// The note on an answer of his still queued for a tab that ended.
 pub const TAB_CLOSED: &str = "its tab closed: qass gets the answer";
 
+/// The claim note of a card the owner handed to qass: kept while it is queued, also when its
+/// tab ends, so the route recomputed when it is typed still goes to qass. A reopen clears it.
+pub const HANDED_NOTE: &str = "to qass";
+
 /// The start of a `CASE` that notes [`LEFT`] on a card about the agent's own question, still
 /// open, that is not a plan's: what a closing tab or a leaving agent leaves for its
 /// conversation to raise when it comes back. Ends with the other note and `END`.
@@ -165,9 +169,10 @@ pub(crate) fn close_for_terminals(
             params![terminal, now],
         )?;
         tx.execute(
-            "UPDATE ask SET terminal = NULL, agent = NULL, note = ?2 \
+            "UPDATE ask SET terminal = NULL, agent = NULL, \
+             note = CASE WHEN note = ?3 THEN note ELSE ?2 END \
              WHERE terminal = ?1 AND status IN ('open', 'queued')",
-            params![terminal, TAB_CLOSED],
+            params![terminal, TAB_CLOSED, HANDED_NOTE],
         )?;
     }
     Ok(())
@@ -1752,6 +1757,22 @@ mod tests {
         close_for_terminals(&tx, &[t], 12).unwrap();
         tx.commit().unwrap();
         assert_eq!(status_note(&s, "E4").1.as_deref(), Some("agent closed"));
+    }
+
+    /// A card handed to qass and still queued stays a hand-off when its tab closes: the note is
+    /// what says that qass decides.
+    #[test]
+    fn a_closed_tab_keeps_a_hand_off() {
+        let (s, t) = store_with_terminal();
+        s.open_task(t, "ship", false, 10).unwrap();
+        for (note, kept) in [(HANDED_NOTE, HANDED_NOTE), ("queued", TAB_CLOSED)] {
+            let card = s.add_agent_ask("T5", t, Some("sess"), "{q}", 11).unwrap();
+            s.claim_ask(&card, "queued", None, "", note, 12).unwrap();
+            let tx = s.conn.unchecked_transaction().unwrap();
+            close_for_terminals(&tx, &[t], 13).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(status_note(&s, &card), ("queued".into(), Some(kept.into())));
+        }
     }
 
     /// A question he left does not count as asked for the wait: the agent's re-ask gets a card.
