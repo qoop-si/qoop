@@ -25,6 +25,7 @@ use alacritty_terminal::term::{Config, Term, TermDamage, TermMode};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use bytes::Bytes;
 
+use crate::compose::compose;
 use crate::control_string::ControlStringFilter;
 use crate::engine::{
     Colour, Damage, Discards, LineDamage, Snapshot, Span, Style, TerminalEffect, TerminalEngine,
@@ -226,7 +227,15 @@ impl AlacrittyEngine {
         let mut last: Option<(Style, Option<Hyperlink>)> = None;
         for col in 0..grid.columns() {
             let cell = &grid[Point::new(Line(line), Column(col))];
-            text.push(cell.c);
+            // One character per column, so an accent written as its own code point goes in with
+            // its letter. One that has no such character with it is left out, as is the joiner
+            // or variation selector of an emoji: more than one character would move the columns.
+            let marks = cell.zerowidth().unwrap_or_default();
+            text.push(
+                marks
+                    .iter()
+                    .fold(cell.c, |c, mark| compose(c, *mark).unwrap_or(c)),
+            );
             let here = (style_of(cell), cell.hyperlink());
             match spans.last_mut() {
                 Some(span) if last.as_ref() == Some(&here) => span.len += 1,
@@ -900,6 +909,19 @@ mod tests {
             whole.snapshot(),
             "a read that ended inside the first character lost what came after it"
         );
+    }
+
+    /// An accent written as its own code point is in the row, and takes no column of its own:
+    /// the colour after it starts where the grid has it.
+    #[test]
+    fn an_accent_of_its_own_stays_on_its_letter_and_moves_no_column() {
+        let mut e = engine();
+        e.feed("cafe\u{301} \x1b[31mred\x1b[0m x\u{301}y \u{304b}\u{3099}!".as_bytes());
+        let s = e.snapshot();
+        // The wide character keeps its spacer; `x` has no accented form of its own.
+        assert_eq!(s.lines[0], "caf\u{e9} red xy \u{304c} !");
+        let red = s.styles[0].iter().find(|sp| !sp.style.is_plain());
+        assert_eq!(red.map(|sp| (sp.at, sp.len)), Some((5, 3)));
     }
 
     /// An erase with the background set keeps the background: opencode draws
