@@ -486,6 +486,79 @@ fn a_report_from_an_agent_the_terminals_agent_started_is_refused() {
     );
 }
 
+/// A second agent of the same program that the terminal's agent started through a command (a
+/// script that runs `claude -p`) inherits the terminal and its token too, and its name is the
+/// right one: its failed turn is not the terminal's. The terminal's own failed turn still is.
+#[test]
+fn a_failed_turn_of_the_same_agent_run_by_a_command_is_not_the_terminals() {
+    let daemon = Daemon::start();
+    let dir = daemon.dir.path();
+    let rule = "\u{2500}".repeat(40);
+    let qoop = env!("CARGO_BIN_EXE_qoop");
+    std::fs::create_dir(dir.join("inner")).expect("mkdir");
+    let inner = dir.join("inner").join("claude");
+    qoop_testkit::write_program(
+        &inner,
+        format!(
+            "#!/bin/sh\n'{qoop}' hook-report --agent claude --state failed --event failed && \
+             touch '{dir}/inner-admitted'\ntouch '{dir}/inner-done'\n",
+            dir = dir.display(),
+        ),
+    );
+    let command = dir.join("command");
+    qoop_testkit::write_program(
+        &command,
+        format!("#!/bin/sh\n'{}'\ntrue\n", inner.display()),
+    );
+    let agent = dir.join("claude");
+    // `set -m` gives the command a process group of its own, as an agent's shell tool does.
+    qoop_testkit::write_program(
+        &agent,
+        format!(
+            "#!/bin/sh\nprintf '{rule}\\n{prompt} Try \"fix it\"\\n{rule}\\n  ? for shortcuts\\n'\n\
+             sleep 1\nset -m\n'{command}' &\nwait\n\
+             while [ ! -e '{dir}/go' ]; do sleep 0.1; done\n\
+             '{qoop}' hook-report --agent claude --state failed --event failed && \
+             touch '{dir}/own-admitted'\ntouch '{dir}/own-done'\nsleep 60\n",
+            prompt = "\u{276f}",
+            command = command.display(),
+            dir = dir.display(),
+        ),
+    );
+    let number = daemon
+        .qoop(&["new", "--", agent.to_str().unwrap()])
+        .trim()
+        .to_string();
+    let row = || {
+        daemon
+            .qoop(&["agents"])
+            .lines()
+            .find(|l| l.starts_with(&format!("term={number} ")))
+            .unwrap_or_default()
+            .to_string()
+    };
+    let wait_for = |name: &str| {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < deadline && !dir.join(name).exists() {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        assert!(dir.join(name).exists(), "{name} never came");
+    };
+    wait_for("inner-done");
+    let after_inner = row();
+    assert!(
+        !dir.join("inner-admitted").exists() && !after_inner.contains("state=failed"),
+        "the inner agent's failure was taken for the terminal's: {after_inner}"
+    );
+    std::fs::write(dir.join("go"), "").expect("go");
+    wait_for("own-done");
+    let after_own = row();
+    assert!(
+        dir.join("own-admitted").exists() && after_own.contains("state=failed"),
+        "the terminal's own failure is still its state: {after_own}"
+    );
+}
+
 /// opencode has no hook here: the count in its footer is read off its screen into its row.
 #[test]
 fn opencodes_footer_count_reaches_its_row() {
