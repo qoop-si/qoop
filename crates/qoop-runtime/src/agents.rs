@@ -116,6 +116,10 @@ pub struct TerminalAgent {
     /// can be the last for a long time, an agent a wrapper started drawing once and then
     /// waiting, and nothing else would ever look again.
     pub relook_owed: bool,
+    /// The agent here was found, but its command line could not be read: a process in the
+    /// middle of its exec shows none yet, for longer on a busy machine than a look waits.
+    /// Read once more after `RELOOK`, or a resume would leave its flags and account out.
+    pub launch_unread: bool,
     /// When the current generation was minted by a foreground change, which starts
     /// ADR-008's startup grace. `None` only until the first look finds a foreground
     /// process: that look is a change from no leader, so even a terminal spawned straight
@@ -963,22 +967,23 @@ impl AgentRegistry {
     /// What `pid` is, read from one program: read again when it exec'd during the read (on
     /// Linux the probe compares the program, and a read that straddles an exec would leave it
     /// the old one, reported later as an exec the read already saw). Answers the program it
-    /// was read from, for the watch to record once the reading is taken.
+    /// was read from, for the watch to record once the reading is taken, and whether it is an
+    /// agent whose command line could not be read.
     // ponytail: three tries; a process that execs faster than a read keeps the last one.
     fn read_settled(
         &self,
         stream: u32,
         pid: Pid,
         generation: GenerationId,
-    ) -> (AgentIdentity, qoop_pty::procwatch::Snapshot) {
+    ) -> (AgentIdentity, qoop_pty::procwatch::Snapshot, bool) {
         let mut before = self.watch.snapshot(pid);
         let mut tries = 0;
         loop {
-            let identity = self.read_identity(stream, pid, generation);
+            let (identity, unread) = self.read_identity(stream, pid, generation);
             let after = self.watch.snapshot(pid);
             tries += 1;
             if after == before || tries == 3 {
-                return (identity, after);
+                return (identity, after, unread);
             }
             before = after;
         }
@@ -989,10 +994,17 @@ impl AgentRegistry {
     /// agent, what it was launched with replaces what was held, or clears it when this
     /// launch has nothing to repeat (`note_launch` has the one exception). A shell or another
     /// reading leaves it, since the agent that just ended is the one a resume is typed for.
-    fn read_identity(&self, stream: u32, pid: Pid, generation: GenerationId) -> AgentIdentity {
+    /// Answers also whether it is an agent whose command line could not be read.
+    fn read_identity(
+        &self,
+        stream: u32,
+        pid: Pid,
+        generation: GenerationId,
+    ) -> (AgentIdentity, bool) {
         let (identity, read) = identity_of(pid, generation);
+        let unread = read.is_none() && runs_agent(&identity);
         self.note_launch(stream, &identity, read);
-        identity
+        (identity, unread)
     }
 
     /// Hold what a reading of an agent found. A reading that failed keeps what is held,
@@ -1417,6 +1429,7 @@ impl AgentRegistry {
                 leader: None,
                 relooked: None,
                 relook_owed: false,
+                launch_unread: false,
                 born: None,
                 seen: Vec::new(),
             },
@@ -1984,8 +1997,7 @@ impl AgentRegistry {
     pub fn relook_due(&self, stream: u32) -> Option<std::time::Instant> {
         let terminals = self.terminals.lock().unwrap();
         let agent = terminals.get(&stream)?;
-        agent
-            .relook_owed
+        (agent.relook_owed || agent.launch_unread)
             .then(|| agent.relooked.map(|at| at + RELOOK))
             .flatten()
     }
@@ -2019,6 +2031,16 @@ impl AgentRegistry {
                 // owed any more, and a debt left here would re-arm an expired timer on
                 // every read.
                 agent.relook_owed = false;
+                if agent.launch_unread
+                    && agent.relooked.is_none_or(|at| at.elapsed() >= RELOOK)
+                    && let (Some(pid), Some(generation)) = (leader, agent.identity.generation())
+                {
+                    agent.launch_unread = false;
+                    self.read_identity(stream, pid, generation);
+                    drop(terminals);
+                    // The recorder writes the launch down when it hears of the tab.
+                    self.announce(stream);
+                }
                 return None;
             }
             let now = std::time::Instant::now();
@@ -2038,7 +2060,7 @@ impl AgentRegistry {
             // generation of every terminal running a wrapper several times a second, and a
             // generation is how everything else knows something actually changed.
             let current = agent.identity.generation().unwrap_or(GenerationId::FIRST);
-            let (identity, seen) = self.read_settled(stream, pid, current);
+            let (identity, seen, unread) = self.read_settled(stream, pid, current);
             let program = match identity {
                 AgentIdentity::Known {
                     program,
@@ -2053,6 +2075,7 @@ impl AgentRegistry {
             // time and mint another generation, which would void a conversation id a hook said
             // in between.
             self.watch.record(pid, seen);
+            agent.launch_unread = unread;
             // A different program is in this terminal than the one we had been reading, so
             // what was believed about the old one does not carry over, and that is a new
             // generation by definition.
@@ -2100,6 +2123,7 @@ impl AgentRegistry {
         agent.subagents.clear();
         agent.turn_end_reported = false;
         agent.screen_manifest = None;
+        agent.launch_unread = false;
         agent.identity = match leader {
             None => AgentIdentity::None,
             Some(pid) => {
@@ -2109,7 +2133,8 @@ impl AgentRegistry {
                     Ok(true) => {
                         // Recorded as what was read, so an exec between the watch and the read
                         // is not reported by the next probe as a second one.
-                        let (identity, seen) = self.read_settled(stream, pid, generation);
+                        let (identity, seen, unread) = self.read_settled(stream, pid, generation);
+                        agent.launch_unread = unread;
                         self.watch.record(pid, seen);
                         identity
                     }
@@ -2121,7 +2146,7 @@ impl AgentRegistry {
         if let Some(pid) = leader {
             agent.note_leader(pid, now_unix);
         }
-        agent.relooked = None;
+        agent.relooked = agent.launch_unread.then(std::time::Instant::now);
         agent.relook_owed = false;
         // Dropped before announcing: a subscriber that reacts by asking what is there would
         // otherwise be asking while this lock is still held.
@@ -2184,8 +2209,12 @@ impl AgentRegistry {
             } else {
                 // The same pid, a different program. This is the case a pid keyed identity
                 // gets wrong, and it is the common one: a shell that becomes an agent.
-                let (identity, seen) = self.read_settled(stream, pid, generation);
+                let (identity, seen, unread) = self.read_settled(stream, pid, generation);
                 self.watch.record(pid, seen);
+                agent.launch_unread = unread;
+                if unread {
+                    agent.relooked = Some(std::time::Instant::now());
+                }
                 agent.identity = identity;
             }
             changed.push(stream);
@@ -3443,6 +3472,55 @@ mod tests {
         // The same leader again is not a change, and must not mint a generation: a
         // generation per read would reject every observation ever sampled.
         assert_eq!(r.note_foreground(1, Some(me), NOW), None);
+    }
+
+    /// An agent found before its command line could be read is read once more, so a resume
+    /// has its flags. An empty name and no arguments read the same as a process in the
+    /// middle of its exec.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_command_line_that_could_not_be_read_is_read_again() {
+        use std::os::unix::process::CommandExt as _;
+        let dir = tempfile::tempdir().expect("dir");
+        let claude = dir.path().join("claude");
+        let copied = std::process::Command::new("cp")
+            .args(["/bin/sh".as_ref(), claude.as_os_str()])
+            .status()
+            .expect("cp");
+        assert!(copied.success());
+        let mut child = std::process::Command::new(&claude)
+            .arg0("")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn");
+        let leader = Pid(child.id() as i32);
+        let r = registry();
+        r.register(1, TerminalId::new("1"), mint_token(1));
+        r.note_foreground(1, Some(leader), NOW).expect("a change");
+        assert!(runs_agent(&r.agent(1).expect("agent").identity));
+        assert_eq!(r.launch_of(1), None);
+        assert!(r.relook_due(1).is_some(), "nothing would look again");
+        use std::io::Write as _;
+        let mut stdin = child.stdin.take().expect("stdin");
+        writeln!(
+            stdin,
+            "exec '{}' -c 'read -r end' --dangerously-skip-permissions",
+            claude.display()
+        )
+        .expect("exec");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while qoop_pty::sys::argv_of(leader).is_empty() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        while r.launch_of(1).is_none() && std::time::Instant::now() < deadline {
+            r.note_foreground(1, Some(leader), NOW);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        let flags = r.launch_of(1).map(|l| l.flags);
+        assert_eq!(flags, Some(vec![CLAUDE_SKIP.to_string()]));
+        assert_eq!(r.relook_due(1), None, "read once more, not on and on");
     }
 
     /// A leader that is not an agent is looked into once per `RELOOK`, not on every read:
