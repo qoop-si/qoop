@@ -263,6 +263,44 @@ fn is_placeable(image: &StoredImage) -> bool {
         }
 }
 
+/// Whether a picture carries its own pixels and asks for nothing but to be drawn.
+///
+/// The outer terminal reads a file of this computer for a Kitty picture with `t=f`, `t=t` or
+/// `t=s`, and saves one for an iTerm2 file without `inline=1`. A program on another computer
+/// has no business with either. A key said twice must be safe each time, since terminals
+/// differ in which one they take.
+fn is_inline(image: &StoredImage) -> bool {
+    // A terminal skips line ends inside the string, so a key broken by one is still that key.
+    let text: Vec<u8> = image
+        .bytes
+        .iter()
+        .copied()
+        .filter(|b| !matches!(b, b'\r' | b'\n'))
+        .collect();
+    let (open, end, between) = match image.protocol {
+        ImageProtocol::Kitty => (b"\x1b_G".as_slice(), b';', b','),
+        ImageProtocol::ITerm2 => (b"\x1b]1337;File=".as_slice(), b':', b';'),
+        ImageProtocol::Sixel => return true,
+    };
+    let params = text
+        .strip_prefix(open)
+        .and_then(|rest| rest.split(|&b| b == end).next())
+        .unwrap_or_default();
+    let mut pairs = params.split(|&b| b == between).map(<[u8]>::trim_ascii);
+    match image.protocol {
+        ImageProtocol::Kitty => pairs.all(|p| !p.starts_with(b"t") || p == b"t=d"),
+        _ => {
+            let mut said = pairs.filter(|p| p.starts_with(b"inline")).peekable();
+            said.peek().is_some() && said.all(|p| p == b"inline=1")
+        }
+    }
+}
+
+/// Whether a picture of this tab is drawn, or named by its [`placeholder`] instead.
+pub fn draws(terminal: u32, image: &StoredImage, cap: GraphicsCap) -> bool {
+    cap.allows(image.protocol) && (!crate::mux::is_remote_terminal(terminal) || is_inline(image))
+}
+
 /// One thing the image block must do on the outer terminal.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ImageOp {
@@ -286,6 +324,7 @@ pub type Shown = BTreeMap<u32, (u64, ImageProtocol)>;
 /// show exactly `desired`.
 ///
 /// * `image`: the focused terminal's newest envelope, if it has one.
+/// * `terminal`: a tab of another computer gets [inline](is_inline) pictures only.
 /// * `cap`: what the outer terminal draws. What it cannot draw is never emitted;
 ///   the placeholder covers that case.
 /// * `anchored`: scrolled back. The screen shows history, which holds no pictures,
@@ -308,7 +347,7 @@ pub fn plan(
     at: Option<(usize, usize)>,
 ) -> (Vec<ImageOp>, Shown) {
     let desired: Option<(u64, ImageProtocol)> = match (anchored, image) {
-        (false, Some(img)) if terminal != 0 && cap.allows(img.protocol) && is_placeable(img) => {
+        (false, Some(img)) if terminal != 0 && draws(terminal, img, cap) && is_placeable(img) => {
             Some((img.id, img.protocol))
         }
         _ => None,
@@ -418,6 +457,57 @@ mod tests {
             iterm2: true,
             sixel: true,
         }
+    }
+
+    /// A tab of another computer draws pictures that carry their own pixels and nothing that
+    /// makes this terminal read or save a file. The same picture in a tab of this computer
+    /// passes as before. Chunked pictures arrive joined, with their first arguments.
+    #[test]
+    fn a_remote_tab_places_inline_pictures_only() {
+        let places = |terminal: u32, protocol: ImageProtocol, bytes: &str| {
+            let img = StoredImage {
+                terminal,
+                id: 4,
+                protocol,
+                bytes: bytes.as_bytes().to_vec(),
+            };
+            let (ops, _) = plan(
+                terminal,
+                Some(&img),
+                &Shown::new(),
+                cap(),
+                false,
+                false,
+                Some((1, 1)),
+            );
+            !ops.is_empty()
+        };
+        let remote = crate::mux::REMOTE_TERMINAL | 1;
+        let (kitty, iterm) = (ImageProtocol::Kitty, ImageProtocol::ITerm2);
+        for (protocol, bytes, inline) in [
+            (kitty, "\x1b_Ga=T,f=100;eA==\x1b\\", true),
+            (kitty, "\x1b_Ga=T,t=d,f=100,m=1;eA==\x1b\\", true),
+            (kitty, "\x1b_Ga=T,t=f;L2V0Yy9ob3N0cw==\x1b\\", false),
+            (kitty, "\x1b_Gt=t,a=T;L3RtcC94\x1b\\", false),
+            (kitty, "\x1b_Ga=T,t=s;eA==\x1b\\", false),
+            (kitty, "\x1b_Ga=T,t=d,t=f;eA==\x1b\\", false),
+            (kitty, "\x1b_Ga=T,t\n=f;eA==\x1b\\", false),
+            (iterm, "\x1b]1337;File=size=3;inline=1:Zm9v\x07", true),
+            (iterm, "\x1b]1337;File=name=eA==:Zm9v\x07", false),
+            (iterm, "\x1b]1337;File=inline=0:Zm9v\x07", false),
+            (iterm, "\x1b]1337;File=:inline=1\x07", false),
+            (iterm, "\x1b]1337;File=inline=1;inline=0:Zm9v\x07", false),
+            (
+                iterm,
+                "\x1b]1337;File=inline=1;inl\r\nine=0:Zm9v\x07",
+                false,
+            ),
+        ] {
+            assert!(places(1, protocol, bytes), "local: {bytes:?}");
+            assert_eq!(places(remote, protocol, bytes), inline, "remote: {bytes:?}");
+        }
+        let sixel = String::from_utf8(sixel(1).bytes).unwrap();
+        assert!(places(remote, ImageProtocol::Sixel, &sixel));
     }
 
     #[test]

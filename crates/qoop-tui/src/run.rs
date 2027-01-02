@@ -10008,7 +10008,11 @@ where
                 let notice = match state.images.get(&state.focused) {
                     Some(image)
                         if state.anchor.is_none()
-                            && !state.graphics.allows(image.protocol) =>
+                            && !crate::graphics::draws(
+                                state.focused,
+                                image,
+                                state.graphics,
+                            ) =>
                     {
                         Some(crate::graphics::placeholder(image))
                     }
