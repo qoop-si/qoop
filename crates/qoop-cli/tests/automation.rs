@@ -1616,6 +1616,72 @@ fn finish_pr_pushes_reuses_the_pr_and_keeps_the_worktree_until_gh_says_merged() 
     );
 }
 
+/// `origin/x` names the remote's branch: a new local one of that name would lack its work.
+#[test]
+fn worktree_new_refuses_the_name_of_a_remote_branch() {
+    let daemon = Daemon::start();
+    let root = tempfile::tempdir().expect("tempdir");
+    let (repo, _) = with_origin(root.path());
+    git(&repo, &["push", "-q", "origin", "main:feat/r"]);
+    git(&repo, &["fetch", "-q", "origin"]);
+    let out = daemon.run_in(&repo, &["worktree", "new", "origin/feat/r"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("qoop worktree new feat/r checks it out"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert!(!has_ref(&repo, "refs/heads/origin/feat/r"));
+}
+
+/// A submodule with a `.git` of its own, which git does not remove either: nothing is merged.
+#[test]
+fn finish_merge_refuses_a_submodule_git_would_keep() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let repo = repo(root.path());
+    let wt = add_worktree(&repo, "feat/s");
+    let sub = wt.join("sub");
+    std::fs::create_dir(&sub).expect("sub");
+    git(&sub, &["init", "-q"]);
+    commit(&sub, "s.txt", "s\n");
+    git(&wt, &["add", "sub"]);
+    commit(&wt, "w.txt", "w\n");
+    let before = git(&repo, &["rev-parse", "main"]);
+    let out = qoop_in(&repo, &["worktree", "finish", "feat/s", "--merge"], None);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        text(&out.stderr).contains("has submodules checked out"),
+        "{}",
+        text(&out.stderr)
+    );
+    assert_eq!(git(&repo, &["rev-parse", "main"]), before, "main moved");
+}
+
+/// With no branch to keep, `rm` keeps the worktree while its commits are nowhere else.
+#[test]
+fn worktree_rm_keeps_commits_that_are_on_no_branch() {
+    let root = tempfile::tempdir().expect("tempdir");
+    let repo = repo(root.path());
+    let wt = add_worktree(&repo, "feat/d");
+    let wt_arg = wt.to_str().expect("utf8");
+    git(&wt, &["checkout", "-q", "--detach"]);
+    commit(&wt, "d.txt", "d\n");
+    let kept = qoop_in(&repo, &["worktree", "rm", wt_arg], None);
+    assert_eq!(kept.status.code(), Some(1));
+    assert!(
+        text(&kept.stderr).contains("on no branch"),
+        "{}",
+        text(&kept.stderr)
+    );
+    assert!(wt.exists());
+
+    git(&wt, &["branch", "saved"]);
+    let gone = qoop_in(&repo, &["worktree", "rm", wt_arg], None);
+    assert!(gone.status.success(), "{}", text(&gone.stderr));
+    assert!(text(&gone.stdout).contains("it had no branch"));
+    assert!(!wt.exists());
+}
+
 #[test]
 fn finish_merge_fast_forwards_the_main_branch_after_every_refusal() {
     let root = tempfile::tempdir().expect("tempdir");
@@ -1650,6 +1716,21 @@ fn finish_merge_fast_forwards_the_main_branch_after_every_refusal() {
     );
     assert_eq!(elsewhere.status.code(), Some(1));
     assert!(text(&elsewhere.stderr).contains("--merge fast-forwards main"));
+
+    // What git would refuse to remove at the end is refused before main moves.
+    let wt_arg = wt.to_str().expect("utf8");
+    git(&repo, &["worktree", "lock", wt_arg]);
+    let locked = qoop_in(&repo, &["worktree", "finish", "feat/m", "--merge"], None);
+    git(&repo, &["worktree", "unlock", wt_arg]);
+    assert_eq!(locked.status.code(), Some(1));
+    assert!(text(&locked.stderr).contains("is locked"));
+    let modules = PathBuf::from(git(&wt, &["rev-parse", "--absolute-git-dir"])).join("modules");
+    std::fs::create_dir_all(&modules).expect("modules");
+    let nested = qoop_in(&repo, &["worktree", "finish", "feat/m", "--merge"], None);
+    std::fs::remove_dir_all(&modules).expect("no modules");
+    assert_eq!(nested.status.code(), Some(1));
+    assert!(text(&nested.stderr).contains("has submodules checked out"));
+    assert_eq!(git(&repo, &["rev-parse", "main"]), before, "main moved");
 
     let merged = qoop_in(
         &repo,
