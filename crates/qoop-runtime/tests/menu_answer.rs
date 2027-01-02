@@ -160,7 +160,10 @@ async fn a_menu_reaches_a_persons_row_only_and_is_answered_once_while_it_is_ther
     assert!(
         owner
             .wait_for_text_on(terminal, "\n    ls /tmp\n", PATIENCE)
-            .await
+            .await,
+        "the menu never came on the screen: {:?}, and the daemon reads {:?} there",
+        owner.screen(terminal).map(|s| &s.lines),
+        d.agent(terminal).map(|a| a.identity)
     );
     let deadline = tokio::time::Instant::now() + PATIENCE;
     while !d.agent(terminal).is_some_and(|a| {
